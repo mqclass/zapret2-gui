@@ -892,6 +892,9 @@ export const en: Translations = {
     rotatedTitle: "Bridge secret changed",
     rotatedBody:
       "On startup the saved secret turned out to be lost, so the bridge created a new one. Old links in Telegram no longer work: remove the old proxy and add the current one.",
+    unreachableTitle: "Telegram is unreachable right now",
+    unreachableBody:
+      "The bridge is running, but Telegram transports are not answering: connections keep timing out. This is a provider network limitation, not a bridge setting. The bridge keeps retrying and will recover on its own when the transports answer.",
     copyCurrentLink: "Copy the current link",
     dismiss: "Dismiss",
   },

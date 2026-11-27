@@ -85,6 +85,16 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
   useEffect(() => {
     if (status?.stale_trip_count !== undefined) setStaleDismissed(false);
   }, [status?.stale_trip_count]);
+  // Same dismissal pattern for the unreachable banner: the backend flag
+  // clears on a good handshake or a successful probe, and the monotonic
+  // unreachable_trip_count re-arms it on a fresh episode.
+  const [unreachableDismissed, setUnreachableDismissed] = useState(false);
+  useEffect(() => {
+    if (!status?.telegram_unreachable) setUnreachableDismissed(false);
+  }, [status?.telegram_unreachable]);
+  useEffect(() => {
+    if (status?.unreachable_trip_count !== undefined) setUnreachableDismissed(false);
+  }, [status?.unreachable_trip_count]);
 
   const refresh = useCallback(async () => {
     try {
@@ -293,6 +303,24 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
           bridge itself is fine, and the self-check result stays untouched.
           The secret itself is never printed here; copying the link reuses
           the existing clipboard mechanism from the connection card. */}
+      {isRunning && (status?.telegram_unreachable ?? false) && !unreachableDismissed && (
+        <div className="flex items-start gap-3 rounded-card border border-warnline bg-warnwash p-4 text-xs text-ink2 leading-relaxed">
+          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+          <div className="space-y-2 flex-1 min-w-0">
+            <p>
+              <span className="font-semibold">{t.telegram.unreachableTitle}. </span>
+              {t.telegram.unreachableBody}
+            </p>
+          </div>
+          <button
+            onClick={() => setUnreachableDismissed(true)}
+            className="t-btn t-btn-ghost !px-2 !py-1 shrink-0"
+            title={t.telegram.dismiss}
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
       {isRunning && (status?.stale_secret_detected ?? false) && !staleDismissed && (
         <div className="flex items-start gap-3 rounded-card border border-danger-line bg-danger-wash p-4 text-xs text-ink2 leading-relaxed">
           <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />

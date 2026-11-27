@@ -885,6 +885,8 @@ export interface Translations {
     staleBody: string;
     rotatedTitle: string;
     rotatedBody: string;
+    unreachableTitle: string;
+    unreachableBody: string;
     copyCurrentLink: string;
     dismiss: string;
 

@@ -76,6 +76,15 @@ pub struct TgProxyStatus {
     /// or an explicit secret change.
     #[serde(default)]
     pub secret_rotated: bool,
+    /// Telegram transports unreachable right now: at least
+    /// [`CF_TIMEOUT_THRESHOLD`] CF transport timeouts inside
+    /// [`CF_TIMEOUT_WINDOW`] with no successful session since. The bridge
+    /// itself is listening; the network path to Telegram is not answering.
+    #[serde(default)]
+    pub telegram_unreachable: bool,
+    /// Monotonic unreachable-episode generation for this process.
+    #[serde(default)]
+    pub unreachable_trip_count: u64,
     /// Bad handshakes inside the current window (diagnostics, not a secret).
     #[serde(default)]
     pub bad_handshake_count: usize,
@@ -145,6 +154,14 @@ fn validate_mode(raw: &str) -> Result<&'static str, TgProxyError> {
 const STALE_BAD_HANDSHAKE_THRESHOLD: usize = 5;
 const STALE_BAD_HANDSHAKE_WINDOW: Duration = Duration::from_secs(60);
 
+/// Transport-unreachable detection: CF timeouts inside the window that
+/// count as "Telegram transports are not answering", plus how often the
+/// summary line may repeat while the state lasts. Individual timeout
+/// lines are suppressed: a dead-transport storm produced 230 of them in
+/// one log tail, drowning everything else and churning sockets/log I/O.
+const CF_TIMEOUT_THRESHOLD: usize = 20;
+const CF_TIMEOUT_WINDOW: Duration = Duration::from_secs(60);
+
 /// In-memory stale-secret state for one bridge process.
 ///
 /// Lives on the manager, not in settings: it describes the current run
@@ -172,6 +189,15 @@ struct BridgeHealth {
     /// the false gap between two episodes (good handshake + retrip
     /// inside one 5 s poll would otherwise look like true -> true).
     stale_trip_count: RwLock<u64>,
+    /// Timestamps of CF transport timeouts inside the current window.
+    cf_timeout_times: Mutex<VecDeque<Instant>>,
+    /// Transport-unreachable state live right now.
+    unreachable: RwLock<bool>,
+    /// Monotonic unreachable-episode generation (same re-arm role as
+    /// `stale_trip_count`).
+    unreachable_trip_count: RwLock<u64>,
+    /// Last summary line emission while unreachable.
+    last_unreachable_summary: RwLock<Option<Instant>>,
 }
 
 impl BridgeHealth {
@@ -182,6 +208,10 @@ impl BridgeHealth {
             rotated: RwLock::new(false),
             rotation_count: RwLock::new(0),
             stale_trip_count: RwLock::new(0),
+            cf_timeout_times: Mutex::new(VecDeque::new()),
+            unreachable: RwLock::new(false),
+            unreachable_trip_count: RwLock::new(0),
+            last_unreachable_summary: RwLock::new(None),
         }
     }
 
@@ -201,9 +231,54 @@ impl BridgeHealth {
         (false, count)
     }
 
+    /// Records one CF transport timeout. Returns Some(count) when a
+    /// summary line should be logged: on the transition into the
+    /// unreachable state, then at most once per window while it lasts.
+    fn record_cf_timeout(&self) -> Option<usize> {
+        let now = Instant::now();
+        let count = {
+            let mut times = self.cf_timeout_times.lock();
+            times.retain(|t| now.duration_since(*t) <= CF_TIMEOUT_WINDOW);
+            times.push_back(now);
+            times.len()
+        };
+        if count < CF_TIMEOUT_THRESHOLD {
+            return None;
+        }
+        let mut unreachable = self.unreachable.write();
+        if !*unreachable {
+            *unreachable = true;
+            *self.unreachable_trip_count.write() += 1;
+            *self.last_unreachable_summary.write() = Some(now);
+            return Some(count);
+        }
+        let mut last = self.last_unreachable_summary.write();
+        if last.map(|t| now.duration_since(t) >= CF_TIMEOUT_WINDOW).unwrap_or(true) {
+            *last = Some(now);
+            return Some(count);
+        }
+        None
+    }
+
+    /// Clears the unreachable state on proof of reachability (good
+    /// handshake or a successful probe). Returns true when it was live.
+    fn clear_unreachable(&self) -> bool {
+        self.cf_timeout_times.lock().clear();
+        let was = *self.unreachable.read();
+        if was {
+            *self.unreachable.write() = false;
+            *self.last_unreachable_summary.write() = None;
+        }
+        was
+    }
+
     /// Records one good handshake. Returns true when a live warning
     /// (stale pattern or unresolved rotation) was cleared by it.
     fn record_good_handshake(&self) -> bool {
+        // An inbound handshake proves the client uses the current
+        // secret; it does NOT prove Telegram is reachable (the client
+        // reconnects to the bridge even while every transport is dead),
+        // so it must not clear the unreachable state.
         self.bad_times.lock().clear();
         let was_stale = *self.stale.read();
         let was_rotated = *self.rotated.read();
@@ -221,9 +296,10 @@ impl BridgeHealth {
     fn reset_run(&self) {
         self.bad_times.lock().clear();
         *self.stale.write() = false;
+        self.clear_unreachable();
     }
 
-    fn snapshot(&self) -> (bool, bool, usize, u64, u64) {
+    fn snapshot(&self) -> (bool, bool, usize, u64, u64, bool, u64) {
         let mut times = self.bad_times.lock();
         let now = Instant::now();
         times.retain(|t| now.duration_since(*t) <= STALE_BAD_HANDSHAKE_WINDOW);
@@ -233,6 +309,8 @@ impl BridgeHealth {
             times.len(),
             *self.rotation_count.read(),
             *self.stale_trip_count.read(),
+            *self.unreachable.read(),
+            *self.unreachable_trip_count.read(),
         )
     }
 }
@@ -306,6 +384,26 @@ where
         // the vendor rewords the reasons themselves, detection silently
         // stops matching: re-check this predicate on every vendor bump.
         let text = visitor.message.as_str();
+        // Transport-timeout storm suppression: individual CF timeout and
+        // dial lines are counted, not logged. One summary line per
+        // window carries the same information without flooding the log
+        // (and the UI log view) when every transport is dead.
+        if text.contains("CF WS trying") || text.contains("CF Worker trying") {
+            return;
+        }
+        if text.contains("timed out on")
+            && (text.contains("CF WS") || text.contains("CF Worker") || text.starts_with("WS DC"))
+        {
+            if let Some(count) = self.health.record_cf_timeout() {
+                self.supervisor.log(
+                    "warn",
+                    &format!(
+                        "[tg-bridge] Telegram-транспорты не отвечают: {count} таймаутов за минуту. Telegram сейчас недостижим, мост продолжит попытки."
+                    ),
+                );
+            }
+            return;
+        }
         if text.contains("bad handshake")
             && (text.contains("wrong secret") || text.contains("reserved prefix"))
         {
@@ -321,8 +419,17 @@ where
             return;
         }
         let mut warning_cleared = false;
+        let mut unreachable_cleared = false;
         if visitor.message.contains("handshake ok:") {
             warning_cleared = self.health.record_good_handshake();
+        }
+        // Only a connected upstream (or a successful probe) proves the
+        // transports answer again.
+        if text.contains("CF proxy connected")
+            || text.contains("CF Worker connected")
+            || text.contains("WS connected via")
+        {
+            unreachable_cleared = self.health.clear_unreachable();
         }
         let secret = self.redact.read();
         let msg = if secret.is_empty() {
@@ -340,6 +447,12 @@ where
             self.supervisor.log(
                 "info",
                 "[tg-bridge] Подключение с актуальным секретом: предупреждение о старой ссылке снято",
+            );
+        }
+        if unreachable_cleared {
+            self.supervisor.log(
+                "info",
+                "[tg-bridge] Telegram снова отвечает: предупреждение о недостижимости снято",
             );
         }
     }
@@ -656,8 +769,15 @@ impl TgProxyManager {
         // the derived value is the fallback when no link exists yet.
         let link_secret = Self::secret_from_link(&tg_link).unwrap_or(derived_link_secret);
         let host = Self::bind_host(lan_enabled);
-        let (stale_secret_detected, secret_rotated, bad_handshake_count, rotation_count, stale_trip_count) =
-            self.health.snapshot();
+        let (
+            stale_secret_detected,
+            secret_rotated,
+            bad_handshake_count,
+            rotation_count,
+            stale_trip_count,
+            telegram_unreachable,
+            unreachable_trip_count,
+        ) = self.health.snapshot();
         TgProxyStatus {
             state: *self.state.read(),
             host: host.to_string(),
@@ -676,6 +796,8 @@ impl TgProxyManager {
             },
             stale_secret_detected,
             secret_rotated,
+            telegram_unreachable,
+            unreachable_trip_count,
             bad_handshake_count,
             rotation_count,
             stale_trip_count,
@@ -1034,6 +1156,7 @@ impl TgProxyManager {
         .await
         {
             tg_ws_proxy_rs::check::BridgeProbeResult::Ok(rtt) => {
+                self.health.clear_unreachable();
                 self.supervisor.log(
                     "info",
                     &format!("[tg-bridge] Проверка моста: Telegram ответил за {} мс", rtt.as_millis()),
@@ -1131,6 +1254,30 @@ mod tests {
             None
         );
         assert_eq!(TgProxyManager::secret_from_link(""), None);
+    }
+
+    #[test]
+    fn cf_timeout_storm_trips_unreachable_once_per_window() {
+        let health = BridgeHealth::new();
+        // Below the threshold: silent.
+        for _ in 0..(CF_TIMEOUT_THRESHOLD - 1) {
+            assert_eq!(health.record_cf_timeout(), None);
+        }
+        assert!(!health.snapshot().5);
+        // Threshold hit: one summary, state live, trip counted.
+        assert_eq!(
+            health.record_cf_timeout(),
+            Some(CF_TIMEOUT_THRESHOLD)
+        );
+        let snap = health.snapshot();
+        assert!(snap.5);
+        assert_eq!(snap.6, 1);
+        // Further timeouts inside the window stay silent.
+        assert_eq!(health.record_cf_timeout(), None);
+        // Proof of reachability clears the state.
+        assert!(health.clear_unreachable());
+        assert!(!health.snapshot().5);
+        assert!(!health.clear_unreachable());
     }
 
     #[test]

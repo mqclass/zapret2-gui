@@ -114,6 +114,10 @@ export interface TgProxyStatus {
   /** Monotonic stale-episode generation; survives bridge restarts
       within the process, never reset by a good handshake. */
   stale_trip_count?: number;
+  /** Telegram transports unreachable: repeated CF timeouts, no session. */
+  telegram_unreachable?: boolean;
+  /** Monotonic unreachable-episode generation; re-arms the banner. */
+  unreachable_trip_count?: number;
 }
 
 export interface ZapretBinaries {

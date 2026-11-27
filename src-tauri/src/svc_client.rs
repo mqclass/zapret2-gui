@@ -626,6 +626,8 @@ impl TgproxyBackend {
                 lan_ip: None,
                 stale_secret_detected: false,
                 secret_rotated: false,
+                telegram_unreachable: false,
+                unreachable_trip_count: 0,
                 bad_handshake_count: 0,
                 rotation_count: 0,
                 stale_trip_count: 0,
