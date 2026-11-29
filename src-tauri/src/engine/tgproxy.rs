@@ -56,6 +56,9 @@ pub struct TgProxyStatus {
     pub tg_link: String,
     pub uptime_secs: u64,
     pub last_error: Option<String>,
+    /// Active health-check failure while the bridge process is still running.
+    #[serde(default)]
+    pub degraded_reason: Option<String>,
     /// Connection mode: "auto", "cfproxy" or "direct".
     pub mode: String,
     /// Whether LAN access is enabled (bridge bound to 0.0.0.0).
@@ -356,9 +359,11 @@ pub struct TgProxyManager {
     state: Arc<RwLock<SupervisorState>>,
     start_time: Arc<RwLock<Option<Instant>>>,
     last_error: Arc<RwLock<Option<String>>>,
+    degraded_reason: Arc<RwLock<Option<String>>>,
     /// Latest `tg://proxy?...` link reported by the bridge on bind.
     tg_link: Arc<RwLock<String>>,
     bridge_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    health_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
     shutdown_tx: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
     /// Current MTProto secret, mirrored for log redaction (see BridgeLogLayer).
     log_redact: Arc<RwLock<String>>,
@@ -377,8 +382,10 @@ impl TgProxyManager {
             state: Arc::new(RwLock::new(SupervisorState::Stopped)),
             start_time: Arc::new(RwLock::new(None)),
             last_error: Arc::new(RwLock::new(None)),
+            degraded_reason: Arc::new(RwLock::new(None)),
             tg_link: Arc::new(RwLock::new(String::new())),
             bridge_task: Arc::new(Mutex::new(None)),
+            health_task: Arc::new(Mutex::new(None)),
             shutdown_tx: Arc::new(Mutex::new(None)),
             log_redact: Arc::new(RwLock::new(String::new())),
             health: Arc::new(BridgeHealth::new()),
@@ -667,6 +674,7 @@ impl TgProxyManager {
             tg_link,
             uptime_secs,
             last_error: self.last_error.read().clone(),
+            degraded_reason: self.degraded_reason.read().clone(),
             mode: normalize_mode(&settings.tgproxy_mode).to_string(),
             lan_enabled,
             lan_ip: if lan_enabled {
@@ -692,6 +700,10 @@ impl TgProxyManager {
                 return Err(TgProxyError::AlreadyRunning);
             }
         }
+        if let Some(old_task) = self.health_task.lock().take() {
+            old_task.abort();
+        }
+        *self.degraded_reason.write() = None;
 
         // Ensure a valid secret exists (persisted via settings; DPAPI at rest
         // is handled transparently by the settings layer).
@@ -845,6 +857,40 @@ impl TgProxyManager {
 
         *self.bridge_task.lock() = Some(handle);
 
+        let health_manager = self.clone();
+        let health_task = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                if *health_manager.state.read() != SupervisorState::Running {
+                    break;
+                }
+                match health_manager.test_connection_impl(false).await {
+                    Ok(_) => {
+                        let had_degraded = health_manager.degraded_reason.write().take().is_some();
+                        if had_degraded {
+                            health_manager.supervisor.log(
+                                "info",
+                                "[tg-bridge] Проверка моста снова проходит, деградация снята",
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        let reason = health_manager.redact_secret(&e.to_string());
+                        let mut degraded = health_manager.degraded_reason.write();
+                        if degraded.as_deref() != Some(reason.as_str()) {
+                            *degraded = Some(reason);
+                            drop(degraded);
+                            health_manager.supervisor.log(
+                                "warn",
+                                "[tg-bridge] Мост запущен, но проверка Telegram не проходит; показан статус деградации",
+                            );
+                        }
+                    }
+                }
+            }
+        });
+        *self.health_task.lock() = Some(health_task);
+
         // Persist the "enabled" intent so it survives app restarts.
         let _ = crate::platform::settings::update_settings(|s| s.tgproxy_enabled = true);
         Ok(())
@@ -876,6 +922,10 @@ impl TgProxyManager {
         *self.state.write() = SupervisorState::Stopping;
         self.emit_state(SupervisorState::Stopping);
         self.supervisor.log("info", "[tg-bridge] Остановка моста…");
+        if let Some(task) = self.health_task.lock().take() {
+            task.abort();
+        }
+        *self.degraded_reason.write() = None;
 
         // Signal shutdown first, then take the task handle — each guarded by
         // its own short critical section, never across an await point.
@@ -1004,6 +1054,13 @@ impl TgProxyManager {
     /// Returns the DC round-trip time, or a human-readable failure naming
     /// the broken step.
     pub async fn test_connection(&self) -> Result<std::time::Duration, TgProxyError> {
+        self.test_connection_impl(true).await
+    }
+
+    async fn test_connection_impl(
+        &self,
+        log_result: bool,
+    ) -> Result<std::time::Duration, TgProxyError> {
         if *self.state.read() != SupervisorState::Running {
             return Err(TgProxyError::Bridge(
                 "мост не запущен — сначала включите его".to_string(),
@@ -1034,20 +1091,24 @@ impl TgProxyManager {
         .await
         {
             tg_ws_proxy_rs::check::BridgeProbeResult::Ok(rtt) => {
-                self.supervisor.log(
-                    "info",
-                    &format!("[tg-bridge] Проверка моста: Telegram ответил за {} мс", rtt.as_millis()),
-                );
+                if log_result {
+                    self.supervisor.log(
+                        "info",
+                        &format!("[tg-bridge] Проверка моста: Telegram ответил за {} мс", rtt.as_millis()),
+                    );
+                }
                 Ok(rtt)
             }
             tg_ws_proxy_rs::check::BridgeProbeResult::Fail(e) => {
-                self.supervisor.log(
-                    "warn",
-                    &format!(
-                        "[tg-bridge] Проверка моста не прошла: {}",
-                        self.redact_secret(&format!("{e}"))
-                    ),
-                );
+                if log_result {
+                    self.supervisor.log(
+                        "warn",
+                        &format!(
+                            "[tg-bridge] Проверка моста не прошла: {}",
+                            self.redact_secret(&format!("{e}"))
+                        ),
+                    );
+                }
                 Err(TgProxyError::Bridge(format!("проверка не прошла: {e}")))
             }
         }
@@ -1074,6 +1135,25 @@ mod tests {
     use super::*;
 
     const TEST_SECRET: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn status_from_older_svc_defaults_degraded_reason_to_none() {
+        let status: TgProxyStatus = serde_json::from_value(serde_json::json!({
+            "state": "running",
+            "host": "127.0.0.1",
+            "port": 1443,
+            "secret": TEST_SECRET,
+            "link_secret": format!("dd{TEST_SECRET}"),
+            "tg_link": "",
+            "uptime_secs": 1,
+            "last_error": null,
+            "mode": "auto",
+            "lan_enabled": false,
+            "lan_ip": null
+        }))
+        .unwrap();
+        assert_eq!(status.degraded_reason, None);
+    }
 
     #[test]
     fn link_ip_is_loopback_when_lan_off() {

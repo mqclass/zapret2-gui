@@ -838,6 +838,7 @@ export const uk: Translations = {
     running: "Запущено",
     stopped: "Зупинено",
     error: "Помилка",
+    degraded: "Деградація",
     uptime: "Працює вже",
     uptimeH: "год",
     uptimeM: "хв",

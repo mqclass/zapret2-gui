@@ -97,6 +97,8 @@ export interface TgProxyStatus {
   tg_link: string;
   uptime_secs: number;
   last_error: string | null;
+  /** Active health-check failure while the bridge is still running. */
+  degraded_reason?: string | null;
   /** Connection mode: "auto" | "cfproxy" | "direct". */
   mode: string;
   /** Whether LAN access is enabled (bridge bound to 0.0.0.0). */

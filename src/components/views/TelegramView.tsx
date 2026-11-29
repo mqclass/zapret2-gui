@@ -364,6 +364,18 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
     </>
   );
 
+  const dashboardDegradedReason = status?.stale_secret_detected
+    ? t.telegram.staleTitle
+    : status?.secret_rotated
+    ? t.telegram.rotatedTitle
+    : status?.degraded_reason
+    ? status.degraded_reason
+    : (status?.bad_handshake_count ?? 0) > 0
+    ? t.telegram.degraded
+    : isRunning && status?.last_error
+    ? status.last_error
+    : null;
+
   if (variant === "dashboard") {
     return (
       <div className="t-card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -400,8 +412,19 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
                   )}
                 </span>
               )}
+              {isRunning && dashboardDegradedReason && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+                  <AlertTriangle className="h-3 w-3" />
+                  {t.telegram.degraded}
+                </span>
+              )}
             </div>
-            {(error || status?.last_error) && (
+            {isRunning && dashboardDegradedReason && (
+              <p className="text-[11px] text-amber-300/90 truncate mt-1" title={dashboardDegradedReason}>
+                {dashboardDegradedReason}
+              </p>
+            )}
+            {!dashboardDegradedReason && (error || status?.last_error) && (
               <p className="text-[11px] text-rose-300 truncate mt-1" title={error ?? status?.last_error ?? ""}>
                 {error ?? status?.last_error}
               </p>

@@ -45,6 +45,9 @@ pub struct SystemStatusResponse {
 pub struct AppState {
     /// Makes explicit Quit single-flight and blocks delayed autostart work.
     pub exit_started: Arc<AtomicBool>,
+    /// Serializes Start with Quit: Quit takes the write side, Start holds the
+    /// read side for the whole migration/start operation.
+    pub start_gate: Arc<tokio::sync::RwLock<()>>,
     /// Where the engine runs: in-process or attached to zapret2-svc.exe.
     /// Swapped to Remote when the GUI attaches to a running service.
     pub backend: Arc<parking_lot::RwLock<crate::svc_client::SupervisorBackend>>,
@@ -65,6 +68,18 @@ pub struct AppState {
     pub classifier_cancel: Arc<std::sync::atomic::AtomicBool>,
     pub classifier_restored:
         Arc<parking_lot::Mutex<Option<crate::engine::block_classifier::ClassifierSession>>>,
+}
+
+fn ensure_exit_flag_clear(exit_started: &AtomicBool) -> Result<(), String> {
+    if exit_started.load(Ordering::SeqCst) {
+        Err("APP_EXITING".into())
+    } else {
+        Ok(())
+    }
+}
+
+pub fn ensure_not_exiting(state: &AppState) -> Result<(), String> {
+    ensure_exit_flag_clear(&state.exit_started)
 }
 
 /// TTL for the resolved-binaries cache: binaries are re-discovered at most this often,
@@ -175,6 +190,8 @@ pub async fn start_supervisor(
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
+    let _start_guard = state.start_gate.read().await;
+    ensure_not_exiting(&state)?;
     // NOTE (M-1): the fail-closed admin gate lives inside Supervisor::start()
     // itself (and inside the svc), so tray/autostart callers get the same
     // protection. This command only translates the error for the UI
@@ -347,21 +364,38 @@ pub async fn parse_args_string(raw: String) -> Result<Vec<String>, String> {
 /// final SCM state is verified. Failure leaves the GUI open for a retry.
 pub async fn graceful_exit(app: &tauri::AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
+    let exit_guard = match tokio::time::timeout(Duration::from_secs(10), state.start_gate.write()).await {
+        Ok(guard) => guard,
+        Err(_) => {
+            let logger = crate::engine::logger::FileLogger::new();
+            logger.write_entry(
+                "ERROR",
+                "Quit teardown failed: a Start operation is still in progress",
+            );
+            logger.flush();
+            return Err("a Start operation is still in progress".into());
+        }
+    };
     if state.exit_started.swap(true, Ordering::SeqCst) {
         return Ok(());
     }
+    drop(exit_guard);
 
-    let result = graceful_exit_inner(app).await;
+    let logger = crate::engine::logger::FileLogger::new();
+    logger.write_entry("INFO", "Quit teardown started");
+    let result = graceful_exit_inner(app, &logger).await;
     if let Err(e) = &result {
         state.exit_started.store(false, Ordering::SeqCst);
-        let logger = crate::engine::logger::FileLogger::new();
         logger.write_entry("ERROR", &format!("Quit teardown failed: {e}"));
         logger.flush();
     }
     result
 }
 
-async fn graceful_exit_inner(app: &tauri::AppHandle) -> Result<(), String> {
+async fn graceful_exit_inner(
+    app: &tauri::AppHandle,
+    logger: &crate::engine::logger::FileLogger,
+) -> Result<(), String> {
     let (tgproxy, backend) = {
         let state = app.state::<AppState>();
         let tgproxy = state.tgproxy.read().clone();
@@ -401,6 +435,23 @@ async fn graceful_exit_inner(app: &tauri::AppHandle) -> Result<(), String> {
         let _ = tokio::time::timeout(Duration::from_secs(5), tgproxy.stop()).await;
     }
 
+    if !backend.is_remote() {
+        logger.write_entry("INFO", "Quit: stopping Local backend");
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let stop_timeout = remaining.min(Duration::from_secs(8));
+        match tokio::time::timeout(stop_timeout, backend.stop()).await {
+            Ok(Ok(())) => logger.write_entry("INFO", "Quit: Local backend stopped"),
+            Ok(Err(e)) => logger.write_entry(
+                "WARN",
+                &format!("Quit: Local backend stop failed, using path fallback: {e}"),
+            ),
+            Err(_) => logger.write_entry(
+                "WARN",
+                "Quit: Local backend stop timed out, using path fallback",
+            ),
+        }
+    }
+
     // Best-effort graceful svc shutdown, bounded so a wedged pipe cannot hang
     // Quit. A Local GUI also connects here to stop a stale detached svc.
     let graceful = async {
@@ -426,6 +477,7 @@ async fn graceful_exit_inner(app: &tauri::AppHandle) -> Result<(), String> {
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+    logger.write_entry("INFO", "Quit: svc graceful wait finished");
 
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
@@ -437,7 +489,10 @@ async fn graceful_exit_inner(app: &tauri::AppHandle) -> Result<(), String> {
     })
     .await
     .map_err(|e| format!("process cleanup task failed: {e}"))??;
-    let _ = terminated;
+    logger.write_entry(
+        "INFO",
+        &format!("Quit: targeted process sweep finished, terminated={terminated}"),
+    );
 
     // Only touch the driver after every owned engine/svc process has exited.
     let remaining = deadline.saturating_duration_since(Instant::now());
@@ -448,7 +503,9 @@ async fn graceful_exit_inner(app: &tauri::AppHandle) -> Result<(), String> {
     tokio::time::timeout(remaining.min(Duration::from_secs(12)), driver_cleanup)
         .await
         .map_err(|_| "WinDivert cleanup timed out".to_string())??;
-
+    logger.write_entry("INFO", "Quit: WinDivert cleanup verified");
+    logger.write_entry("INFO", "Quit teardown completed");
+    logger.flush();
     app.exit(0);
     Ok(())
 }
@@ -889,6 +946,8 @@ pub async fn get_tgproxy_status(state: State<'_, AppState>) -> Result<TgProxySta
 /// Starts the Telegram MTProto→WebSocket bridge (local or via svc pipe).
 #[tauri::command]
 pub async fn start_tgproxy(state: State<'_, AppState>) -> Result<(), String> {
+    let _start_guard = state.start_gate.read().await;
+    ensure_not_exiting(&state)?;
     // Same svc-migration policy as the Start button: prefer the svc when
     // its binary is available so the bridge outlives the GUI.
     ensure_tgproxy_backend(&state).await;
@@ -1963,6 +2022,35 @@ pub async fn restore_classifier_session_at_startup(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_flag_fails_closed_for_start() {
+        let exiting = AtomicBool::new(false);
+        assert!(ensure_exit_flag_clear(&exiting).is_ok());
+        exiting.store(true, Ordering::SeqCst);
+        assert_eq!(ensure_exit_flag_clear(&exiting).unwrap_err(), "APP_EXITING");
+    }
+
+    #[tokio::test]
+    async fn quit_waits_for_inflight_start_then_fails_closed() {
+        let gate = Arc::new(tokio::sync::RwLock::new(()));
+        let exiting = Arc::new(AtomicBool::new(false));
+        let start_guard = gate.read().await;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let quit_gate = gate.clone();
+        let quit_exit = exiting.clone();
+        tokio::spawn(async move {
+            let _quit_guard = quit_gate.write().await;
+            quit_exit.store(true, Ordering::SeqCst);
+            let _ = tx.send(());
+        });
+        tokio::task::yield_now().await;
+        assert!(!exiting.load(Ordering::SeqCst));
+        drop(start_guard);
+        rx.await.unwrap();
+        assert_eq!(ensure_exit_flag_clear(&exiting).unwrap_err(), "APP_EXITING");
+    }
 
     #[test]
     fn test_window_unmaximize_method_exists() {

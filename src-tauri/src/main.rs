@@ -92,6 +92,7 @@ async fn main() {
         })
         .manage(AppState {
             exit_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            start_gate: Arc::new(tokio::sync::RwLock::new(())),
             backend: Arc::new(parking_lot::RwLock::new(
                 crate::svc_client::SupervisorBackend::Local(supervisor_clone),
             )),
@@ -173,8 +174,10 @@ async fn main() {
                 let tgproxy_backend = app_state.tgproxy.clone();
                 let restored = app_state.classifier_restored.clone();
                 let exit_started = app_state.exit_started.clone();
+                let start_gate = app_state.start_gate.clone();
                 let handle_clone = handle.clone();
                 tauri::async_runtime::spawn(async move {
+                    let _start_guard = start_gate.read().await;
                     if exit_started.load(std::sync::atomic::Ordering::SeqCst) {
                         return;
                     }
@@ -272,8 +275,13 @@ async fn main() {
                 .state::<crate::commands::AppState>()
                 .tgproxy
                 .clone();
+            let start_gate = handle
+                .state::<crate::commands::AppState>()
+                .start_gate
+                .clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                let _start_guard = start_gate.read().await;
                 if handle
                     .state::<crate::commands::AppState>()
                     .exit_started
@@ -304,9 +312,14 @@ async fn main() {
                 let tgproxy_auto =
                     app.state::<crate::commands::AppState>().tgproxy.clone();
                 let app_auto = app.handle().clone();
+                let start_gate = app_auto
+                    .state::<crate::commands::AppState>()
+                    .start_gate
+                    .clone();
                 tauri::async_runtime::spawn(async move {
                     // Small delay to allow Windows network adapters to finish DHCP/gateway connection
                     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    let _start_guard = start_gate.read().await;
                     if app_auto
                         .state::<crate::commands::AppState>()
                         .exit_started
@@ -403,8 +416,19 @@ async fn main() {
                             let backend = app_h.state::<crate::commands::AppState>().backend.clone();
                             let tgproxy_backend =
                                 app_h.state::<crate::commands::AppState>().tgproxy.clone();
+                            let start_gate = app_h
+                                .state::<crate::commands::AppState>()
+                                .start_gate
+                                .clone();
                             let h = app_h.clone();
                             tokio::spawn(async move {
+                                let _start_guard = start_gate.read().await;
+                                if h.state::<crate::commands::AppState>()
+                                    .exit_started
+                                    .load(std::sync::atomic::Ordering::SeqCst)
+                                {
+                                    return;
+                                }
                                 // Same svc-migration policy as the Start button.
                                 let backend_snapshot = backend.read().clone();
                                 if crate::svc_client::backend_needs_attach(&backend_snapshot).await

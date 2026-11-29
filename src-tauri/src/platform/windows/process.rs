@@ -780,7 +780,14 @@ pub fn terminate_processes_at_paths(
                                         _ => errors.push(format!("could not wait for PID {pid}")),
                                     }
                                 } else {
-                                    errors.push(format!("could not terminate PID {pid}"));
+                                    let terminate_error = std::io::Error::last_os_error();
+                                    if WaitForSingleObject(handle, 1000) == WAIT_OBJECT_0 {
+                                        terminated += 1;
+                                    } else {
+                                        errors.push(format!(
+                                            "could not terminate PID {pid}: {terminate_error}"
+                                        ));
+                                    }
                                 }
                             }
                             let _ = CloseHandle(handle);

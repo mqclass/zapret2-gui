@@ -838,6 +838,7 @@ export const en: Translations = {
     running: "Running",
     stopped: "Stopped",
     error: "Error",
+    degraded: "Degraded",
     uptime: "Running for",
     uptimeH: "h",
     uptimeM: "m",

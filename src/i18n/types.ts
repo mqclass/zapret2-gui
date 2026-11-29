@@ -835,6 +835,7 @@ export interface Translations {
     running: string;
     stopped: string;
     error: string;
+    degraded: string;
     uptime: string;
     uptimeH: string;
     uptimeM: string;

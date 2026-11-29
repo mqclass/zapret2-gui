@@ -838,6 +838,7 @@ export const ru: Translations = {
     running: "Запущен",
     stopped: "Остановлен",
     error: "Ошибка",
+    degraded: "Деградация",
     uptime: "Работает уже",
     uptimeH: "ч",
     uptimeM: "мин",
