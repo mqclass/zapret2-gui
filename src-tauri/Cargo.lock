@@ -6074,7 +6074,7 @@ dependencies = [
 
 [[package]]
 name = "zapret2-supervisor"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "clap",
  "embed-resource 2.5.2",
