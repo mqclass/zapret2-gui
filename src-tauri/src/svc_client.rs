@@ -621,6 +621,7 @@ impl TgproxyBackend {
                 tg_link: String::new(),
                 uptime_secs: 0,
                 last_error: Some("svc unreachable".to_string()),
+                degraded_reason: Some("svc unreachable".to_string()),
                 mode: "auto".to_string(),
                 lan_enabled: false,
                 lan_ip: None,

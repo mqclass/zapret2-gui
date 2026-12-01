@@ -13,6 +13,7 @@
 //! implementation the svc installs on its engine: every engine event is
 //! fanned out to all currently subscribed pipe clients.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -75,6 +76,10 @@ impl EventSink for PipeSink {
     }
 }
 
+fn start_allowed(shutting_down: &AtomicBool) -> bool {
+    !shutting_down.load(Ordering::SeqCst)
+}
+
 /// Per-connection handler: JSON-lines request/response, plus an optional
 /// event subscription streaming [`SvcEvent`]s back.
 ///
@@ -86,6 +91,7 @@ async fn handle_client<S>(
     supervisor: Arc<Supervisor>,
     tgproxy: Arc<TgProxyManager>,
     event_tx: broadcast::Sender<SvcEvent>,
+    shutting_down: Arc<AtomicBool>,
 ) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
 {
@@ -145,6 +151,10 @@ async fn handle_client<S>(
                         }).await;
                     }
                     ClientMessage::Start { strategy_id, custom_args } => {
+                        if !start_allowed(&shutting_down) {
+                            let _ = write_msg(&writer, &ServerMessage::err("APP_EXITING".to_string())).await;
+                            continue;
+                        }
                         let r = supervisor.clone().start(strategy_id, custom_args).await;
                         let reply = match r {
                             Ok(()) => ServerMessage::ok(),
@@ -186,6 +196,7 @@ async fn handle_client<S>(
                         let _ = write_msg(&writer, &ServerMessage::ok()).await;
                     }
                     ClientMessage::Shutdown => {
+                        shutting_down.store(true, Ordering::SeqCst);
                         let _ = write_msg(&writer, &ServerMessage::ok()).await;
                         // Graceful: stop the bridge and the engine (Job Object
                         // kills winws2), then terminate. The updater waits for
@@ -195,6 +206,10 @@ async fn handle_client<S>(
                         std::process::exit(0);
                     }
                     ClientMessage::TgproxyStart => {
+                        if !start_allowed(&shutting_down) {
+                            let _ = write_msg(&writer, &ServerMessage::err("APP_EXITING".to_string())).await;
+                            continue;
+                        }
                         let r = tgproxy.clone().start().await;
                         let reply = match r {
                             Ok(()) => ServerMessage::ok(),
@@ -383,6 +398,7 @@ pub async fn run_pipe_server(
 ) {
     use std::time::Duration;
 
+    let shutting_down = Arc::new(AtomicBool::new(false));
     loop {
         let server = match create_secure_pipe() {
             Ok(s) => s,
@@ -397,8 +413,9 @@ pub async fn run_pipe_server(
                 let sup = supervisor.clone();
                 let tgp = tgproxy.clone();
                 let tx = event_tx.clone();
+                let stopping = shutting_down.clone();
                 tokio::spawn(async move {
-                    handle_client(server, sup, tgp, tx).await;
+                    handle_client(server, sup, tgp, tx, stopping).await;
                 });
             }
             Err(e) => {
@@ -435,6 +452,7 @@ pub async fn run_pipe_server(
     use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
+    let shutting_down = Arc::new(AtomicBool::new(false));
     let path = crate::svc_ipc::svc_socket_path();
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -502,8 +520,9 @@ pub async fn run_pipe_server(
                 let sup = supervisor.clone();
                 let tgp = tgproxy.clone();
                 let tx = event_tx.clone();
+                let stopping = shutting_down.clone();
                 tokio::spawn(async move {
-                    handle_client(stream, sup, tgp, tx).await;
+                    handle_client(stream, sup, tgp, tx, stopping).await;
                 });
             }
             Err(e) => {
@@ -511,5 +530,18 @@ pub async fn run_pipe_server(
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_is_rejected_after_shutdown_begins() {
+        let shutting_down = AtomicBool::new(false);
+        assert!(start_allowed(&shutting_down));
+        shutting_down.store(true, Ordering::SeqCst);
+        assert!(!start_allowed(&shutting_down));
     }
 }
