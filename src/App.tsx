@@ -427,6 +427,11 @@ const AppContent: React.FC = () => {
         msg = t.update.sidecarRunning.replace("{name}", name);
       } else if (/RELEASE_CHANGED/.test(raw)) {
         msg = t.update.releaseChanged;
+      } else if (/NETWORK:/.test(raw)) {
+        // Backend prefixes every connectivity failure with NETWORK: (see
+        // updater.rs). Show a human sentence; the raw reqwest text stays
+        // in the console.error below for diagnostics.
+        msg = t.update.networkFailed;
       } else {
         msg =
           stage === "install"

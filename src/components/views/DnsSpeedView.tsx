@@ -63,6 +63,13 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
   const [hostsError, setHostsError] = useState<string | null>(null);
   const hostsTimers = React.useRef<number[]>([]);
 
+  const hostsLastErrorText = (raw: string): string => {
+    if (/Не удалось скачать|error sending request|dns\.geohide\.ru/i.test(raw)) {
+      return t.smartHosts.sourceDownloadFailed;
+    }
+    return raw;
+  };
+
   useEffect(() => {
     return () => {
       hostsTimers.current.forEach((id) => window.clearTimeout(id));
@@ -584,7 +591,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
           {hostsStatus?.enabled && hostsStatus.last_error && (
             <div className="flex items-center gap-2 text-[11px] text-amber-300/90">
               <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{hostsStatus.last_error}</span>
+              <span className="truncate">{hostsLastErrorText(hostsStatus.last_error)}</span>
             </div>
           )}
 
@@ -1028,7 +1035,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
           {hostsStatus?.enabled && hostsStatus.last_error && (
             <div className="flex items-center gap-2 text-[11px] text-amber-300/90">
               <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-              <span>{hostsStatus.last_error}</span>
+              <span>{hostsLastErrorText(hostsStatus.last_error)}</span>
             </div>
           )}
 

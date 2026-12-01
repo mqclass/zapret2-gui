@@ -499,6 +499,7 @@ export interface Translations {
     successRefreshed: string;
     howItWorks: string;
     backupNote: string;
+    sourceDownloadFailed: string;
     sourcesSavedHint: string;
   };
   youtubeThrottle: {
@@ -718,6 +719,7 @@ export interface Translations {
     installing: string;
     engineStopNote: string;
     downloadFailed: string;
+    networkFailed: string;
     hashMismatch: string;
     installFailed: string;
     engineRunning: string;

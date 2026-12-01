@@ -489,6 +489,7 @@ export const en: Translations = {
     successRefreshed: "Lists refreshed",
     howItWorks: "Hosts tells Windows where to find a site, bypassing poisoned DNS. Lists refresh automatically once a day. Your own hosts entries are never touched, only our block is removed.",
     backupNote: "Your original hosts file is backed up before the first enable.",
+    sourceDownloadFailed: "One of the list sources could not be downloaded. The addresses already applied stayed in place, try refreshing later.",
     sourcesSavedHint: "Choice saved, will apply when enabled",
   },
   youtubeThrottle: {
@@ -719,6 +720,8 @@ export const en: Translations = {
     engineStopNote:
       "The bypass is currently active and will be temporarily stopped during installation. Connections (calls, downloads, streams) will drop.",
     downloadFailed: "Update download failed",
+    networkFailed:
+      "Could not reach GitHub. Check your connection and try again, the connection sometimes just drops.",
     hashMismatch:
       "Archive checksum mismatch — the file was deleted and installation was cancelled. Try again later.",
     installFailed: "Update installation failed",
