@@ -36,6 +36,37 @@ pub const TGWS_LAN_HOST: &str = "0.0.0.0";
 /// Default MTProto listen port (Telegram clients default to 1443 for proxies).
 pub const TGWS_DEFAULT_PORT: u16 = 1443;
 
+/// Direct-WebSocket targets for Telegram DC 2 and DC 4.
+///
+/// The bridge's own built-in default (`DEFAULT_DC_IP_TARGETS` in the vendored
+/// crate) is only applied when *neither* `--cf-domain` nor `--default-domains`
+/// is set (`config.rs`: `if self.dc_ip.is_empty() && self.cf_domains.is_empty()
+/// && !self.default_domains`). Our `auto` and `cfproxy` modes always pass
+/// `--default-domains`, so that default never fires and the direct-WS tier is
+/// skipped for every DC: the ladder starts at `not in --dc-ip config`, walks
+/// the Cloudflare domains, and ends on raw TCP to `149.154.167.51`/`.91`.
+///
+/// On networks where the CF domain list is DNS-poisoned or its edges are
+/// blocked, that leaves the bridge with no working egress at all - the user
+/// sees a proxy that accepts the client handshake and then never loads
+/// anything. Passing the targets explicitly restores the direct-WS tier
+/// regardless of the CF flags.
+pub const TGWS_DC_IP_TARGETS: &[(&str, &str)] =
+    &[("2", "149.154.167.220"), ("4", "149.154.167.220")];
+
+/// Cloudflare edge IPs for the CF-proxy tier, pinned via `--cf-ip`.
+///
+/// On poisoned-DNS networks the `kws{N}.<cf-domain>` names resolve to
+/// addresses that accept TCP but never complete the TLS handshake, so the
+/// CF tier fails for every domain in the list even though Cloudflare itself
+/// is reachable. `--cf-ip` makes those tiers dial a known edge directly while
+/// keeping the real SNI/Host, so Cloudflare still routes to the right zone.
+///
+/// These are Cloudflare anycast edges, not zone-specific: any of them serves
+/// any zone. They are a static fallback by design (there is no probe here),
+/// so if one is blocked in the future it can be swapped for another edge.
+pub const TGWS_CF_EDGE_IPS: &[&str] = &["104.16.0.1", "104.17.0.1", "162.159.140.1"];
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct TgProxyStatus {
@@ -715,6 +746,14 @@ impl TgProxyManager {
         // auto mode (leaving only DPI-blocked direct TCP), and in cfproxy
         // mode the bridge refuses to start at all (pinned to an unconfigured
         // tier). "direct" intentionally skips Cloudflare entirely.
+        //
+        // --dc-ip is passed unconditionally: `--default-domains` suppresses
+        // the crate's own built-in DC targets (see TGWS_DC_IP_TARGETS), and
+        // without them the direct-WebSocket tier is skipped for every DC.
+        for (dc, ip) in TGWS_DC_IP_TARGETS {
+            args.push("--dc-ip".to_string());
+            args.push(format!("{dc}:{ip}"));
+        }
         match normalize_mode(mode) {
             "cfproxy" => {
                 args.push("--default-domains".to_string());
@@ -729,7 +768,19 @@ impl TgProxyManager {
                 args.push("--default-domains".to_string());
             }
         }
+        // Pin Cloudflare edges only for the modes that actually use the CF
+        // tier: "direct" skips it, so the flag would be dead weight there.
+        if normalize_mode(mode) != "direct" {
+            args.push("--cf-ip".to_string());
+            args.push(TGWS_CF_EDGE_IPS.join(","));
+        }
         tg_ws_proxy_rs::config::Config::try_parse_from(args)
+            // `try_parse_from` only parses; every value that can be defaulted
+            // after parsing lives in `with_defaults` (DC targets, secret
+            // normalization, Worker-domain normalization, `--cf-priority`
+            // expansion). The binary and `try_from_cli_line` both apply it —
+            // skipping it here left the bridge with no DC targets at all.
+            .map(|config| config.with_defaults())
             .map_err(|e| TgProxyError::Bridge(format!("invalid bridge config: {e}")))
     }
 
@@ -1444,5 +1495,73 @@ mod tests {
         )
         .expect("bridge config must parse");
         assert_eq!(cfg.link_host(), "192.168.1.121");
+    }
+
+    #[test]
+    fn bridge_config_always_pins_dc_targets() {
+        // Regression: `--default-domains` suppresses the crate's built-in
+        // DC targets, so without an explicit `--dc-ip` the direct-WebSocket
+        // tier is skipped for every DC and the bridge falls straight to
+        // raw TCP. Every mode must carry the targets.
+        for mode in ["auto", "cfproxy", "direct"] {
+            let cfg = TgProxyManager::bridge_config(
+                TGWS_DEFAULT_HOST,
+                1443,
+                TEST_SECRET,
+                mode,
+                TGWS_DEFAULT_HOST,
+            )
+            .expect("bridge config must parse");
+            let redirects = cfg.dc_redirects();
+            assert_eq!(
+                redirects.get(&2).map(String::as_str),
+                Some("149.154.167.220"),
+                "mode {mode} must route DC 2 to the direct-WS target"
+            );
+            assert_eq!(
+                redirects.get(&4).map(String::as_str),
+                Some("149.154.167.220"),
+                "mode {mode} must route DC 4 to the direct-WS target"
+            );
+        }
+    }
+
+    #[test]
+    fn bridge_config_pins_cf_edges_only_where_cf_is_used() {
+        // The CF edge pin keeps the CF tier working when the `kws{N}` names
+        // resolve to poisoned addresses. "direct" never uses that tier, so
+        // the flag must not be passed there.
+        for mode in ["auto", "cfproxy"] {
+            let cfg = TgProxyManager::bridge_config(
+                TGWS_DEFAULT_HOST,
+                1443,
+                TEST_SECRET,
+                mode,
+                TGWS_DEFAULT_HOST,
+            )
+            .expect("bridge config must parse");
+            let pinned: Vec<String> = cfg.cf_ips.iter().map(|ip| ip.to_string()).collect();
+            assert_eq!(
+                pinned,
+                TGWS_CF_EDGE_IPS
+                    .iter()
+                    .map(|ip| ip.to_string())
+                    .collect::<Vec<_>>(),
+                "mode {mode} must pin the Cloudflare edges"
+            );
+        }
+
+        let cfg = TgProxyManager::bridge_config(
+            TGWS_DEFAULT_HOST,
+            1443,
+            TEST_SECRET,
+            "direct",
+            TGWS_DEFAULT_HOST,
+        )
+        .expect("bridge config must parse");
+        assert!(
+            cfg.cf_ips.is_empty(),
+            "direct mode must not pin Cloudflare edges"
+        );
     }
 }
