@@ -67,6 +67,38 @@ pub const TGWS_DC_IP_TARGETS: &[(&str, &str)] =
 /// so if one is blocked in the future it can be swapped for another edge.
 pub const TGWS_CF_EDGE_IPS: &[&str] = &["104.16.0.1", "104.17.0.1", "162.159.140.1"];
 
+/// `tracing` target prefix of the vendored bridge crate.
+///
+/// Used to keep its DEBUG lines while every other crate is held at INFO:
+/// the stale-secret detection reads the bridge's `handshake ok` and
+/// `bad handshake` events, which the vendor emits at DEBUG.
+const VENDOR_LOG_TARGET: &str = "tg_ws_proxy_rs";
+
+/// Level filter for the bridge's `tracing` subscriber.
+///
+/// The subscriber used to have no filter at all, so every crate in the process
+/// pushed its TRACE/DEBUG chatter into our log. The measured cost was
+/// `hyper-util`'s connection-pool lifecycle - `Http::connect;` (a TRACE line),
+/// `connecting to`, `waiting for connection to be ready`, `connection is
+/// ready`, `http1 handshake complete`, `put; add idle connection`, `reuse idle
+/// connection`, `take? ... expiration` - at 3507 `Http::connect` and 5507 pool
+/// lines against 385 real bridge events. That alone rotated the 5 MB log out of
+/// its own history.
+///
+/// So: default everything to INFO, then re-enable DEBUG for the vendored crate
+/// only. Its `handshake ok:` and `bad handshake (wrong secret or reserved
+/// prefix)` lines are emitted at DEBUG and the stale-secret detection in
+/// `BridgeLogLayer::on_event` is built on exactly those two. Filtering by
+/// target rather than by level keeps that detection working while dropping the
+/// dependency noise. `Targets` also reports DEBUG as its max-level hint, so
+/// TRACE callsites stay disabled in the hot path.
+fn bridge_log_filter() -> tracing_subscriber::filter::Targets {
+    use tracing_subscriber::filter::{LevelFilter, Targets};
+    Targets::new()
+        .with_default(LevelFilter::INFO)
+        .with_target(VENDOR_LOG_TARGET, LevelFilter::DEBUG)
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct TgProxyStatus {
@@ -1153,7 +1185,12 @@ impl TgProxyManager {
                 redact,
                 health,
             };
-            let subscriber = tracing_subscriber::registry().with(layer);
+            // The filter goes outermost so it also acts as the global
+            // max-level hint: TRACE callsites are registered as `never`
+            // instead of being evaluated on every poll.
+            let subscriber = tracing_subscriber::registry()
+                .with(layer)
+                .with(bridge_log_filter());
             if tracing::subscriber::set_global_default(subscriber).is_err() {
                 // Another subscriber already owns the global default: the
                 // library's diagnostics (handshakes, ladder decisions)
@@ -1563,5 +1600,36 @@ mod tests {
             cfg.cf_ips.is_empty(),
             "direct mode must not pin Cloudflare edges"
         );
+    }
+
+    #[test]
+    fn bridge_log_filter_keeps_vendor_debug_and_drops_dependency_trace() {
+        // The stale-secret detection depends on the vendor's DEBUG handshake
+        // lines, while the connection-pool chatter that used to rotate the log
+        // comes from `hyper-util` at TRACE/DEBUG. Both must keep their current
+        // verdicts, or the log either goes silent on real problems or drowns
+        // in dependency noise again.
+        let filter = bridge_log_filter();
+
+        assert!(filter.would_enable(VENDOR_LOG_TARGET, &tracing::Level::DEBUG));
+        assert!(filter.would_enable("tg_ws_proxy_rs::proxy", &tracing::Level::DEBUG));
+        assert!(filter.would_enable(VENDOR_LOG_TARGET, &tracing::Level::INFO));
+
+        for target in [
+            "hyper_util::client::legacy::connect::http",
+            "hyper_util::client::legacy::pool",
+            "hyper::proto::h1",
+        ] {
+            for level in [tracing::Level::TRACE, tracing::Level::DEBUG] {
+                assert!(
+                    !filter.would_enable(target, &level),
+                    "{target} must not log at {level:?}"
+                );
+            }
+            // Warnings and errors from any crate still reach the log.
+            assert!(filter.would_enable(target, &tracing::Level::WARN));
+        }
+        assert!(!filter.would_enable(VENDOR_LOG_TARGET, &tracing::Level::TRACE));
+        assert!(filter.would_enable("reqwest::connect", &tracing::Level::ERROR));
     }
 }
