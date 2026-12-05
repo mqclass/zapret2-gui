@@ -3367,6 +3367,17 @@ impl Supervisor {
             args.extend(exclude_lines.iter().cloned());
             args.push("--payload=quic_initial".into());
             args.push("--lua-desync=fake:blob=quic_google:repeats=11".into());
+            // The fakes are decoys; this line touches the REAL Initial.
+            // A QUIC client pads its Initial to at least 1200 bytes and
+            // usually stops right there, which gives a DPI a stable
+            // length to fingerprint. Growing the payload by 32 bytes
+            // (only inside the 1200..1300 window, so it never touches
+            // the small decoys or the server's own Initials) breaks
+            // that length match without touching the encrypted body:
+            // the extra bytes are appended after the packet the server
+            // parses.
+            args
+                .push("--lua-desync=udplen:increment=32:min=1200:max=1300".into());
         }
 
         if is_game {
@@ -3572,6 +3583,7 @@ mod tests {
             "--ipset-exclude=lists/ipset-exclude-user.txt",
             "--payload=quic_initial",
             "--lua-desync=fake:blob=quic_google:repeats=11",
+            "--lua-desync=udplen:increment=32:min=1200:max=1300",
         ]
         .iter()
         .map(|s| s.to_string())
