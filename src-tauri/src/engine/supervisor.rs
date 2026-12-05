@@ -3198,8 +3198,38 @@ impl Supervisor {
         // The preset's TLS desync pair: identical parameters in the
         // FULL section and in both STRICT gated sections. The mode
         // changes WHERE desync applies, never HOW it desyncs.
-        let fake_tls =
-            "--lua-desync=fake:blob=fake_default_tls:tcp_md5:tls_mod=rnd,rndsni,dupsid";
+        //
+        // Three fooling options ride on the fake. They answer
+        // different checks, so all three stay together:
+        //   tcp_md5        - adds a TCP MD5 signature option. Two
+        //                    effects, one solid and one claimed: the
+        //                    server did not negotiate MD5, so it
+        //                    ignores the segment, which is what a fake
+        //                    wants anyway; and the reference presets
+        //                    carry it on the theory that a DPI treats
+        //                    an MD5-signed packet as authenticated and
+        //                    skips deep inspection. The first is how
+        //                    TCP works, the second is the reference's
+        //                    rationale and is not something we measured.
+        //   tcp_ts=-600000 - shifts the timestamp option by 600000 ms,
+        //                    i.e. ten minutes into the past. A peer
+        //                    that validates timestamps (PAWS) then
+        //                    treats the decoy as an old duplicate for
+        //                    its sequence number and discards it, so
+        //                    the DPI sees the fake while the server
+        //                    keeps using the real packet.
+        //   ip_id=zero     - zeroes the IPv4 identification field,
+        //                    which is the form Windows and Linux emit
+        //                    for atomic datagrams (DF set). The decoy
+        //                    then carries the same identification
+        //                    shape as ordinary traffic.
+        // tcp_ts is a no-op when the connection has no timestamp
+        // option (apply_fooling logs and moves on), so a client that
+        // disabled timestamps loses nothing else. ip_id=zero does not
+        // collide with the ipfrag preset: rawsend_dissect_ipfrag
+        // already replaces a zero id with a random one because
+        // fragments with id 0 are dropped.
+        let fake_tls = "--lua-desync=fake:blob=fake_default_tls:tcp_md5:tls_mod=rnd,rndsni,dupsid:tcp_ts=-600000:ip_id=zero";
         let multisplit =
             "--lua-desync=multisplit:pos=2:seqovl=5:seqovl_pattern=0x1603030000";
         // The syndata preset's extra instance: same fake blob and
@@ -3207,7 +3237,7 @@ impl Supervisor {
         // Placed before the section's payload lines (see below), so
         // no --payload restriction applies to it.
         let syndata_spec =
-            "--lua-desync=syndata:blob=fake_default_tls:tcp_md5:tls_mod=rnd,rndsni,dupsid";
+            "--lua-desync=syndata:blob=fake_default_tls:tcp_md5:tls_mod=rnd,rndsni,dupsid:tcp_ts=-600000:ip_id=zero";
 
         // Exclusion lines, split in the two families because the auto
         // gate already emits the host pair and the game sections carry
@@ -3329,7 +3359,7 @@ impl Supervisor {
             args.push("--payload=tls_client_hello".into());
             args.push(fake_tls.into());
             args.push("--payload=http_req".into());
-            args.push("--lua-desync=fake:blob=fake_default_http:tcp_md5".into());
+            args.push("--lua-desync=fake:blob=fake_default_http:tcp_md5:tcp_ts=-600000:ip_id=zero".into());
             args.push("--payload=tls_client_hello,http_req".into());
             args.push(multisplit.into());
         }
@@ -3578,9 +3608,9 @@ mod tests {
             "--lua-init=@zapret-antidpi.lua",
             "--lua-init=@zapret-yt4k.lua",
             "--payload=tls_client_hello",
-            "--lua-desync=fake:blob=fake_default_tls:tcp_md5:tls_mod=rnd,rndsni,dupsid",
+            "--lua-desync=fake:blob=fake_default_tls:tcp_md5:tls_mod=rnd,rndsni,dupsid:tcp_ts=-600000:ip_id=zero",
             "--payload=http_req",
-            "--lua-desync=fake:blob=fake_default_http:tcp_md5",
+            "--lua-desync=fake:blob=fake_default_http:tcp_md5:tcp_ts=-600000:ip_id=zero",
             "--payload=tls_client_hello,http_req",
             "--lua-desync=multisplit:pos=2:seqovl=5:seqovl_pattern=0x1603030000",
             "--new=discord_voice",
@@ -3638,8 +3668,7 @@ mod tests {
     #[test]
     fn test_lua_syndata_preset_adds_syn_instance_before_payloads() {
         use crate::platform::settings::SplitTunnelMode;
-        const SYNDATA_SPEC: &str =
-            "--lua-desync=syndata:blob=fake_default_tls:tcp_md5:tls_mod=rnd,rndsni,dupsid";
+        const SYNDATA_SPEC: &str = "--lua-desync=syndata:blob=fake_default_tls:tcp_md5:tls_mod=rnd,rndsni,dupsid:tcp_ts=-600000:ip_id=zero";
         let build = |mode: SplitTunnelMode| {
             let excludes = lua_test_excludes();
             Supervisor::build_lua_preset_args(
@@ -3693,8 +3722,7 @@ mod tests {
     #[test]
     fn test_lua_syndata_preset_stays_behind_auto_gate() {
         use crate::platform::settings::SplitTunnelMode;
-        const SYNDATA_SPEC: &str =
-            "--lua-desync=syndata:blob=fake_default_tls:tcp_md5:tls_mod=rnd,rndsni,dupsid";
+        const SYNDATA_SPEC: &str = "--lua-desync=syndata:blob=fake_default_tls:tcp_md5:tls_mod=rnd,rndsni,dupsid:tcp_ts=-600000:ip_id=zero";
         // With auto-hostlist on (FULL and GAME share the gated main
         // section), the instance must stay behind the WHOLE gate -
         // the three includes, the four exclusion lists and the auto
