@@ -3348,9 +3348,22 @@ impl Supervisor {
         // leaves UDP unprotected by design.
         args.push("--new=discord_voice".into());
         args.push("--filter-udp=19294-19344,50000-65535".into());
+        // L7 gate, copied from Flowseal's Discord Voice. Without it
+        // the section fakes EVERY outgoing datagram in 50000-65535
+        // (six decoys per flow start, --out-range=n1-n4): game
+        // traffic, WebRTC, plain DNS-over-UDP and anything else a
+        // program picks in that range gets six forged packets before
+        // its own. With the gate only datagrams the engine recognises
+        // as Discord IP discovery or STUN are touched, which is what
+        // Discord voice actually sends.
+        //
+        // The risk this accepts: if L7 detection misses a real voice
+        // datagram, that flow gets no decoy. Flowseal ships the same
+        // gate on the same section, and Discord voice is built on
+        // exactly these two protocols, so a miss is not expected.
+        args.push("--filter-l7=discord,stun".into());
         // No excludes here: Flowseal's Discord Voice section carries
-        // no --import either. It is already narrow (voice ports plus
-        // the discord_udp blob), and a hostname is unknown for a UDP
+        // no --import either, and a hostname is unknown for a UDP
         // flow anyway.
         args.push("--payload=all".into());
         args.push("--out-range=n1-n4".into());
@@ -3572,6 +3585,7 @@ mod tests {
             "--lua-desync=multisplit:pos=2:seqovl=5:seqovl_pattern=0x1603030000",
             "--new=discord_voice",
             "--filter-udp=19294-19344,50000-65535",
+            "--filter-l7=discord,stun",
             "--payload=all",
             "--out-range=n1-n4",
             "--lua-desync=fake:blob=discord_udp:repeats=6",
