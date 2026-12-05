@@ -5,7 +5,7 @@
 -- пресет: fake по tls_client_hello/http_req, multisplit, discord_voice,
 -- quic) супервизор ТОЛЬКО для этого пресета (id "syndata" в
 -- build_lua_preset_args) добавляет в TCP-секции экземпляр
---   --lua-desync=syndata:blob=fake_default_tls:tcp_md5:tls_mod=rnd,rndsni,dupsid
+--   --lua-desync=syndata:blob=fake_default_tls:tcp_md5:tls_mod=rnd,rndsni,dupsid:tcp_ts=-600000:ip_id=zero
 -- без ограничения по payload, ПЕРЕД payload-экземплярами, чтобы он
 -- видел SYN-пакеты соединения. Этот файл определяет все три функции:
 -- fake(), multisplit() и syndata(). Без определения syndata() здесь

@@ -2,14 +2,14 @@
 --
 -- КАК ЭТО РАБОТАЕТ (честно, без магии):
 -- GUI (supervisor.rs, ветка discovered-стратегий) запускает winws2 так:
---   --lua-init=@zapret-lib.lua --lua-init=@zapret-discord-light.lua
+--   --lua-init=@zapret-lib.lua --lua-init=@zapret-antidpi.lua --lua-init=@zapret-discord-light.lua
 --   --filter-tcp=80,443,2053,2083,2087,2096,8443
---   --payload=tls_client_hello --lua-desync=fake:blob=fake_default_tls:tcp_md5:tls_mod=rnd,rndsni,dupsid
---   --payload=http_req        --lua-desync=fake:blob=fake_default_http:tcp_md5
+--   --payload=tls_client_hello --lua-desync=fake:blob=fake_default_tls:tcp_md5:tls_mod=rnd,rndsni,dupsid:tcp_ts=-600000:ip_id=zero
+--   --payload=http_req        --lua-desync=fake:blob=fake_default_http:tcp_md5:tcp_ts=-600000:ip_id=zero
 --   --payload=tls_client_hello,http_req --lua-desync=multisplit:pos=2:seqovl=5:seqovl_pattern=0x1603030000
 --   --blob=discord_udp:@ACTIVE_DISCORD_UDP.bin --blob=quic_google:@quic_initial_www_google_com.bin
---   --new=discord_voice --filter-udp=19294-19344,50000-65535 --payload=all --out-range=n1-n4 --lua-desync=fake:blob=discord_udp:repeats=6
---   --new=quic --filter-udp=443 --payload=quic_initial --lua-desync=fake:blob=quic_google:repeats=11
+--   --new=discord_voice --filter-udp=19294-19344,50000-65535 --filter-l7=discord,stun --payload=all --out-range=n1-n4 --lua-desync=fake:blob=discord_udp:repeats=6
+--   --new=quic --filter-udp=443 --payload=quic_initial --lua-desync=fake:blob=quic_google:repeats=11 --lua-desync=udplen:increment=32:min=1200:max=1300
 -- Этот файл ОБЯЗАТЕЛЬНО определяет функции fake() и multisplit(), которые
 -- вызывают фиксированные аргументы выше. Код функций взят из эталона
 -- strategies/zapret-antidpi.lua, вариации - только переопределением
@@ -19,6 +19,11 @@
 --   fake: сброшены тяжёлые модификаторы (tls_mod и tcp_md5) - фейк
 --     отправляется как есть, один раз. Меньше CPU и меньше шансов, что
 --     сервер/клиент споткнётся о модифицированный пакет.
+--     tcp_ts и ip_id здесь НЕ сбрасываются: это не модификаторы
+--     содержимого, а поля заголовков, и они дешёвые. tcp_ts=-600000
+--     отодвигает метку времени на десять минут назад (сервер отбросит
+--     такой сегмент по PAWS, DPI его увидит), ip_id=zero выставляет
+--     нулевой идентификатор IPv4, как у обычных атомарных датаграмм.
 --   multisplit: только одна точка резки (pos=2) БЕЗ перекрытия (seqovl=0).
 --     Это минимальная резка, которая ещё ломает наивный SNI-анализ.
 --   Цель - низкие задержки для Discord поверх TCP (шлюз, медиа по 443).
@@ -26,10 +31,12 @@
 -- ЧЕСТНЫЕ ОГРАНИЧЕНИЯ:
 --   - Против живого DPI НЕ ИЗМЕРЕН. Новый пресет, проверит пользователь
 --     автоподбором на своей Windows-машине.
---   - Голос Discord по UDP и STUN теперь трогает секция discord_voice
---     из GUI (тот же рецепт, что у флагмана: фейк ACTIVE_DISCORD_UDP,
---     repeats=6), а QUIC - секция quic. Сброс tls_mod/tcp_md5 в fake()
---     касается только TCP-опций и на UDP никак не влияет.
+--   - Голос Discord по UDP и STUN трогает секция discord_voice из GUI
+--     (фейк ACTIVE_DISCORD_UDP, repeats=6), а QUIC - секция quic.
+--     Голос дополнительно ограничен фильтром --filter-l7=discord,stun,
+--     поэтому чужие датаграммы в том же диапазоне портов не трогаются.
+--     Сброс tls_mod/tcp_md5 в fake() касается только TCP-опций и на UDP
+--     никак не влияет.
 --   - Фейковые пакеты TCP - только встроенные fake_default_tls/http;
 --     UDP-фейки берутся из .bin-файлов через --blob (см. выше).
 

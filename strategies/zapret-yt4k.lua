@@ -2,14 +2,14 @@
 --
 -- КАК ЭТО РАБОТАЕТ (честно, без магии):
 -- GUI (supervisor.rs, ветка discovered-стратегий) запускает winws2 так:
---   --lua-init=@zapret-lib.lua --lua-init=@zapret-yt4k.lua
+--   --lua-init=@zapret-lib.lua --lua-init=@zapret-antidpi.lua --lua-init=@zapret-yt4k.lua
 --   --filter-tcp=80,443,2053,2083,2087,2096,8443
---   --payload=tls_client_hello --lua-desync=fake:blob=fake_default_tls:tcp_md5:tls_mod=rnd,rndsni,dupsid
---   --payload=http_req        --lua-desync=fake:blob=fake_default_http:tcp_md5
+--   --payload=tls_client_hello --lua-desync=fake:blob=fake_default_tls:tcp_md5:tls_mod=rnd,rndsni,dupsid:tcp_ts=-600000:ip_id=zero
+--   --payload=http_req        --lua-desync=fake:blob=fake_default_http:tcp_md5:tcp_ts=-600000:ip_id=zero
 --   --payload=tls_client_hello,http_req --lua-desync=multisplit:pos=2:seqovl=5:seqovl_pattern=0x1603030000
 --   --blob=discord_udp:@ACTIVE_DISCORD_UDP.bin --blob=quic_google:@quic_initial_www_google_com.bin
---   --new=discord_voice --filter-udp=19294-19344,50000-65535 --payload=all --out-range=n1-n4 --lua-desync=fake:blob=discord_udp:repeats=6
---   --new=quic --filter-udp=443 --payload=quic_initial --lua-desync=fake:blob=quic_google:repeats=11
+--   --new=discord_voice --filter-udp=19294-19344,50000-65535 --filter-l7=discord,stun --payload=all --out-range=n1-n4 --lua-desync=fake:blob=discord_udp:repeats=6
+--   --new=quic --filter-udp=443 --payload=quic_initial --lua-desync=fake:blob=quic_google:repeats=11 --lua-desync=udplen:increment=32:min=1200:max=1300
 -- То есть этот файл ОБЯЗАТЕЛЬНО определяет функции fake() и multisplit(),
 -- которые вызывают фиксированные аргументы выше. Все вариации ниже сделаны
 -- только переопределением параметров внутри этих функций, код функций взят
