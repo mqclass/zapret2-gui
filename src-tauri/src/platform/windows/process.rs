@@ -448,6 +448,10 @@ pub fn discover_strategies() -> Result<Vec<LuaStrategy>, ProcessError> {
                                     "zapret2 SYN-данные".into(),
                                     "Фейковый ClientHello уезжает прямо в SYN-пакете, до основного трафика: DPI теряет начало потока.".into(),
                                 ),
+                                "clone" => (
+                                    "zapret2 Клон ClientHello".into(),
+                                    "Фейк собирается из настоящего ClientHello этого соединения: сохраняются шифры, расширения и отпечаток JA3/JA4, меняются только random и SNI. Статичный дамп DPI выучивает, клон - нет.".into(),
+                                ),
                                 "ipfrag" => (
                                     "zapret2 IP-фрагменты".into(),
                                     "Все пакеты обхода режутся на IP-фрагменты: fallback против жёсткого DPI, но часть сетей фрагменты не пропускает.".into(),

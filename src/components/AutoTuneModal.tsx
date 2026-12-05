@@ -38,6 +38,7 @@ export const AUTO_TUNE_CANDIDATES = [
   "tspu-max",
   "extsplit",
   "firstbyte",
+  "clone",
   "syndata",
   "ipfrag",
   // Imported kinlay0 strategies: new techniques, probed after the
