@@ -62,9 +62,21 @@ pub(crate) const AUTO_HOSTLIST_HEADER: &str = "# zapret2-gui: сайты, кот
 pub(crate) struct AutoLists {
     pub general: String,
     pub general_user: String,
-    pub exclude: String,
-    pub exclude_user: String,
     pub auto_path: String,
+}
+
+/// Exclusion lists for the Lua branch (branch 4). They are NOT part of
+/// the auto-hostlist gate: the gate decides WHICH hosts get desync at
+/// all, while these lists keep desync off hosts that are known to
+/// break with it (Steam downloads, NVIDIA, Visual Studio caches) and
+/// off local/private address space. Every TCP section carries them
+/// unconditionally, with or without the auto gate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ListExcludes {
+    pub host: String,
+    pub host_user: String,
+    pub ipset: String,
+    pub ipset_user: String,
 }
 
 /// Absolute, slash-normalized path of the auto-hostlist inside the
@@ -3062,12 +3074,18 @@ impl Supervisor {
             Some(AutoLists {
                 general: l("list-general.txt"),
                 general_user: l("list-general-user.txt"),
-                exclude: l("list-exclude.txt"),
-                exclude_user: l("list-exclude-user.txt"),
                 auto_path: auto_hostlist_path(&lists_dir),
             })
         } else {
             None
+        };
+
+        // Exclusions, always: they are independent of the auto gate.
+        let excludes = ListExcludes {
+            host: l("list-exclude.txt"),
+            host_user: l("list-exclude-user.txt"),
+            ipset: l("ipset-exclude.txt"),
+            ipset_user: l("ipset-exclude-user.txt"),
         };
 
         Ok(Self::build_lua_preset_args(
@@ -3080,6 +3098,7 @@ impl Supervisor {
             &l("list-google.txt"),
             &l("ipset-all.txt"),
             auto_lists.as_ref(),
+            &excludes,
             strat.id == "syndata",
         ))
     }
@@ -3104,16 +3123,22 @@ impl Supervisor {
     /// resolved by the caller and passed in: the two --lua-init lines
     /// (None when a script is not loaded), the resolved list paths
     /// used by STRICT and GAME, and the already-sanitized game port
-    /// specs. FULL reproduces the historical branch-4 list byte for
-    /// byte; STRICT and GAME deviate from it exactly as documented on
-    /// each block below.
+    /// specs. FULL keeps the historical branch-4 layout; STRICT and
+    /// GAME deviate from it exactly as documented on each block below.
     ///
     /// `auto` (design §3): when Some, the FULL/GAME main TCP section
     /// gains hostlist gating plus `--hostlist-auto` and stops being
     /// "desync everything captured"; when None the section stays
-    /// ungated and the list is byte for byte the historical one.
+    /// ungated and only the include hostlists are absent.
     /// STRICT never takes the gate (its sections are narrow by
     /// construction), so the parameter is ignored there.
+    ///
+    /// `excludes` are the host/address exclusion lists every TCP
+    /// section carries unconditionally. They are orthogonal to
+    /// `auto`: the gate says which hosts get desync at all, these
+    /// lists keep it off hosts known to break with it and off local
+    /// address space. They are not optional — a preset without them
+    /// desyncs Steam downloads, NVIDIA and Visual Studio traffic.
     ///
     /// `syndata`: only the syndata preset (id "syndata") passes true.
     /// Its technique lives in a desync instance of its own (it must
@@ -3135,6 +3160,7 @@ impl Supervisor {
         google_list: &str,
         ipset_all: &str,
         auto: Option<&AutoLists>,
+        excludes: &ListExcludes,
         syndata: bool,
     ) -> Vec<String> {
         use crate::platform::settings::SplitTunnelMode;
@@ -3183,6 +3209,24 @@ impl Supervisor {
         let syndata_spec =
             "--lua-desync=syndata:blob=fake_default_tls:tcp_md5:tls_mod=rnd,rndsni,dupsid";
 
+        // Exclusion lines, split in the two families because the auto
+        // gate already emits the host pair and the game sections carry
+        // the ipset pair themselves. Order copies the way Flowseal's
+        // --template=i imports them: host excludes, then address
+        // excludes.
+        let host_exclude_lines: Vec<String> = vec![
+            format!("--hostlist-exclude={}", excludes.host),
+            format!("--hostlist-exclude={}", excludes.host_user),
+        ];
+        let ipset_exclude_lines: Vec<String> = vec![
+            format!("--ipset-exclude={}", excludes.ipset),
+            format!("--ipset-exclude={}", excludes.ipset_user),
+        ];
+        let mut exclude_lines: Vec<String> =
+            Vec::with_capacity(host_exclude_lines.len() + ipset_exclude_lines.len());
+        exclude_lines.extend(host_exclude_lines.iter().cloned());
+        exclude_lines.extend(ipset_exclude_lines.iter().cloned());
+
         if is_strict {
             // STRICT (design variant A): the ungated TCP section is
             // replaced by two gated sections on port 443 only, so
@@ -3212,6 +3256,10 @@ impl Supervisor {
                 "--hostlist-domains={}",
                 Self::DISCORD_MEDIA_DOMAINS
             ));
+            // discord_tcp stays free of excludes on purpose: it is
+            // already gated by --hostlist-domains=discord.media, and
+            // Flowseal's Discord Media section carries no --import
+            // either, so it never gets the template's lists.
             if syndata {
                 args.push(syndata_spec.into());
             }
@@ -3222,6 +3270,10 @@ impl Supervisor {
             args.push("--new=google_tcp".into());
             args.push("--filter-tcp=443".into());
             args.push(format!("--hostlist={}", google_list));
+            // No excludes needed: this section only matches
+            // list-google.txt, which shares nothing with the
+            // exclusion lists. Flowseal's Youtube section has no
+            // --import either.
             if syndata {
                 args.push(syndata_spec.into());
             }
@@ -3231,7 +3283,9 @@ impl Supervisor {
             args.push(multisplit.into());
         } else {
             // FULL (and the GAME base): the historical ungated TCP
-            // section, byte for byte when auto is None.
+            // section. With auto None it differs from the historical
+            // list only by the exclusion lines, which the historical
+            // list was missing (that is the bug this fixes).
             args.push("--filter-tcp=80,443,2053,2083,2087,2096,8443".into());
             if let Some(auto) = auto {
                 // Auto-hostlist gating (design §3), right after the
@@ -3247,8 +3301,13 @@ impl Supervisor {
                 args.push(format!("--hostlist={}", auto.general));
                 args.push(format!("--hostlist={}", auto.general_user));
                 args.push(format!("--hostlist={}", google_list));
-                args.push(format!("--hostlist-exclude={}", auto.exclude));
-                args.push(format!("--hostlist-exclude={}", auto.exclude_user));
+            }
+            // Exclusions come next and are NOT conditional on the
+            // gate: they must be there whether the auto-hostlist is
+            // on or off, or a preset without the gate desyncs Steam,
+            // NVIDIA and Visual Studio traffic as well.
+            args.extend(exclude_lines.iter().cloned());
+            if let Some(auto) = auto {
                 args.push(format!("--hostlist-auto={}", auto.auto_path));
             }
             if let Some(init) = lib_init {
@@ -3289,6 +3348,10 @@ impl Supervisor {
         // leaves UDP unprotected by design.
         args.push("--new=discord_voice".into());
         args.push("--filter-udp=19294-19344,50000-65535".into());
+        // No excludes here: Flowseal's Discord Voice section carries
+        // no --import either. It is already narrow (voice ports plus
+        // the discord_udp blob), and a hostname is unknown for a UDP
+        // flow anyway.
         args.push("--payload=all".into());
         args.push("--out-range=n1-n4".into());
         args.push("--lua-desync=fake:blob=discord_udp:repeats=6".into());
@@ -3299,6 +3362,9 @@ impl Supervisor {
             // section above stays: voice is Discord.
             args.push("--new=quic".into());
             args.push("--filter-udp=443".into());
+            // Flowseal's Domain Quic section imports the template
+            // (--import=h), so it carries both exclusion families.
+            args.extend(exclude_lines.iter().cloned());
             args.push("--payload=quic_initial".into());
             args.push("--lua-desync=fake:blob=quic_google:repeats=11".into());
         }
@@ -3317,11 +3383,13 @@ impl Supervisor {
             args.push("--new=game_tcp".into());
             args.push(format!("--filter-tcp={}", game_tcp));
             args.push(format!("--ipset={}", ipset_all));
+            args.extend(ipset_exclude_lines.iter().cloned());
             args.push("--payload=tls_client_hello,http_req".into());
             args.push("--lua-desync=fake_plain:blob=fake_default_tls".into());
             args.push("--new=game_udp".into());
             args.push(format!("--filter-udp={}", game_udp));
             args.push(format!("--ipset={}", ipset_all));
+            args.extend(ipset_exclude_lines.iter().cloned());
             args.push("--payload=all".into());
             args.push("--out-range=n1-n3".into());
             args.push("--lua-desync=fake_plain:blob=game_udp:repeats=12".into());
@@ -3451,6 +3519,7 @@ mod tests {
     fn lua_test_args(
         mode: crate::platform::settings::SplitTunnelMode,
     ) -> Vec<String> {
+        let excludes = lua_test_excludes();
         Supervisor::build_lua_preset_args(
             mode,
             "1024-65535",
@@ -3461,20 +3530,26 @@ mod tests {
             "lists/list-google.txt",
             "lists/ipset-all.txt",
             None,
+            &excludes,
             false,
         )
     }
 
     #[test]
-    fn test_lua_full_mode_matches_historical_branch4_args() {
+    fn test_lua_full_mode_emits_historical_branch4_args_with_exclusions() {
         // FULL is the anchor: byte for byte the list branch 4 builds
-        // today, including the antidpi init between lib and preset.
+        // today, including the antidpi init between lib and preset and
+        // the exclusion lists every TCP/UDP section now carries.
         let expected: Vec<String> = [
             "--wf-tcp-out=80,443,2053,2083,2087,2096,8443",
             "--wf-udp-out=443,19294-19344,50000-65535",
             "--blob=discord_udp:@ACTIVE_DISCORD_UDP.bin",
             "--blob=quic_google:@quic_initial_www_google_com.bin",
             "--filter-tcp=80,443,2053,2083,2087,2096,8443",
+            "--hostlist-exclude=lists/list-exclude.txt",
+            "--hostlist-exclude=lists/list-exclude-user.txt",
+            "--ipset-exclude=lists/ipset-exclude.txt",
+            "--ipset-exclude=lists/ipset-exclude-user.txt",
             "--lua-init=@zapret-lib.lua",
             "--lua-init=@zapret-antidpi.lua",
             "--lua-init=@zapret-yt4k.lua",
@@ -3491,6 +3566,10 @@ mod tests {
             "--lua-desync=fake:blob=discord_udp:repeats=6",
             "--new=quic",
             "--filter-udp=443",
+            "--hostlist-exclude=lists/list-exclude.txt",
+            "--hostlist-exclude=lists/list-exclude-user.txt",
+            "--ipset-exclude=lists/ipset-exclude.txt",
+            "--ipset-exclude=lists/ipset-exclude-user.txt",
             "--payload=quic_initial",
             "--lua-desync=fake:blob=quic_google:repeats=11",
         ]
@@ -3536,6 +3615,7 @@ mod tests {
         const SYNDATA_SPEC: &str =
             "--lua-desync=syndata:blob=fake_default_tls:tcp_md5:tls_mod=rnd,rndsni,dupsid";
         let build = |mode: SplitTunnelMode| {
+            let excludes = lua_test_excludes();
             Supervisor::build_lua_preset_args(
                 mode,
                 "1024-65535",
@@ -3546,6 +3626,7 @@ mod tests {
                 "lists/list-google.txt",
                 "lists/ipset-all.txt",
                 None,
+                &excludes,
                 true,
             )
         };
@@ -3589,16 +3670,20 @@ mod tests {
         const SYNDATA_SPEC: &str =
             "--lua-desync=syndata:blob=fake_default_tls:tcp_md5:tls_mod=rnd,rndsni,dupsid";
         // With auto-hostlist on (FULL and GAME share the gated main
-        // section), the instance must stay behind the WHOLE gate —
-        // all six lines — and still ahead of the first payload line,
+        // section), the instance must stay behind the WHOLE gate -
+        // the three includes, the four exclusion lists and the auto
+        // line - and still ahead of the first payload line,
         // so no hostlist restriction applies to it either.
         let auto = lua_test_auto();
+        let excludes = lua_test_excludes();
         let gate: Vec<String> = vec![
             format!("--hostlist={}", auto.general),
             format!("--hostlist={}", auto.general_user),
             "--hostlist=lists/list-google.txt".to_string(),
-            format!("--hostlist-exclude={}", auto.exclude),
-            format!("--hostlist-exclude={}", auto.exclude_user),
+            format!("--hostlist-exclude={}", excludes.host),
+            format!("--hostlist-exclude={}", excludes.host_user),
+            format!("--ipset-exclude={}", excludes.ipset),
+            format!("--ipset-exclude={}", excludes.ipset_user),
             format!("--hostlist-auto={}", auto.auto_path),
         ];
         for mode in [SplitTunnelMode::Full, SplitTunnelMode::GameMode] {
@@ -3612,6 +3697,7 @@ mod tests {
                 "lists/list-google.txt",
                 "lists/ipset-all.txt",
                 Some(&auto),
+                &excludes,
                 true,
             );
             assert_eq!(
@@ -3808,9 +3894,16 @@ mod tests {
         AutoLists {
             general: "lists/list-general.txt".into(),
             general_user: "lists/list-general-user.txt".into(),
-            exclude: "lists/list-exclude.txt".into(),
-            exclude_user: "lists/list-exclude-user.txt".into(),
             auto_path: "/user/lists/list-auto.txt".into(),
+        }
+    }
+
+    fn lua_test_excludes() -> ListExcludes {
+        ListExcludes {
+            host: "lists/list-exclude.txt".into(),
+            host_user: "lists/list-exclude-user.txt".into(),
+            ipset: "lists/ipset-exclude.txt".into(),
+            ipset_user: "lists/ipset-exclude-user.txt".into(),
         }
     }
 
@@ -3818,6 +3911,7 @@ mod tests {
         mode: crate::platform::settings::SplitTunnelMode,
     ) -> Vec<String> {
         let auto = lua_test_auto();
+        let excludes = lua_test_excludes();
         Supervisor::build_lua_preset_args(
             mode,
             "1024-65535",
@@ -3828,6 +3922,7 @@ mod tests {
             "lists/list-google.txt",
             "lists/ipset-all.txt",
             Some(&auto),
+            &excludes,
             false,
         )
     }
@@ -3839,7 +3934,9 @@ mod tests {
         let without = lua_test_args(SplitTunnelMode::Full);
 
         // The gate sits right after the main TCP filter, before the
-        // lua-init and payload lines, in the design's exact order.
+        // lua-init and payload lines: the three include hostlists,
+        // then the four exclusion lists (which are always there, gate
+        // or no gate), then the auto file that closes the gate.
         let filter_idx = with_auto
             .iter()
             .position(|a| a == "--filter-tcp=80,443,2053,2083,2087,2096,8443")
@@ -3850,6 +3947,8 @@ mod tests {
             "--hostlist=lists/list-google.txt",
             "--hostlist-exclude=lists/list-exclude.txt",
             "--hostlist-exclude=lists/list-exclude-user.txt",
+            "--ipset-exclude=lists/ipset-exclude.txt",
+            "--ipset-exclude=lists/ipset-exclude-user.txt",
             "--hostlist-auto=/user/lists/list-auto.txt",
         ]
         .to_vec();
@@ -3857,11 +3956,19 @@ mod tests {
             assert_eq!(&with_auto[filter_idx + 1 + i], want, "gate line {} misplaced", i);
         }
 
-        // Removing the six gate lines reproduces the historical
-        // FULL list byte for byte: auto changes nothing else.
+        // Only the include hostlists and the auto line belong to the
+        // gate: dropping exactly those reproduces the gate-free list
+        // byte for byte, exclusions included.
+        let gate_only: Vec<&str> = [
+            "--hostlist=lists/list-general.txt",
+            "--hostlist=lists/list-general-user.txt",
+            "--hostlist=lists/list-google.txt",
+            "--hostlist-auto=/user/lists/list-auto.txt",
+        ]
+        .to_vec();
         let stripped: Vec<String> = with_auto
             .iter()
-            .filter(|a| !gate.contains(&a.as_str()))
+            .filter(|a| !gate_only.contains(&a.as_str()))
             .cloned()
             .collect();
         assert_eq!(stripped, without);
