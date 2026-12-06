@@ -8,7 +8,7 @@
 --   --payload=http_req        --lua-desync=fake:blob=fake_default_http:tcp_md5:tcp_ts=-600000:ip_id=zero
 --   --payload=tls_client_hello,http_req --lua-desync=multisplit:pos=2:seqovl=5:seqovl_pattern=0x1603030000
 --   --new=discord_voice --filter-udp=19294-19344,50000-65535 --filter-l7=discord,stun --payload=all --out-range=n1-n4 --lua-desync=fake:blob=discord_udp:repeats=6
---   --new=quic --filter-udp=443 --payload=quic_initial --lua-desync=fake:blob=quic_google:repeats=11 --lua-desync=udplen:increment=32:min=1200:max=1300
+--   --new=quic --filter-udp=443 --hostlist=list-general.txt --hostlist=list-general-user.txt --hostlist=list-google.txt --payload=quic_initial --lua-desync=fake:blob=quic_google:repeats=11 --lua-desync=udplen:increment=32:min=1200:max=1300
 -- Этот файл ОБЯЗАТЕЛЬНО определяет функции fake() и multisplit(). Код
 -- функций взят из эталона strategies/zapret-antidpi.lua.
 --
