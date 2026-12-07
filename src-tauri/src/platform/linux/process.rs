@@ -362,6 +362,18 @@ pub fn discover_strategies() -> Result<Vec<LuaStrategy>, ProcessError> {
 
                             let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(filename_str);
                             let id = stem.replace("zapret-", "");
+                            // The window-size preset is Windows-only: it
+                            // needs the SERVER's SYN-ACK and it sends a
+                            // client-bound RST, both of which arrive in
+                            // the incoming direction. Our Linux capture
+                            // is a single nftables rule on `hook output`,
+                            // so neither ever reaches the Lua instance.
+                            // Listing it there would offer a preset that
+                            // looks installed and does nothing, so it is
+                            // skipped instead.
+                            if id == "wssize" {
+                                continue;
+                            }
                             if list.iter().any(|s| s.id == id || s.filename == filename_str) {
                                 continue;
                             }

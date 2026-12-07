@@ -3097,6 +3097,7 @@ impl Supervisor {
             ipset_exclude: l("ipset-exclude.txt"),
             ipset_exclude_user: l("ipset-exclude-user.txt"),
         };
+        let wssize = Self::wssize_needs_globals(&strat.id);
 
         Ok(Self::build_lua_preset_args(
             settings.split_tunnel_mode,
@@ -3110,7 +3111,28 @@ impl Supervisor {
             auto_lists.as_ref(),
             &lists,
             strat.id == "syndata",
+            wssize,
         ))
+    }
+
+    /// Whether this preset needs the two engine-wide arguments its
+    /// technique depends on: `--wf-tcp-empty=1` and
+    /// `--ipcache-hostname=1`.
+    ///
+    /// Both are global, not per-profile, so they cannot ride on the
+    /// preset's own section: turning them on for one preset turns them
+    /// on for the whole engine run. They also cost real CPU
+    /// (`--wf-tcp-empty=1` roughly doubles the intercepted packet
+    /// volume on heavy downloads), which is why they are not always on.
+    /// The window-size technique needs them both: without the first it
+    /// never sees the bare ACKs it rewrites, and without the second the
+    /// hostlist does not work in the profile's zero phase, so the
+    /// googlevideo-only gate would not hold.
+    ///
+    /// Single source of truth: the frontend's engine globals in
+    /// supervisor.rs read this same id set (see the preset's header).
+    fn wssize_needs_globals(strategy_id: &str) -> bool {
+        strategy_id == "wssize"
     }
 
     /// Settings spelling of the split tunnel mode ("full" | "strict" |
@@ -3175,6 +3197,7 @@ impl Supervisor {
         auto: Option<&AutoLists>,
         lists: &PresetLists,
         syndata: bool,
+        wssize: bool,
     ) -> Vec<String> {
         use crate::platform::settings::SplitTunnelMode;
         let is_strict = mode == SplitTunnelMode::Strict;
@@ -3197,6 +3220,23 @@ impl Supervisor {
         } else {
             args.push("--wf-tcp-out=80,443,2053,2083,2087,2096,8443".into());
             args.push("--wf-udp-out=443,19294-19344,50000-65535".into());
+        }
+
+        // The window-size preset's two engine-wide prerequisites. They
+        // are global flags, so they must be emitted next to the capture
+        // filters, not inside the preset's section. See
+        // wssize_needs_globals for why each one is mandatory. Both are
+        // last in this block on purpose: the capture filters above are
+        // the ones every preset shares, so the diff for any other
+        // preset stays empty.
+        if wssize {
+            // Intercept bare ACKs. Without this the preset never sees
+            // the packets whose window it rewrites.
+            args.push("--wf-tcp-empty=1".into());
+            // Let hostlist filters work in the profile's zero phase.
+            // Without this the googlevideo-only gate does not hold and
+            // the preset would cut speed for every TLS host it sees.
+            args.push("--ipcache-hostname=1".into());
         }
 
         // UDP fake payloads, mirrored from the flagship's sections. Without
@@ -3278,6 +3318,60 @@ impl Supervisor {
             format!("--hostlist={}", lists.general_user),
         ];
 
+        // Window-size profile. Emitted in BOTH modes, because the two
+        // engine globals above are emitted in both as well: a preset
+        // whose globals are on but whose profile is missing would cost
+        // the extra packet interception for nothing.
+        //
+        // Position is load-bearing: the engine takes the first profile
+        // whose filters match and stops scanning. The main TCP section
+        // in FULL matches every TLS host on 443, so a WS profile after
+        // it would never see a googlevideo connection. Flowseal places
+        // its GooglevideoWS profile in the same spot, ahead of Domain
+        // Quic and Domain TLS.
+        //
+        // The body deliberately carries NO leading `--new`: the very
+        // first profile of an argument list is implicit, and opening it
+        // with `--new=...` would leave an empty profile in front of it
+        // (the same defect that makes the imported kinlay0-alt15 emit
+        // an "empty filter" warning). The caller closes the profile by
+        // opening the next one.
+        let push_wssize_section = |args: &mut Vec<String>| {
+            // Label the implicit profile so the engine log names it.
+            // `--name` only sets the current profile's name; it does NOT
+            // open a new profile, so it is the one header that is safe
+            // on the implicit first profile.
+            args.push("--name=googlevideo_ws".into());
+            // Narrow on purpose: this profile must claim only video
+            // delivery, nothing else on the machine.
+            args.push("--filter-tcp=443".into());
+            args.push("--hostlist-domains=googlevideo.com".into());
+            // Positions opened into the past so the profile sees the
+            // connection from its SYN once the hostname is cached. The
+            // first connection is only seen from ClientHello - that is
+            // the one the retry breaks, which is what fills the cache.
+            args.push("--payload=all".into());
+            args.push("--in-range=-s1".into());
+            args.push("--lua-desync=wssize_first_retry".into());
+            args.push("--lua-desync=wssize_compensate".into());
+            // Back to unrestricted positions for the window rewrite: it
+            // must apply to the SYN and to the ACKs that follow, not
+            // only to the beginning of the flow.
+            args.push("--in-range=x".into());
+            // The stock wssize from zapret-antidpi.lua. wsize=1, scale=1
+            // follows the preset's reference; the manual calls
+            // wsize=1:scale=6 typical, and wsize is deliberately not
+            // lowered because a zero window would stop the transfer
+            // outright. The release happens at the cutoff in
+            // wssize_compensate, not here.
+            args.push("--lua-desync=wssize:wsize=1:scale=1".into());
+            // The ClientHello split. midsld-1 cuts one byte inside the
+            // second-level label, so the SNI does not survive in one
+            // segment for a DPI that reassembles only partially.
+            args.push("--payload=tls_client_hello".into());
+            args.push("--lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero".into());
+        };
+
         if is_strict {
             // STRICT (design variant A): the ungated TCP section is
             // replaced by two gated sections on port 443 only, so
@@ -3300,6 +3394,17 @@ impl Supervisor {
             }
             if let Some(init) = preset_init {
                 args.push(init.into());
+            }
+            // The WS profile must come before every other section: it is
+            // the only one narrow enough to be claimed first, and in
+            // STRICT it matters even more than in FULL, because
+            // google_tcp matches list-google, which contains
+            // googlevideo.com. A WS section placed after google_tcp
+            // would never be reached. The --lua-init lines above are
+            // executed once at startup, so their position relative to
+            // the sections does not matter.
+            if wssize {
+                push_wssize_section(&mut args);
             }
             args.push("--new=discord_tcp".into());
             args.push("--filter-tcp=443".into());
@@ -3333,6 +3438,35 @@ impl Supervisor {
             args.push("--payload=tls_client_hello".into());
             args.push(multisplit.into());
         } else {
+            // Window-size profile, FIRST among FULL's sections for the
+            // same reason as in STRICT. See push_wssize_section. The
+            // closing --new is needed here (STRICT gets one from its
+            // `--new=discord_tcp`): in FULL the main section is a bare
+            // `--filter-tcp=...` that relies on being the implicit
+            // first profile, so without the separator the WS profile
+            // would swallow it.
+            //
+            // The three lua-init lines move up here for this preset and
+            // are skipped in the main section below, so they appear
+            // exactly once but BEFORE the first profile. FULL's
+            // historical layout declares them inside the main section;
+            // that works only because that section is the first
+            // profile. With a profile in front, relying on "lua-init is
+            // executed at startup anyway" would be a guess about
+            // parse order, and the reference puts init first.
+            if wssize {
+                if let Some(init) = lib_init {
+                    args.push(init.into());
+                }
+                if let Some(init) = antidpi_init {
+                    args.push(init.into());
+                }
+                if let Some(init) = preset_init {
+                    args.push(init.into());
+                }
+                push_wssize_section(&mut args);
+                args.push("--new".into());
+            }
             // FULL (and the GAME base): the historical ungated TCP
             // section. With auto None it differs from the historical
             // list only by the exclusion lines, which the historical
@@ -3361,18 +3495,24 @@ impl Supervisor {
             if let Some(auto) = auto {
                 args.push(format!("--hostlist-auto={}", auto.auto_path));
             }
-            if let Some(init) = lib_init {
-                args.push(init.into());
-            }
-            // Antidpi between lib and preset: the preset loads last
-            // so its fake()/multisplit() overrides win (order is
-            // load-bearing — the flagship and the imported builders
-            // use the same lib → antidpi order).
-            if let Some(init) = antidpi_init {
-                args.push(init.into());
-            }
-            if let Some(init) = preset_init {
-                args.push(init.into());
+            // The lua-init lines are emitted above, before the WS
+            // profile, when this preset is the window-size one; for
+            // every other preset they stay here, in their historical
+            // spot inside the implicit first section.
+            if !wssize {
+                if let Some(init) = lib_init {
+                    args.push(init.into());
+                }
+                // Antidpi between lib and preset: the preset loads last
+                // so its fake()/multisplit() overrides win (order is
+                // load-bearing — the flagship and the imported builders
+                // use the same lib → antidpi order).
+                if let Some(init) = antidpi_init {
+                    args.push(init.into());
+                }
+                if let Some(init) = preset_init {
+                    args.push(init.into());
+                }
             }
             if syndata {
                 args.push(syndata_spec.into());
@@ -3622,6 +3762,7 @@ mod tests {
             None,
             &lists,
             false,
+            false,
         )
     }
 
@@ -3722,6 +3863,7 @@ mod tests {
                 None,
                 &lists,
                 true,
+                false,
             )
         };
         let count = |args: &[String]| args.iter().filter(|a| a.as_str() == SYNDATA_SPEC).count();
@@ -3792,6 +3934,7 @@ mod tests {
                 Some(&auto),
                 &lists,
                 true,
+                false,
             );
             assert_eq!(
                 args.iter().filter(|a| a.as_str() == SYNDATA_SPEC).count(),
@@ -4024,6 +4167,212 @@ mod tests {
         assert!(!strict.iter().any(|a| a == "--new=quic"));
     }
 
+    // ---- Window-size (YouTube WS) ----
+
+    /// Shared inputs for the wssize preset: one GATED builder call
+    /// (auto on, the shipped configuration) so the test can prove
+    /// both that the WS section exists and that the insert did not
+    /// disturb the main section's gate.
+    fn lua_wssize_args() -> Vec<String> {
+        use crate::platform::settings::SplitTunnelMode;
+        let auto = lua_test_auto();
+        let lists = lua_test_lists();
+        Supervisor::build_lua_preset_args(
+            SplitTunnelMode::Full,
+            "1024-65535",
+            "1024-65535",
+            Some("--lua-init=@zapret-lib.lua"),
+            Some("--lua-init=@zapret-antidpi.lua"),
+            Some("--lua-init=@zapret-wssize.lua"),
+            "lists/list-google.txt",
+            "lists/ipset-all.txt",
+            Some(&auto),
+            &lists,
+            false,
+            true,
+        )
+    }
+
+    /// The window-size preset needs two engine-wide arguments and a
+    /// profile that comes BEFORE the main TCP section.
+    ///
+    /// All three points are load-bearing, and all three are easy to
+    /// lose in a refactor:
+    ///   - The two globals must be present, or the technique silently
+    ///     does nothing (`--wf-tcp-empty=1` off means no bare ACKs are
+    ///     intercepted, so the window is never rewritten).
+    ///   - The profile must be first: the engine takes the first
+    ///     profile whose filters match, and the main section matches
+    ///     every TLS host, so a WS profile after it would never see a
+    ///     googlevideo connection.
+    ///   - The profile must be narrowly gated: without the domain
+    ///     filter it would cut the window of every TLS connection on
+    ///     the machine, which costs speed everywhere.
+    #[test]
+    fn test_lua_wssize_profile_is_first_and_needs_globals() {
+        let args = lua_wssize_args();
+
+        // The two engine globals, right after the shared capture
+        // filters and before any section.
+        assert_eq!(args[0], "--wf-tcp-out=80,443,2053,2083,2087,2096,8443");
+        assert_eq!(args[1], "--wf-udp-out=443,19294-19344,50000-65535");
+        assert_eq!(args[2], "--wf-tcp-empty=1");
+        assert_eq!(args[3], "--ipcache-hostname=1");
+
+        // The WS profile is the IMPLICIT first profile: it must not
+        // open with `--new=`, or an empty profile would sit in front of
+        // it and the engine would warn about it (the defect the
+        // imported kinlay0-alt15 has).
+        assert!(
+            !args.iter().any(|a| a == "--new=googlevideo_ws"),
+            "an explicit --new would leave an empty profile in front"
+        );
+
+        // Nothing before the WS body may look like a profile header: the
+        // only lines ahead of it are the capture filters, the two
+        // globals, the blob definitions and the lua-init lines.
+        let ws = args
+            .iter()
+            .position(|a| a == "--filter-tcp=443")
+            .expect("ws filter present");
+        assert!(
+            !args[..ws]
+                .iter()
+                .any(|a| a.starts_with("--new") || a.starts_with("--filter-")),
+            "no profile may be opened before the ws body"
+        );
+
+        // The three lua-init lines appear exactly once, and they come
+        // BEFORE the first profile. The reference declares them ahead of
+        // every section; relying on "lua-init runs at startup anyway"
+        // would be a guess about parse order.
+        assert_eq!(
+            args.iter()
+                .filter(|a| a.starts_with("--lua-init="))
+                .count(),
+            3
+        );
+        let last_init = args
+            .iter()
+            .rposition(|a| a.starts_with("--lua-init="))
+            .expect("lua-init present");
+        assert!(
+            last_init < ws,
+            "lua-init must precede the first profile, not follow it"
+        );
+        let expected = [
+            "--filter-tcp=443",
+            "--hostlist-domains=googlevideo.com",
+            "--payload=all",
+            "--in-range=-s1",
+            "--lua-desync=wssize_first_retry",
+            "--lua-desync=wssize_compensate",
+            "--in-range=x",
+            "--lua-desync=wssize:wsize=1:scale=1",
+            "--payload=tls_client_hello",
+            "--lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero",
+            "--new",
+        ];
+        for (i, want) in expected.iter().enumerate() {
+            assert_eq!(&args[ws + i], want, "ws line {} misplaced", i);
+        }
+
+        // The profile is labelled, and the label sits immediately before
+        // the filter: --name sets the current profile's name without
+        // opening a new one, which is exactly what an implicit first
+        // profile needs.
+        assert_eq!(args[ws - 1], "--name=googlevideo_ws");
+
+        // The main section follows the separator: nothing was swallowed.
+        let main = args
+            .iter()
+            .position(|a| a == "--filter-tcp=80,443,2053,2083,2087,2096,8443")
+            .expect("main section present");
+        assert!(ws < main, "ws section must precede the main TCP one");
+
+        // The main section still carries its own gate: the insert must
+        // not have swallowed the include lists or the auto file.
+        assert!(args[main + 1..]
+            .iter()
+            .any(|a| a == "--hostlist=lists/list-general.txt"));
+        assert!(args
+            .iter()
+            .any(|a| a == "--hostlist-auto=/user/lists/list-auto.txt"));
+    }
+
+    /// The same profile must be reachable in STRICT: google_tcp matches
+    /// list-google, which contains googlevideo.com, so a WS section
+    /// placed after it would never be reached. The globals are emitted
+    /// in STRICT too, and globals without a profile would be pure cost.
+    #[test]
+    fn test_lua_wssize_section_reaches_strict_mode_too() {
+        use crate::platform::settings::SplitTunnelMode;
+        let args = Supervisor::build_lua_preset_args(
+            SplitTunnelMode::Strict,
+            "1024-65535",
+            "1024-65535",
+            Some("--lua-init=@zapret-lib.lua"),
+            Some("--lua-init=@zapret-antidpi.lua"),
+            Some("--lua-init=@zapret-wssize.lua"),
+            "lists/list-google.txt",
+            "lists/ipset-all.txt",
+            None,
+            &lua_test_lists(),
+            false,
+            true,
+        );
+
+        assert!(args.iter().any(|a| a == "--wf-tcp-empty=1"));
+        assert!(args.iter().any(|a| a == "--ipcache-hostname=1"));
+
+        let ws = args
+            .iter()
+            .position(|a| a == "--hostlist-domains=googlevideo.com")
+            .expect("ws section present in STRICT");
+        let discord = args
+            .iter()
+            .position(|a| a == "--new=discord_tcp")
+            .expect("discord section present");
+        assert!(ws < discord, "ws section must precede discord_tcp");
+
+        // The lua-init lines have to come before the first profile, or
+        // the profile's functions are not defined when it runs.
+        let last_init = args
+            .iter()
+            .rposition(|a| a.starts_with("--lua-init="))
+            .expect("lua-init present");
+        assert!(last_init < ws, "lua-init must precede the ws section");
+    }
+
+    /// Every other preset must be byte-identical: no globals, no WS
+    /// section. This is the guard that keeps the new preset from
+    /// leaking into the eighteen that were shipped before it.
+    #[test]
+    fn test_lua_wssize_globals_do_not_leak_into_other_presets() {
+        use crate::platform::settings::SplitTunnelMode;
+        for mode in
+            [SplitTunnelMode::Full, SplitTunnelMode::GameMode, SplitTunnelMode::Strict]
+        {
+            let plain = lua_test_args(mode);
+            assert!(!plain.iter().any(|a| a == "--wf-tcp-empty=1"), "{:?}", mode);
+            assert!(!plain.iter().any(|a| a == "--ipcache-hostname=1"), "{:?}", mode);
+            // The WS profile is identified by its domain gate, not by a
+            // --new marker: it is the implicit first profile.
+            assert!(
+                !plain
+                    .iter()
+                    .any(|a| a == "--hostlist-domains=googlevideo.com"),
+                "{:?}",
+                mode
+            );
+            assert!(
+                !plain.iter().any(|a| a.contains("wssize")),
+                "{:?}",
+                mode
+            );
+        }
+    }
+
     // ---- Auto-hostlist (design: AUTO-HOSTLIST-DESIGN-DRAFT) ----
 
     fn lua_test_auto() -> AutoLists {
@@ -4045,7 +4394,8 @@ mod tests {
 
     fn lua_args_with_auto(
         mode: crate::platform::settings::SplitTunnelMode,
-    ) -> Vec<String> {        let auto = lua_test_auto();
+    ) -> Vec<String> {
+        let auto = lua_test_auto();
         let lists = lua_test_lists();
         Supervisor::build_lua_preset_args(
             mode,
@@ -4058,6 +4408,7 @@ mod tests {
             "lists/ipset-all.txt",
             Some(&auto),
             &lists,
+            false,
             false,
         )
     }

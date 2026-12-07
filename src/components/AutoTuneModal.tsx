@@ -41,6 +41,12 @@ export const AUTO_TUNE_CANDIDATES = [
   "clone",
   "syndata",
   "ipfrag",
+  // YouTube WS: resets the first googlevideo connection and shrinks
+  // the retry's window so the server has to fragment its replies. It
+  // costs speed by design, so it is probed only after the presets that
+  // do not, and it will not win probes that do not measure video
+  // download specifically.
+  "wssize",
   // Imported kinlay0 strategies: new techniques, probed after the
   // proven candidates — they exist for providers where the whole
   // standard pool fails.
