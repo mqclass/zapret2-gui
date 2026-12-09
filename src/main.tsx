@@ -1,7 +1,6 @@
-import React from "react";
+import React, { lazy, Suspense } from "react";
 import ReactDOM from "react-dom/client";
 import { MotionConfig } from "framer-motion";
-import App from "./App";
 import "./index.css";
 import { applyAccent, readStoredAccent } from "./utils/accent";
 
@@ -13,10 +12,15 @@ document.documentElement.dataset.theme = "sun";
 // over IPC. The backend value confirms or overwrites this in App.
 applyAccent(readStoredAccent());
 
+const isMacWindow = new URLSearchParams(window.location.search).get("platform") === "macos";
+const App = isMacWindow ? lazy(() => import("./macos/MacApp")) : lazy(() => import("./App"));
+
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <MotionConfig reducedMotion="user">
-      <App />
+      <Suspense fallback={null}>
+        <App />
+      </Suspense>
     </MotionConfig>
   </React.StrictMode>
 );

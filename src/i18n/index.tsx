@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from "react";
+import React, { createContext, useContext, useState } from "react";
 import { Language, Translations } from "./types";
 import { ru } from "./ru";
 import { en } from "./en";

@@ -12,7 +12,6 @@ import {
   ConflictItem,
   SplitTunnelMode,
   AppSettings,
-  ListSyncReport,
   UpdateInfo,
   UpdateProgress,
   UpdatePrefs,
