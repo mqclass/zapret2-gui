@@ -70,3 +70,9 @@ src-tauri/lists
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# macOS build products
+/bin/tpws
+/bin/tpws-LICENSE.txt
+/src-tauri/macos-packages/
+/src-tauri/gen/schemas/macOS-schema.json

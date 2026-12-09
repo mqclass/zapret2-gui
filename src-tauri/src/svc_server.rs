@@ -13,6 +13,7 @@
 //! implementation the svc installs on its engine: every engine event is
 //! fanned out to all currently subscribed pipe clients.
 
+use crate::engine_api::Engine;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -133,7 +134,7 @@ async fn handle_client<S>(
                                 &ServerMessage::Welcome {
                                     version: PROTOCOL_VERSION,
                                     app_version: crate::svc_ipc::APP_VERSION.to_string(),
-                                    status: supervisor.get_status(),
+                                    status: supervisor.status(),
                                 },
                             )
                             .await;
@@ -143,7 +144,7 @@ async fn handle_client<S>(
                         let _ = write_msg(&writer, &ServerMessage::Response {
                             ok: true,
                             error: None,
-                            status: Some(supervisor.get_status()),
+                            status: Some(supervisor.status()),
                             logs: None,
                             tgproxy_status: None,
                             secret: None,
@@ -155,7 +156,7 @@ async fn handle_client<S>(
                             let _ = write_msg(&writer, &ServerMessage::err("APP_EXITING".to_string())).await;
                             continue;
                         }
-                        let r = supervisor.clone().start(strategy_id, custom_args).await;
+                        let r = supervisor.clone().start_engine((strategy_id, custom_args)).await;
                         let reply = match r {
                             Ok(()) => ServerMessage::ok(),
                             Err(e) => ServerMessage::err(e.to_string()),
@@ -163,7 +164,7 @@ async fn handle_client<S>(
                         let _ = write_msg(&writer, &reply).await;
                     }
                     ClientMessage::Stop => {
-                        let r = supervisor.stop().await;
+                        let r = supervisor.stop_engine().await;
                         let reply = match r {
                             Ok(()) => ServerMessage::ok(),
                             Err(e) => ServerMessage::err(e.to_string()),
@@ -202,7 +203,7 @@ async fn handle_client<S>(
                         // kills winws2), then terminate. The updater waits for
                         // the pipe to vanish before replacing files.
                         let _ = tgproxy.stop().await;
-                        let _ = supervisor.stop().await;
+                        let _ = supervisor.stop_engine().await;
                         std::process::exit(0);
                     }
                     ClientMessage::TgproxyStart => {

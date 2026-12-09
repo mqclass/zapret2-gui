@@ -1,9 +1,10 @@
 [package]
 name = "zapret2-supervisor"
 version = "1.6.1"
-description = "zapret2 Windows DPI Bypass Utility"
+description = "Desktop supervisor for zapret and zapret2"
 authors = ["zapret2-gui"]
 edition = "2021"
+default-run = "zapret2-supervisor"
 
 [[bin]]
 name = "zapret2-svc"
@@ -15,14 +16,17 @@ embed-resource = "2.5"
 
 [dependencies]
 tauri = { version = "2.0", features = ["tray-icon", "image-png"] }
-tauri-plugin-shell = "2.0"
-tauri-plugin-opener = "2"
-tauri-plugin-notification = "2"
-tauri-plugin-dialog = "2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1.38", features = ["full"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+parking_lot = "0.12"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+tauri-plugin-shell = "2.0"
+tauri-plugin-opener = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-dialog = "2"
 # Block classifier TLS legs (design step 0 decision): reqwest cannot
 # expose handshake stages, so the classifier drives tokio-rustls itself
 # with an observing certificate verifier. Versions match the tree that
@@ -31,7 +35,6 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring", "logging"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["tls12", "ring"] }
 webpki-roots = "0.26"
-parking_lot = "0.12"
 thiserror = "1.0"
 # rand: OsRng for the Telegram bridge secret. sha2/zip/hex: streaming
 # download integrity + archive extraction for the auto-update pipeline
@@ -75,3 +78,8 @@ features = [
     # Issue #8: WTSQuerySessionInformationW for the session user.
     "Win32_System_RemoteDesktop",
 ]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+plist = "1"
+tempfile = "3"

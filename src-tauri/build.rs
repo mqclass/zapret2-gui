@@ -23,4 +23,3 @@ fn main() {
 
     tauri_build::try_build(attrs).expect("failed to run tauri-build");
 }
-
