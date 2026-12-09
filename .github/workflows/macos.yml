@@ -53,7 +53,7 @@ jobs:
           test "$(uname -m)" = "$MACH_ARCH"
           cargo fmt --check
           cargo check --locked --target "$RUST_TARGET"
-          cargo clippy --locked --target "$RUST_TARGET" -- -D warnings
+          cargo clippy --locked --target "$RUST_TARGET" --all-targets -- -D warnings
           cargo test --locked --target "$RUST_TARGET"
 
       - name: Bundle app and disk image

@@ -66,6 +66,9 @@ jobs:
         run: |
           powershell -ExecutionPolicy Bypass -File scripts/setup_binaries.ps1
 
+      - name: Check Rust sources
+        run: cargo check --locked --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
+
       - name: Build Tauri supervisor release binary
         run: |
           cd src-tauri
@@ -163,6 +166,9 @@ jobs:
 
       - name: Setup runtime binaries
         run: ./scripts/setup_binaries.sh
+
+      - name: Check Rust sources
+        run: cargo check --locked --manifest-path src-tauri/Cargo.toml --target x86_64-unknown-linux-gnu
 
       - name: Run tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
