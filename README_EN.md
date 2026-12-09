@@ -82,6 +82,16 @@ There are no compiled files in the repository, and that is verifiable. During th
 
 The Linux version is already written and lives in the dev branch: the same interface and service, the nfqws2 engine, traffic capture through nftables. The service and the engine are checked by automated tests and a live run on the build server, but on a home computer with an ordinary desktop nobody has put this version through its paces yet. That is why there are no Linux releases, and they will appear only after such a shakedown.
 
+## macOS
+
+The macOS port targets macOS 12 and later. Choose the `arm64` artifact for Apple Silicon or `x86_64` for Intel from the **macOS Build** workflow. Move `zapret2.app` from the disk image to Applications, open it, and choose **Install helper**. macOS Installer requests administrator authorization. When the helper is ready, select a strategy and press **Start**.
+
+The helper handles IPv4 TCP on ports 80 and 443 for the signed-in console user. The app offers three `tpws` strategies and a domain list editor. WinDivert, Lua, UDP/QUIC, and per-app routing are unavailable. Closing the window hides it in the menu bar. Launch at login starts the menu bar app. Start traffic handling from the app when needed.
+
+To uninstall, disable launch at login, choose **Remove helper**, and complete the system installer. Then remove `zapret2.app`. The user domain list lives at `~/Library/Application Support/zapret2/lists/domains.txt` and can be removed separately.
+
+[Build and test the port](docs/macos-port.md) · [Signing and opening development builds](docs/macos-signing.md)
+
 ## Found a bug?
 
 This program is made by one person, and one person cannot test it on every provider and every computer. Bug reports genuinely help: they are what makes the program better. If something does not work, [open an issue](https://github.com/mqclass/zapret2-gui/issues/new/choose): a short form there will suggest what to write. The most useful things to include are the program version, your internet provider, and the check result for the site that does not open — it is collected on the Diagnostics tab.
