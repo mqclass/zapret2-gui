@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+script_dir=$(/usr/bin/dirname "$0")
+. "$script_dir/common.sh"
+
+require_system_target "${3-}"
+check_install_paths
+stop_helper

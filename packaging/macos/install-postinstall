@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+script_dir=$(/usr/bin/dirname "$0")
+. "$script_dir/common.sh"
+
+require_system_target "${3-}"
+check_install_paths
+/usr/bin/install -d -m 0750 -o root -g wheel "$log_dir"
+if [ ! -e "$log_dir/helper.log" ]; then
+    /usr/bin/install -m 0640 -o root -g wheel /dev/null "$log_dir/helper.log"
+fi
+/usr/bin/plutil -lint "$script_dir/$label.plist"
+/usr/bin/install -m 0644 -o root -g wheel "$script_dir/$label.plist" "$daemon_plist"
+/bin/launchctl enable "$launchd_job"
+/bin/launchctl bootstrap system "$daemon_plist"

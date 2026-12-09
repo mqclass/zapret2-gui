@@ -1,0 +1,90 @@
+name: macOS Build
+
+on:
+  push:
+    branches: [main, dev, feat/macos-port]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test macOS ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            arch: x86_64
+            target: x86_64-apple-darwin
+    env:
+      RUST_TARGET: ${{ matrix.target }}
+      MACH_ARCH: ${{ matrix.arch }}
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: ${{ matrix.target }}
+
+      - name: Frontend checks
+        run: |
+          npm ci
+          npm run lint
+          npm exec -- tsc --noEmit
+          npm run build
+
+      - name: Rust checks and tests
+        working-directory: src-tauri
+        run: |
+          test "$(uname -m)" = "$MACH_ARCH"
+          cargo fmt --check
+          cargo check --locked --target "$RUST_TARGET"
+          cargo clippy --locked --target "$RUST_TARGET" -- -D warnings
+          cargo test --locked --target "$RUST_TARGET"
+
+      - name: Bundle app and disk image
+        run: npm run tauri build -- --target "$RUST_TARGET"
+
+      - name: Inspect bundles and test tpws
+        run: |
+          bundle="src-tauri/target/$RUST_TARGET/release/bundle"
+          app="$bundle/macos/zapret2.app"
+          resources="$app/Contents/Resources/macos-packages"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")
+          /usr/bin/lipo "$app/Contents/MacOS/$executable" -verify_arch "$MACH_ARCH"
+          /usr/bin/codesign --verify --deep --strict "$app"
+          /usr/bin/codesign -dv "$app"
+          /usr/bin/otool -L "$app/Contents/MacOS/$executable"
+          /usr/bin/lipo -info bin/tpws
+          /usr/bin/lipo bin/tpws -verify_arch x86_64 arm64
+          /usr/bin/otool -L bin/tpws
+          bin/tpws --version
+          help_status=0
+          bin/tpws --help > "$RUNNER_TEMP/tpws-help.txt" 2>&1 || help_status=$?
+          test "$help_status" -eq 1
+          grep -F -- '--split-pos=' "$RUNNER_TEMP/tpws-help.txt"
+          /usr/sbin/pkgutil --expand-full "$resources/Install Helper.pkg" "$RUNNER_TEMP/helper-package"
+          /usr/bin/lipo "$RUNNER_TEMP/helper-package/install.pkg/Payload/zapret2-svc" -verify_arch "$MACH_ARCH"
+          /usr/bin/codesign --verify --strict "$RUNNER_TEMP/helper-package/install.pkg/Payload/zapret2-svc"
+          /usr/sbin/pkgutil --expand "$resources/Remove Helper.pkg" "$RUNNER_TEMP/remove-package"
+          /usr/bin/hdiutil verify "$bundle/dmg/"*.dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zapret2-macos-${{ matrix.arch }}-development
+          path: src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          if-no-files-found: error

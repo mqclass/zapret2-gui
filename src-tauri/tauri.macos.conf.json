@@ -1,0 +1,20 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "beforeBuildCommand": "npm run build",
+    "beforeBundleCommand": "./scripts/build_macos_packages.sh"
+  },
+  "bundle": {
+    "targets": ["app", "dmg"],
+    "icon": ["icons/icon.icns", "icons/128x128.png"],
+    "macOS": {
+      "minimumSystemVersion": "12.0",
+      "hardenedRuntime": true,
+      "signingIdentity": "-",
+      "files": {
+        "Resources/macos-packages/Install Helper.pkg": "macos-packages/Install Helper.pkg",
+        "Resources/macos-packages/Remove Helper.pkg": "macos-packages/Remove Helper.pkg"
+      }
+    }
+  }
+}

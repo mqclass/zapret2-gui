@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+script_dir=$(/usr/bin/dirname "$0")
+. "$script_dir/common.sh"
+
+require_system_target "${3-}"
+check_install_paths
+if [ ! -x "$helper" ] && { [ -e "$daemon_plist" ] || [ -d "$runtime_dir" ]; }; then
+    fail 'Reinstall the helper first so that it can clean up its existing PF state.'
+fi
+stop_helper
+/bin/rm -f "$daemon_plist"
+/bin/rm -rf "$helper_dir" "$log_dir" "$runtime_dir"
+if /usr/sbin/pkgutil --pkg-info "$label" >/dev/null 2>&1; then
+    /usr/sbin/pkgutil --forget "$label"
+fi
