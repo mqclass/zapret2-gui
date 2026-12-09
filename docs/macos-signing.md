@@ -5,11 +5,11 @@
 ```bash
 npm ci
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
-npm run tauri build -- --target aarch64-apple-darwin
-npm run tauri build -- --target x86_64-apple-darwin
+CI=true npm run tauri build -- --target aarch64-apple-darwin
+CI=true npm run tauri build -- --target x86_64-apple-darwin
 ```
 
-Приложение `zapret2.app` и образ `.dmg` находятся соответственно в подкаталогах `macos` и `dmg` каталога `src-tauri/target/<target>/release/bundle/`. Пакеты `Install Helper.pkg` и `Remove Helper.pkg` находятся внутри `zapret2.app/Contents/Resources/macos-packages/`.
+Приложение `zapret2.app` и образ `.dmg` находятся соответственно в подкаталогах `macos` и `dmg` каталога `src-tauri/target/<target>/release/bundle/`. `CI=true` отключает оформление окна образа через Finder. Пакеты `Install Helper.pkg` и `Remove Helper.pkg` находятся внутри `zapret2.app/Contents/Resources/macos-packages/`.
 
 ## Сборка для разработки
 
@@ -29,7 +29,7 @@ xcrun notarytool store-credentials "$ZAPRET2_NOTARY_PROFILE" \
   --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER"
 
 target=aarch64-apple-darwin
-npm run tauri build -- --target "$target"
+CI=true npm run tauri build -- --target "$target"
 ```
 
 Скрипт сборки отправляет оба пакета Installer на нотаризацию и прикрепляет к ним билеты до упаковки приложения. Tauri подписывает и отправляет приложение на нотаризацию, используя переменные `APPLE_API_*` из окружения. Для распространяемого образа отправьте итоговый `.dmg` отдельно. [Руководство Apple по notarytool](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
