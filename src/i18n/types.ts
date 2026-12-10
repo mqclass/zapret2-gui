@@ -526,6 +526,25 @@ export interface Translations {
     dohNote: string;
     mappingLabel: string;
   };
+  youtubeAssets: {
+    title: string;
+    description: string;
+    laneLabel: string;
+    laneDesc: string;
+    needSmartHosts: string;
+    checkBtn: string;
+    checking: string;
+    summaryAlive: string;
+    summaryHealed: string;
+    summaryDead: string;
+    allGoodText: string;
+    healedText: string;
+    deadText: string;
+    appliedNote: string;
+    laneOffNote: string;
+    applyErrorLabel: string;
+    dohNote: string;
+  };
   speedtest: {
     title: string;
     subtitle: string;

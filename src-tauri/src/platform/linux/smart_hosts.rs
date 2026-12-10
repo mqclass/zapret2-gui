@@ -84,6 +84,10 @@ pub struct SmartHostsStatus {
     pub youtube_throttle_enabled: bool,
     /// YouTube lane entries written by the last successful apply.
     pub youtube_blocked_count: usize,
+    /// YouTube asset-host repair toggle (its pins live in this section).
+    pub youtube_asset_healing_enabled: bool,
+    /// Repair entries written by the last successful apply.
+    pub youtube_asset_fixed_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -426,6 +430,74 @@ pub fn resolve_youtube_lane(inputs: &YoutubeLaneInputs, now: u64) -> Vec<HostEnt
 }
 
 // ---------------------------------------------------------------------------
+// YouTube asset-host repair: pins for dead ytimg/ggpht hosts
+// ---------------------------------------------------------------------------
+
+/// Resolves stored asset-host repairs into hosts entries.
+///
+/// Pure, so the gates are unit-tested without a network:
+/// - only hosts on the compile-time `ASSET_HOSTS` list are ever
+///   written, so a settings file edited by hand cannot point an arbitrary
+///   domain anywhere through our section;
+/// - only a plain IPv4 pin survives: a loopback/unspecified address would
+///   turn a repair back into a block, and a malformed one is dropped;
+/// - a record older than `ASSET_FIX_TTL_SECS` is ignored — a pin is a
+///   snapshot of a working route, and a stale one is worse than none.
+pub fn resolve_asset_lane(fixes: &[(String, String, u64)], now: u64) -> Vec<HostEntry> {
+    use crate::engine::youtube_assets::{is_asset_host, ASSET_FIX_TTL_SECS};
+
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out: Vec<HostEntry> = Vec::new();
+    for (host, ip, measured_at) in fixes {
+        if now.saturating_sub(*measured_at) >= ASSET_FIX_TTL_SECS {
+            continue;
+        }
+        let host = host.trim().to_lowercase();
+        if !is_asset_host(&host) {
+            continue;
+        }
+        let Ok(parsed) = ip.trim().parse::<IpAddr>() else {
+            continue;
+        };
+        if !parsed.is_ipv4() || is_blocking_ip(&parsed) {
+            continue;
+        }
+        if seen.insert(host.clone()) {
+            out.push(HostEntry {
+                ip: parsed,
+                domain: host,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.domain.cmp(&b.domain));
+    out
+}
+
+/// Builds the final entry list: community list, then the throttle lane,
+/// then the asset repairs — with the repairs winning on their hosts.
+///
+/// Pure so the precedence is testable without touching hosts. The
+/// question it answers is a real one: `lists/list-google.txt` already
+/// carries `ytimg`/`ggpht` names, and if that list maps one of them to a
+/// dead frontend while the check measured a working one, writing both
+/// lines leaves the resolver picking between a dead and a live address.
+/// The measured pin must be the only line for that domain.
+pub fn merge_asset_repair(
+    merged: Vec<HostEntry>,
+    lane: Vec<HostEntry>,
+    asset_lane: Vec<HostEntry>,
+) -> Vec<HostEntry> {
+    let pinned: HashSet<&str> = asset_lane.iter().map(|e| e.domain.as_str()).collect();
+    let mut out: Vec<HostEntry> = merged
+        .into_iter()
+        .filter(|e| !pinned.contains(e.domain.as_str()))
+        .collect();
+    out.extend(lane.into_iter().filter(|e| !pinned.contains(e.domain.as_str())));
+    out.extend(asset_lane);
+    out
+}
+
+// ---------------------------------------------------------------------------
 // Apply / remove
 // ---------------------------------------------------------------------------
 
@@ -609,7 +681,21 @@ pub async fn refresh_smart_hosts() -> Result<SmartHostsStatus, String> {
         lane = resolve_youtube_lane(&inputs, unix_now());
     }
 
-    if parsed.is_empty() && lane.is_empty() {
+    // YouTube asset-host repair («починка превьюшек»): measured pins for
+    // asset hosts that were dead on their own DNS answer. Kept in its own
+    // vector — a pin is a forward, not an intentional block, so it must
+    // not be mixed with the throttle lane above.
+    let mut asset_lane: Vec<HostEntry> = Vec::new();
+    if settings.youtube_asset_healing_enabled {
+        let fixes: Vec<(String, String, u64)> = settings
+            .youtube_asset_fixes
+            .iter()
+            .map(|r| (r.host.clone(), r.ip.clone(), r.measured_at))
+            .collect();
+        asset_lane = resolve_asset_lane(&fixes, unix_now());
+    }
+
+    if parsed.is_empty() && lane.is_empty() && asset_lane.is_empty() {
         return Err(if errors.is_empty() {
             "Нет включённых источников".to_string()
         } else {
@@ -619,12 +705,16 @@ pub async fn refresh_smart_hosts() -> Result<SmartHostsStatus, String> {
 
     let any_source_parsed = !parsed.is_empty();
     let merged = merge_entries(parsed, settings.smart_hosts_include_adblock);
-    if merged.is_empty() && lane.is_empty() {
+    if merged.is_empty() && lane.is_empty() && asset_lane.is_empty() {
         return Err("Источники не дали ни одной записи".to_string());
     }
     let lane_count = lane.len();
-    let mut all = merged;
-    all.extend(lane);
+    let asset_count = asset_lane.len();
+    // The repair is authoritative on its hosts: a community list may map
+    // `i.ytimg.com` to an address that is dead on this route, and two
+    // lines for one domain make the resolver's choice arbitrary. The
+    // measured pin replaces any other mapping for that host.
+    let all = merge_asset_repair(merged, lane, asset_lane);
 
     apply_entries(&all)?;
 
@@ -640,6 +730,7 @@ pub async fn refresh_smart_hosts() -> Result<SmartHostsStatus, String> {
         s.smart_hosts_last_update = Some(now);
         s.smart_hosts_entry_count = all.len();
         s.youtube_throttle_blocked_count = lane_count;
+        s.youtube_asset_fixed_count = asset_count;
         s.smart_hosts_last_error = last_error.clone();
     }) {
         eprintln!("smart-hosts: applied, but failed to persist refresh state: {}", e);
@@ -697,6 +788,7 @@ pub fn disable_smart_hosts() -> Result<SmartHostsStatus, String> {
         s.smart_hosts_entry_count = 0;
         s.smart_hosts_last_error = None;
         s.youtube_throttle_blocked_count = 0;
+        s.youtube_asset_fixed_count = 0;
     })?;
     Ok(status())
 }
@@ -766,6 +858,8 @@ pub fn status() -> SmartHostsStatus {
         backup_present: backup_path().exists(),
         youtube_throttle_enabled: s.youtube_throttle_enabled,
         youtube_blocked_count: s.youtube_throttle_blocked_count,
+        youtube_asset_healing_enabled: s.youtube_asset_healing_enabled,
+        youtube_asset_fixed_count: s.youtube_asset_fixed_count,
     }
 }
 
@@ -960,5 +1054,88 @@ mod tests {
         // longer vetoes the list entry for its cluster.
         assert_eq!(lane.len(), 1);
         assert_eq!(lane[0].domain, "rr5---sn-aaaa-bb.googlevideo.com");
+    }
+
+    #[test]
+    fn asset_lane_pins_only_guarded_hosts() {
+        use std::net::IpAddr;
+        let now = 1_000_000u64;
+        let fixes = vec![
+            ("i2.ytimg.com".to_string(), "142.251.149.6".to_string(), now),
+            ("yt3.ggpht.com".to_string(), "142.251.149.6".to_string(), now),
+            // Not on the compile-time list: never written, even by hand.
+            ("evil.example.com".to_string(), "142.251.149.6".to_string(), now),
+            ("evil-i.ytimg.com".to_string(), "142.251.149.6".to_string(), now),
+            // A loopback pin would turn a repair back into a block.
+            ("s.ytimg.com".to_string(), "127.0.0.2".to_string(), now),
+            ("s.ytimg.com".to_string(), "127.0.0.1".to_string(), now),
+            ("i.ytimg.com".to_string(), "0.0.0.0".to_string(), now),
+            // Malformed address.
+            ("i1.ytimg.com".to_string(), "not-an-ip".to_string(), now),
+            // IPv6 is out of scope for this lane (hosts pins IPv4 here).
+            ("i9.ytimg.com".to_string(), "2a00:1450:4010::1".to_string(), now),
+        ];
+        let lane = resolve_asset_lane(&fixes, now);
+        assert_eq!(lane.len(), 2, "only guarded IPv4 pins may survive: {lane:?}");
+        assert_eq!(lane[0].domain, "i2.ytimg.com");
+        assert_eq!(lane[1].domain, "yt3.ggpht.com");
+        for e in &lane {
+            assert_eq!(e.ip, "142.251.149.6".parse::<IpAddr>().unwrap());
+        }
+    }
+
+    #[test]
+    fn asset_lane_dedupes_and_sorts() {
+        use std::net::IpAddr;
+        let now = 1_000_000u64;
+        let fixes = vec![
+            ("yt4.ggpht.com".to_string(), "1.1.1.1".to_string(), now),
+            ("i.ytimg.com".to_string(), "2.2.2.2".to_string(), now),
+            // Later duplicate must not add a second entry, and the first
+            // pin for a host is the one kept.
+            ("i.ytimg.com".to_string(), "3.3.3.3".to_string(), now),
+        ];
+        let lane = resolve_asset_lane(&fixes, now);
+        assert_eq!(lane.len(), 2);
+        assert_eq!(lane[0].domain, "i.ytimg.com");
+        assert_eq!(lane[0].ip, "2.2.2.2".parse::<IpAddr>().unwrap());
+        assert_eq!(lane[1].domain, "yt4.ggpht.com");
+    }
+
+    #[test]
+    fn asset_lane_records_expire_after_ttl() {
+        use crate::engine::youtube_assets::ASSET_FIX_TTL_SECS;
+        let now = 10 * ASSET_FIX_TTL_SECS;
+        let fresh = now - 10;
+        let stale = now - ASSET_FIX_TTL_SECS - 1;
+        let fixes = vec![
+            ("i2.ytimg.com".to_string(), "1.1.1.1".to_string(), fresh),
+            ("s.ytimg.com".to_string(), "1.1.1.1".to_string(), stale),
+        ];
+        let lane = resolve_asset_lane(&fixes, now);
+        assert_eq!(lane.len(), 1);
+        assert_eq!(lane[0].domain, "i2.ytimg.com");
+    }
+
+    #[test]
+    fn asset_repair_replaces_other_mappings_for_its_host() {
+        let dead: IpAddr = "173.194.73.198".parse().unwrap();
+        let pin: IpAddr = "142.251.149.6".parse().unwrap();
+        let merged = vec![
+            HostEntry { ip: dead, domain: "i.ytimg.com".into() },
+            HostEntry { ip: dead, domain: "example.org".into() },
+        ];
+        let lane = vec![HostEntry { ip: YOUTUBE_BLOCK_IP, domain: "rr1---sn-x.googlevideo.com".into() }];
+        let asset = vec![HostEntry { ip: pin, domain: "i.ytimg.com".into() }];
+
+        let all = merge_asset_repair(merged, lane, asset);
+        let ytimg: Vec<&HostEntry> = all.iter().filter(|e| e.domain == "i.ytimg.com").collect();
+        // Exactly one line for the repaired host, and it is the pin.
+        assert_eq!(ytimg.len(), 1);
+        assert_eq!(ytimg[0].ip, pin);
+        // Everything else survives untouched.
+        assert!(all.iter().any(|e| e.domain == "example.org"));
+        assert!(all.iter().any(|e| e.domain == "rr1---sn-x.googlevideo.com"));
+        assert_eq!(all.len(), 3);
     }
 }

@@ -1526,6 +1526,33 @@ pub async fn run_youtube_throttle_check(
     Ok(crate::engine::youtube_probe::run_youtube_throttle_check().await)
 }
 
+/// Toggles the YouTube asset-host repair («починка превьюшек»): pins
+/// dead ytimg/ggpht hosts to a measured working Google frontend via
+/// hosts. Applied only while smart hosts itself is enabled.
+#[tauri::command]
+pub async fn set_youtube_asset_healing_enabled(
+    enabled: bool,
+) -> Result<crate::platform::smart_hosts::SmartHostsStatus, String> {
+    crate::platform::settings::update_settings(|s| {
+        s.youtube_asset_healing_enabled = enabled;
+    })?;
+    if crate::platform::settings::load_settings().smart_hosts_enabled {
+        crate::platform::smart_hosts::refresh_smart_hosts().await
+    } else {
+        Ok(crate::platform::smart_hosts::status())
+    }
+}
+
+/// Runs the asset-host check: probes every known ytimg/ggpht host,
+/// heals the dead ones from a measured pool of working frontend
+/// addresses, records the pins and (lane + smart hosts on) applies the
+/// updated hosts section. With the lane off the check is diagnostic only.
+#[tauri::command]
+pub async fn run_youtube_asset_check(
+) -> Result<crate::engine::youtube_assets::AssetCheckResult, String> {
+    Ok(crate::engine::youtube_assets::run_youtube_asset_check().await)
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SplitDnsDomains {
     pub builtin: Vec<String>,

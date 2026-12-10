@@ -19,8 +19,9 @@ import {
   Clock,
   Gauge,
   Server,
+  ImageOff,
 } from "lucide-react";
-import { DnsStatus, SpeedtestResult, SmartHostsStatus, YoutubeCheckResult } from "../../types";
+import { AssetCheckResult, DnsStatus, SpeedtestResult, SmartHostsStatus, YoutubeCheckResult } from "../../types";
 import { useI18n } from "../../i18n";
 import { DnsSplitModal } from "../DnsSplitModal";
 
@@ -223,6 +224,44 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
       setYtError(typeof err === "string" ? err : JSON.stringify(err));
     } finally {
       setYtBusy(false);
+    }
+  };
+
+  // YouTube asset-host repair ("fixing previews") state
+  const [assetBusy, setAssetBusy] = useState<boolean>(false);
+  const [assetResult, setAssetResult] = useState<AssetCheckResult | null>(null);
+  const [assetError, setAssetError] = useState<string | null>(null);
+
+  const handleToggleAssetLane = async () => {
+    setHostsBusy(true);
+    setHostsError(null);
+    try {
+      const res = await invoke<SmartHostsStatus>("set_youtube_asset_healing_enabled", {
+        enabled: !(hostsStatus?.youtube_asset_healing_enabled ?? false),
+      });
+      setHostsStatus(res);
+      if (!res.enabled) {
+        flashHostsMessage(t.smartHosts.sourcesSavedHint);
+      }
+    } catch (err: any) {
+      setHostsError(typeof err === "string" ? err : JSON.stringify(err));
+    } finally {
+      setHostsBusy(false);
+    }
+  };
+
+  const handleRunAssetCheck = async () => {
+    setAssetBusy(true);
+    setAssetError(null);
+    try {
+      const res = await invoke<AssetCheckResult>("run_youtube_asset_check");
+      setAssetResult(res);
+      // The apply inside the check may have moved the repair counters.
+      await loadSmartHosts();
+    } catch (err: any) {
+      setAssetError(typeof err === "string" ? err : JSON.stringify(err));
+    } finally {
+      setAssetBusy(false);
     }
   };
 
@@ -728,6 +767,85 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
               {ytResult.apply_error && (
                 <p className="text-rose-300">
                   {t.youtubeThrottle.applyErrorLabel} {ytResult.apply_error}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* YouTube asset-host repair, compact */}
+        <div className="t-card p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="flex h-9 w-9 min-w-[36px] max-w-[36px] aspect-square shrink-0 items-center justify-center rounded-panel bg-gradient-to-br from-sky-500/20 to-sky-600/5 border border-sky-500/25 text-sky-400 shadow-sm shadow-sky-500/5">
+                <ImageOff className="h-4 w-4 shrink-0" />
+              </div>
+              <h3 className="text-xs font-semibold text-ink truncate">{t.youtubeAssets.title}</h3>
+            </div>
+            {(hostsStatus?.youtube_asset_fixed_count ?? 0) > 0 && (
+              <span className="rounded-chip px-1.5 py-0.5 text-[9px] font-semibold uppercase border shrink-0 bg-sky-500/15 text-sky-300 border-sky-500/30">
+                {t.youtubeAssets.summaryHealed} {hostsStatus?.youtube_asset_fixed_count}
+              </span>
+            )}
+          </div>
+
+          {!hostsStatus?.enabled && (
+            <p className="text-[11px] text-amber-300/90 leading-relaxed">{t.youtubeAssets.needSmartHosts}</p>
+          )}
+
+          <label className="flex items-start gap-2.5 rounded-control border border-line bg-card p-2.5 cursor-pointer hover:border-linestrong transition-colors">
+            <input
+              type="checkbox"
+              checked={hostsStatus?.youtube_asset_healing_enabled ?? false}
+              disabled={hostsBusy || assetBusy}
+              onChange={handleToggleAssetLane}
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-sky-500 cursor-pointer"
+            />
+            <span>
+              <span className="block text-xs font-semibold text-ink">{t.youtubeAssets.laneLabel}</span>
+              <span className="block text-[10px] text-ink4 leading-tight mt-0.5">{t.youtubeAssets.laneDesc}</span>
+            </span>
+          </label>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleRunAssetCheck}
+              disabled={assetBusy || hostsBusy}
+              className="flex items-center gap-1.5 rounded-control px-3 py-1.5 text-xs font-semibold bg-hovert hover:bg-accent-fill hover:text-accent-contrast text-ink3 border border-line transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {assetBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+              <span>{t.youtubeAssets.checkBtn}</span>
+            </button>
+            {assetBusy && <span className="text-[11px] text-ink4">{t.youtubeAssets.checking}</span>}
+          </div>
+
+          {assetError && (
+            <div className="flex items-start gap-2.5 rounded-panel border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
+              <AlertCircle className="h-4 w-4 shrink-0 text-rose-400 mt-0.5" />
+              <span>{assetError}</span>
+            </div>
+          )}
+
+          {assetResult && !assetBusy && (
+            <div className="space-y-1.5 text-[11px] text-ink3 leading-relaxed">
+              <p>
+                {t.youtubeAssets.summaryAlive} {assetResult.alive}, {t.youtubeAssets.summaryHealed}{" "}
+                {assetResult.healed}, {t.youtubeAssets.summaryDead} {assetResult.dead}.
+              </p>
+              {assetResult.dead === 0 && assetResult.healed === 0 && <p>{t.youtubeAssets.allGoodText}</p>}
+              {assetResult.healed > 0 && (
+                <p>
+                  {t.youtubeAssets.healedText}
+                  {assetResult.applied
+                    ? ` ${t.youtubeAssets.appliedNote}`
+                    : ` ${t.youtubeAssets.laneOffNote}`}
+                </p>
+              )}
+              {assetResult.dead > 0 && <p>{t.youtubeAssets.deadText}</p>}
+              {assetResult.apply_error && (
+                <p className="text-rose-300">
+                  {t.youtubeAssets.applyErrorLabel} {assetResult.apply_error}
                 </p>
               )}
             </div>
@@ -1361,6 +1479,90 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
 
           <p className="text-[10px] text-ink5 leading-relaxed">{t.youtubeThrottle.dohNote}</p>
         </div>
+
+      {/* YouTube asset-host repair: fixing previews */}
+      <div className="t-card p-5 space-y-4 stagger-item" style={{ "--stagger-i": 4 } as React.CSSProperties}>
+        <div className="flex items-center justify-between gap-2 border-b border-line pb-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex h-9 w-9 min-w-[36px] max-w-[36px] aspect-square shrink-0 items-center justify-center rounded-panel bg-gradient-to-br from-sky-500/20 to-sky-600/5 border border-sky-500/25 text-sky-400 shadow-sm shadow-sky-500/5">
+              <ImageOff className="h-4 w-4 shrink-0" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-xs font-semibold text-ink">{t.youtubeAssets.title}</h3>
+              <p className="text-[11px] text-ink4">{t.youtubeAssets.description}</p>
+            </div>
+          </div>
+          {(hostsStatus?.youtube_asset_fixed_count ?? 0) > 0 && (
+            <span className="rounded-chip px-1.5 py-0.5 text-[9px] font-semibold uppercase border shrink-0 bg-sky-500/15 text-sky-300 border-sky-500/30">
+              {t.youtubeAssets.summaryHealed} {hostsStatus?.youtube_asset_fixed_count}
+            </span>
+          )}
+        </div>
+
+        {!hostsStatus?.enabled && (
+          <p className="text-[11px] text-amber-300/90 leading-relaxed">{t.youtubeAssets.needSmartHosts}</p>
+        )}
+
+        <label className="flex items-start gap-2.5 rounded-control border border-line bg-card p-2.5 cursor-pointer hover:border-linestrong transition-colors">
+          <input
+            type="checkbox"
+            checked={hostsStatus?.youtube_asset_healing_enabled ?? false}
+            disabled={hostsBusy || assetBusy}
+            onChange={handleToggleAssetLane}
+            className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-sky-500 cursor-pointer"
+          />
+          <span>
+            <span className="block text-xs font-semibold text-ink">{t.youtubeAssets.laneLabel}</span>
+            <span className="block text-[10px] text-ink4 leading-tight mt-0.5">{t.youtubeAssets.laneDesc}</span>
+          </span>
+        </label>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleRunAssetCheck}
+            disabled={assetBusy || hostsBusy}
+            className="flex items-center gap-1.5 rounded-control px-3 py-1.5 text-xs font-semibold bg-hovert hover:bg-accent-fill hover:text-accent-contrast text-ink3 border border-line transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {assetBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+            <span>{t.youtubeAssets.checkBtn}</span>
+          </button>
+          {assetBusy && <span className="text-[11px] text-ink4">{t.youtubeAssets.checking}</span>}
+        </div>
+
+        {assetError && (
+          <div className="flex items-start gap-2.5 rounded-panel border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
+            <AlertCircle className="h-4 w-4 shrink-0 text-rose-400 mt-0.5" />
+            <span>{assetError}</span>
+          </div>
+        )}
+
+        {assetResult && !assetBusy && (
+          <div className="space-y-1.5 text-[11px] text-ink3 leading-relaxed">
+            <p>
+              {t.youtubeAssets.summaryAlive} {assetResult.alive}, {t.youtubeAssets.summaryHealed}{" "}
+              {assetResult.healed}, {t.youtubeAssets.summaryDead} {assetResult.dead}.
+            </p>
+            {assetResult.dead === 0 && assetResult.healed === 0 && <p>{t.youtubeAssets.allGoodText}</p>}
+            {assetResult.healed > 0 && (
+              <p>
+                {t.youtubeAssets.healedText}
+                {assetResult.applied
+                  ? ` ${t.youtubeAssets.appliedNote}`
+                  : ` ${t.youtubeAssets.laneOffNote}`}
+              </p>
+            )}
+            {assetResult.dead > 0 && <p>{t.youtubeAssets.deadText}</p>}
+            {assetResult.apply_error && (
+              <p className="text-rose-300">
+                {t.youtubeAssets.applyErrorLabel} {assetResult.apply_error}
+              </p>
+            )}
+          </div>
+        )}
+
+        <p className="text-[10px] text-ink5 leading-relaxed">{t.youtubeAssets.dohNote}</p>
+      </div>
 
       {/* YouTube 4K Stream Speedtest Section */}
       <div className="t-card p-5 space-y-4 stagger-item" style={{ "--stagger-i": 1 } as React.CSSProperties}>

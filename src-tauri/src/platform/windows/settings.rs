@@ -83,6 +83,18 @@ pub struct YoutubeNodeRecord {
     pub measured_at: u64,
 }
 
+/// One asset-host repair («починка превьюшек»): the asset host that did
+/// not answer on its own DNS answer, and the measured Google frontend
+/// address pinned for it. A record older than 7 days is ignored at apply.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct YoutubeAssetFix {
+    pub host: String,
+    /// The frontend IPv4 that answered for this host during the check.
+    pub ip: String,
+    /// Unix seconds of the measurement.
+    pub measured_at: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub split_tunnel_mode: SplitTunnelMode,
@@ -183,6 +195,19 @@ pub struct AppSettings {
     /// Lane entries written by the last successful apply (UI counter).
     #[serde(default)]
     pub youtube_throttle_blocked_count: usize,
+    /// YouTube asset-host repair («починка превьюшек»): pin dead asset
+    /// hosts (ytimg/ggpht) to a measured working Google frontend via
+    /// hosts. Applied only while smart hosts itself is enabled (same
+    /// marked section, same backup).
+    #[serde(default)]
+    pub youtube_asset_healing_enabled: bool,
+    /// Measured repairs (see YoutubeAssetFix). A record older than 7 days
+    /// drops out when the lane is applied.
+    #[serde(default)]
+    pub youtube_asset_fixes: Vec<YoutubeAssetFix>,
+    /// Repair entries written by the last successful apply (UI counter).
+    #[serde(default)]
+    pub youtube_asset_fixed_count: usize,
     /// Watchdog: background re-checks of the current strategy and automatic
     /// escalation to a better one on confirmed degradation.
     #[serde(default = "default_true")]
@@ -287,6 +312,9 @@ impl Default for AppSettings {
             youtube_throttled_nodes: Vec::new(),
             youtube_fast_nodes: Vec::new(),
             youtube_throttle_blocked_count: 0,
+        youtube_asset_healing_enabled: false,
+        youtube_asset_fixes: Vec::new(),
+        youtube_asset_fixed_count: 0,
             watchdog_enabled: true,
             watchdog_interval_minutes: 15,
             auto_hostlist_enabled: true,

@@ -592,6 +592,8 @@ async fn main() {
             commands::maybe_refresh_smart_hosts,
             commands::set_youtube_throttle_enabled,
             commands::run_youtube_throttle_check,
+            commands::set_youtube_asset_healing_enabled,
+            commands::run_youtube_asset_check,
             commands::get_tgproxy_status,
             commands::start_tgproxy,
             commands::stop_tgproxy,

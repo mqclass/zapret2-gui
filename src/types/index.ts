@@ -315,6 +315,8 @@ export interface SmartHostsStatus {
   backup_present: boolean;
   youtube_throttle_enabled: boolean;
   youtube_blocked_count: number;
+  youtube_asset_healing_enabled: boolean;
+  youtube_asset_fixed_count: number;
 }
 
 // "mixed" is aggregate-only: some nodes fast, some unreachable. It is
@@ -347,6 +349,27 @@ export interface YoutubeCheckResult {
   smart_hosts_enabled: boolean;
   applied: boolean;
   blocked_now: number;
+  apply_error: string | null;
+}
+
+// Asset-host repair ("fixing previews"): alive/dead per ytimg/ggpht host.
+export type AssetVerdict = "alive" | "healed" | "dead";
+
+export interface AssetHostProbe {
+  host: string;
+  verdict: AssetVerdict;
+  pinned_ip: string | null;
+}
+
+export interface AssetCheckResult {
+  hosts: AssetHostProbe[];
+  alive: number;
+  healed: number;
+  dead: number;
+  lane_enabled: boolean;
+  smart_hosts_enabled: boolean;
+  applied: boolean;
+  fixed_now: number;
   apply_error: string | null;
 }
 
