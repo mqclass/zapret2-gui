@@ -176,6 +176,7 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
           return { ...g, items: shown };
         })
       : simpleGroups;
+    const emptyMessage = search ? t.palette.noResults : t.strategies.noStrategiesInTab;
     const hiddenSimpleCount = isSimple
       ? simpleGroups.reduce((n, g) => n + g.items.length, 0) -
         visibleSimpleGroups.reduce((n, g) => n + g.items.length, 0)
@@ -372,7 +373,7 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
                 (rejected in stage 3): the auto-pick lives on the main
                 tab, so the hint points there. */}
             <p className="text-[11px] text-ink4 leading-snug px-1">
-              {matches.length ? t.strategies.simpleHint : t.strategies.noStrategiesInTab}
+              {matches.length ? t.strategies.simpleHint : emptyMessage}
             </p>
             {/* No family headers here: "Flowseal" / "zapret2" / "Набор
                 kinlay0" mean nothing to an ordinary user, and the
@@ -454,7 +455,7 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
         {/* Strategies Cards Grid */}
         {filteredStrategies.length === 0 ? (
           <div className="py-8 text-center text-xs text-ink5">
-            {t.strategies.noStrategiesInTab}
+            {emptyMessage}
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">

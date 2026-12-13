@@ -433,7 +433,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
                   </motion.span>
                 </AnimatePresence>
               </h1>
-              <div className="relative mt-4 min-h-[4.8em] text-[13.5px] leading-[1.6] text-ink3">
+              <div className="relative mt-2 min-h-[3.2em] text-[13.5px] leading-[1.6] text-ink3">
                 <AnimatePresence mode="wait" initial={false}>
                   <motion.p
                     key={isRunning ? "on" : heroTransitionText ? "busy" : "off"}
@@ -521,7 +521,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
           </motion.section>
 
           {/* ── What to unblock ── */}
-          <motion.section variants={itemVariants} className="mt-7">
+          <motion.section variants={itemVariants} className="mt-4">
             <h2 className="t-section-title">{t.strategies.goalTitle}</h2>
             <div className="relative mt-3 grid grid-cols-4 border-t border-line">
               {(() => {
@@ -570,7 +570,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
           </motion.section>
 
           {/* ── Services ── */}
-          <motion.section variants={itemVariants} className="mt-7">
+          <motion.section variants={itemVariants} className="mt-4">
             <div className="flex items-center justify-between">
               <h2 className="t-section-title">{t.dashboard.servicesTitle}
                 <span className="ml-2 font-mono text-ink3 tracking-normal">{services.filter(s => s.metric?.status === "operational" || s.metric?.status === "degraded").length}/{services.length}</span>
@@ -613,7 +613,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
                       </span>
                       <span className={`h-[5px] w-[5px] shrink-0 rounded-full ${dot}`} title={word} />
                     </div>
-                    <div className="mt-3 font-mono text-[26px] font-light leading-none text-ink tabular-nums">
+                    <div className="mt-2 font-mono text-[26px] font-light leading-none text-ink tabular-nums">
                       {s.metric?.latency_ms != null ? (
                         <>
                           <AnimatedNumber value={s.metric.latency_ms} />
@@ -636,7 +636,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
           {/* ── Footer notes ── */}
           <motion.section
             variants={itemVariants}
-            className="mt-4 flex items-center justify-between gap-6 text-[11.5px] text-ink4"
+            className="mt-2 flex items-center justify-between gap-6 text-[11.5px] text-ink4"
           >
             <span className="truncate">
               {watchdogOn
@@ -663,7 +663,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
               void refreshAppSplitSummary();
             }}
           />
-          <motion.div className="mt-4" variants={itemVariants}><TelegramView variant="dashboard" /></motion.div>
+          <motion.div className="mt-2" variants={itemVariants}><TelegramView variant="dashboard" /></motion.div>
           <CustomConfigGateModal
             isOpen={isCustomGateOpen}
             onClose={() => setIsCustomGateOpen(false)}
