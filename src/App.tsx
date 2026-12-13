@@ -44,6 +44,7 @@ import {
   readDraftAccent,
 } from "./utils/accent";
 import { useWatchdog } from "./utils/useWatchdog";
+import { isProbeCycleRunning } from "./utils/watchdog";
 import { save } from "@tauri-apps/plugin-dialog";
 
 const PresetsView = React.lazy(() => import("./components/views/PresetsView").then(m => ({ default: m.PresetsView })));
@@ -586,11 +587,15 @@ const AppContent: React.FC = () => {
     }
   }, [t]);
 
+  const lastMetrics = useRef(-Infinity);
   const handleRefreshProbes = useCallback(async () => {
     setIsRefreshingProbes(true);
     try {
       const updated = await invoke<DiagnosticsReport>("refresh_probes");
-      if (updated) setDiagnostics(updated);
+      if (updated) {
+        lastMetrics.current = performance.now();
+        setDiagnostics(updated);
+      }
     } catch (e) {
       console.error("Failed to refresh probes:", e);
     } finally {
@@ -598,8 +603,11 @@ const AppContent: React.FC = () => {
     }
   }, []);
 
-  // Buffer ref to throttle log updates and prevent high-frequency re-renders
+  // Keep the bounded buffer live while other screens are open, without
+  // re-rendering the shell for batches those screens never display.
   const pendingLogsRef = useRef<LogEntry[]>([]);
+  const showLogs = activeTab === 'diagnostics' || activeTab === 'telegram' || (activeTab === 'dashboard' && expertMode);
+  const logsVisible = useRef(showLogs);
 
   // Re-entrancy guard for engine start/stop: the backend start is slow
   // (svc attach up to ~10s) and the heartbeat must not re-enable the
@@ -610,30 +618,75 @@ const AppContent: React.FC = () => {
   // Monotonic client-side ids for stable React keys (backend entries have none).
   const logSeqRef = useRef(0);
   const assignLogIds = useCallback((entries: LogEntry[]): LogEntry[] => {
-    return entries.slice(-LOG_LIMIT).map((e) =>
+    return (entries.length > LOG_LIMIT ? entries.slice(-LOG_LIMIT) : entries).map((e) =>
       e.id != null ? e : { ...e, id: logSeqRef.current++ }
     );
   }, []);
+
+  const flushLogs = useCallback(() => {
+    if (document.hidden || !logsVisible.current || !pendingLogsRef.current.length) return;
+    const batch = assignLogIds(pendingLogsRef.current);
+    pendingLogsRef.current = [];
+    setLogs(prev => appendLogs(prev, batch));
+  }, [assignLogIds]);
+
+  React.useLayoutEffect(() => {
+    logsVisible.current = showLogs;
+    if (showLogs) flushLogs();
+  }, [showLogs, flushLogs]);
+
+  // Only the dashboard and diagnostics consume periodic light measurements.
+  // Manual deep checks and the watchdog have independent schedules.
+  const showMetrics = activeTab === 'dashboard' || activeTab === 'diagnostics';
+  useEffect(() => {
+    if (!showMetrics) return;
+    let disposed = false;
+    let pending = false;
+    let timer: number | undefined;
+    const schedule = () => {
+      window.clearTimeout(timer);
+      if (disposed || pending || document.hidden) return;
+      const wait = Math.max(0, lastMetrics.current + 30000 - performance.now());
+      timer = window.setTimeout(async () => {
+        if (disposed || document.hidden) return;
+        if (performance.now() - lastMetrics.current < 30000) return schedule();
+        if (isProbeCycleRunning()) {
+          timer = window.setTimeout(schedule, 5000);
+          return;
+        }
+        pending = true;
+        try {
+          const report = await invoke<DiagnosticsReport>('get_probe_metrics');
+          if (!disposed) {
+            lastMetrics.current = performance.now();
+            setDiagnostics(prev => prev.timestamp > report.timestamp ? prev : report);
+          }
+        } catch (error) {
+          console.error('Failed to refresh service metrics:', error);
+          if (!disposed) lastMetrics.current = performance.now();
+        } finally {
+          pending = false;
+          schedule();
+        }
+      }, wait);
+    };
+    schedule();
+    document.addEventListener('visibilitychange', schedule);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', schedule);
+    };
+  }, [showMetrics]);
 
   // Initial data loading and event subscriptions
   useEffect(() => {
     let disposed = false;
     let flushTimer: number | undefined;
-    const flush = () => {
-      window.clearTimeout(flushTimer);
-      flushTimer = undefined;
-      if (document.hidden || !pendingLogsRef.current.length) return;
-      const batch = assignLogIds(pendingLogsRef.current);
-      pendingLogsRef.current = [];
-      setLogs(prev => appendLogs(prev, batch));
-    };
-    // The GUI already runs probes on startup. Subscribe before requesting
-    // the snapshot so a slow system scan cannot overwrite a newer result.
-    let receivedProbe = false;
+    // Older services may also send probe events.
     const unlistenProbesPromise = listen<DiagnosticsReport>("probe-update", (event) => {
       if (disposed) return;
-      receivedProbe = true;
-      setDiagnostics(event.payload);
+      setDiagnostics(prev => prev.timestamp > event.payload.timestamp ? prev : event.payload);
     });
     invoke<SystemStatusResponse>("get_system_status")
       .then((res) => {
@@ -642,8 +695,8 @@ const AppContent: React.FC = () => {
         setAdminGateApplicable(res.admin_gate_applicable);
         setStatus(res.supervisor);
         setConflicts(res.conflicts || []);
-        if (!receivedProbe && res.diagnostics) {
-          setDiagnostics(res.diagnostics);
+        if (res.diagnostics) {
+          setDiagnostics(prev => prev.timestamp >= res.diagnostics.timestamp ? prev : res.diagnostics);
         }
         setIsAutostart(res.autostart_enabled);
       })
@@ -742,8 +795,16 @@ const AppContent: React.FC = () => {
     // 4. Listen for micro-batched logs from Rust supervisor and buffer them
     const unlistenLogsPromise = listen<LogEntry[]>("log-batch", (event) => {
       if (disposed || !event.payload.length) return;
-      pendingLogsRef.current = appendLogs(pendingLogsRef.current, event.payload);
-      if (!document.hidden && flushTimer === undefined) flushTimer = window.setTimeout(flush, 200);
+      const buffer = pendingLogsRef.current;
+      if (event.payload.length >= LOG_LIMIT) pendingLogsRef.current = event.payload.slice(-LOG_LIMIT);
+      else {
+        const overflow = buffer.length + event.payload.length - LOG_LIMIT;
+        if (overflow > 0) buffer.splice(0, overflow);
+        buffer.push(...event.payload);
+      }
+      if (logsVisible.current && !document.hidden && flushTimer === undefined) {
+        flushTimer = window.setTimeout(() => { flushTimer = undefined; flushLogs(); }, 200);
+      }
     });
 
     // 5. Listen for supervisor state transitions
@@ -787,7 +848,7 @@ const AppContent: React.FC = () => {
     const heartbeat = setInterval(pollStatus, 2500);
     const onVisibility = () => {
       if (!document.hidden) {
-        flush();
+        flushLogs();
         pollStatus();
       }
     };
@@ -817,7 +878,7 @@ const AppContent: React.FC = () => {
       unlistenProbesPromise.then((unlisten) => unlisten());
       unlistenClearPromise.then((unlisten) => unlisten());
     };
-  }, [assignLogIds]);
+  }, [assignLogIds, flushLogs]);
 
   // Auto-dismiss alerts after timeout
   useEffect(() => {

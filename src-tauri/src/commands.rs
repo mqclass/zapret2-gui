@@ -243,18 +243,12 @@ pub async fn stop_supervisor(state: State<'_, AppState>) -> Result<(), String> {
 /// Retrieves the latest network probe diagnostics (YouTube TLS 1.3 & Discord).
 #[tauri::command]
 pub async fn get_probe_metrics(state: State<'_, AppState>) -> Result<DiagnosticsReport, String> {
-    let report = state.diagnostics.get_report();
-    if report.youtube.status == crate::engine::probes::ProbeStatus::Checking {
-        Ok(state.diagnostics.run_probes_now().await)
-    } else {
-        Ok(report)
-    }
+    Ok(state.diagnostics.visible_report().await)
 }
 
 /// Forces an immediate network probe diagnostics run, with the deep
 /// YouTube body probe: the watchdog and manual refreshes must see the
-/// ~16 KB TCP freeze the light probe cannot. The 30 s polling loop
-/// keeps the light run (see `run_probes_now`).
+/// ~16 KB TCP freeze the light probe cannot. Visible screens reuse the result.
 #[tauri::command]
 pub async fn refresh_probes(state: State<'_, AppState>) -> Result<DiagnosticsReport, String> {
     Ok(state.diagnostics.run_probes_now_deep().await)

@@ -62,7 +62,6 @@ async fn main() {
     let diagnostics = Arc::new(engine::DiagnosticsService::new());
 
     let supervisor_clone = supervisor.clone();
-    let diagnostics_clone = diagnostics.clone();
 
     // 2b. Initialize the native Telegram bridge manager. The MTProto→WebSocket
     // bridge runs as a Tokio task (no external executable), sharing the
@@ -94,7 +93,7 @@ async fn main() {
             backend: Arc::new(parking_lot::RwLock::new(
                 crate::svc_client::SupervisorBackend::Local(supervisor_clone),
             )),
-            diagnostics: diagnostics_clone,
+            diagnostics,
             cached_binaries: Arc::new(parking_lot::RwLock::new(CachedBinaries {
                 resolved: None,
                 resolved_at: None,
@@ -264,8 +263,7 @@ async fn main() {
             let sink: Arc<dyn crate::engine::EventSink> =
                 Arc::new(crate::engine::TauriSink::new(handle.clone()));
             supervisor.set_event_sink(sink.clone());
-            tgproxy.set_event_sink(sink.clone());
-            diagnostics.start_polling_loop(move |report| sink.emit_probe_update(&report));
+            tgproxy.set_event_sink(sink);
 
             // If the Telegram proxy was left enabled, restore it (best-effort).
             // Runs after the attach probe above, so it lands in the svc when

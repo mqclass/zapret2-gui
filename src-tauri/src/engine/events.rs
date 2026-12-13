@@ -1,7 +1,7 @@
 //! UI event sink abstraction.
 //!
-//! The supervisor engine produces UI-facing events (log batches, state changes,
-//! probe updates). Historically these were emitted straight into Tauri via
+//! The supervisor engine produces UI-facing events (log batches and state
+//! changes). Historically these were emitted straight into Tauri via
 //! `AppHandle`. That hard-codes the engine to the Tauri process, which is
 //! exactly what the svc split removes: `zapret2-svc.exe` runs the same engine
 //! headless and broadcasts events to GUI clients over a named pipe instead.
@@ -14,7 +14,6 @@ use std::sync::Arc;
 use parking_lot::RwLock;
 use tauri::{AppHandle, Emitter};
 
-use super::probes::DiagnosticsReport;
 use super::supervisor::{LogEntry, SupervisorState};
 
 /// Destination for engine UI events. All methods are fire-and-forget and must
@@ -24,8 +23,6 @@ pub trait EventSink: Send + Sync {
     fn emit_log_batch(&self, batch: &[LogEntry]);
     /// The supervisor lifecycle state changed.
     fn emit_state_changed(&self, state: SupervisorState);
-    /// Fresh network probe diagnostics.
-    fn emit_probe_update(&self, report: &DiagnosticsReport);
     /// The in-memory log buffer was cleared.
     fn emit_logs_cleared(&self);
     /// The Telegram bridge state changed.
@@ -39,7 +36,6 @@ pub struct NullSink;
 impl EventSink for NullSink {
     fn emit_log_batch(&self, _batch: &[LogEntry]) {}
     fn emit_state_changed(&self, _state: SupervisorState) {}
-    fn emit_probe_update(&self, _report: &DiagnosticsReport) {}
     fn emit_logs_cleared(&self) {}
     fn emit_tgproxy_state(&self, _state: SupervisorState) {}
 }
@@ -62,9 +58,6 @@ impl EventSink for TauriSink {
     }
     fn emit_state_changed(&self, state: SupervisorState) {
         let _ = self.handle.emit("state-changed", state);
-    }
-    fn emit_probe_update(&self, report: &DiagnosticsReport) {
-        let _ = self.handle.emit("probe-update", report);
     }
     fn emit_logs_cleared(&self) {
         let _ = self.handle.emit("logs-cleared", ());

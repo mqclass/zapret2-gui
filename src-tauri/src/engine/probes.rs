@@ -1,7 +1,7 @@
 //! Asynchronous High-Precision Network Diagnostics & DPI Evasion Probes
 //!
 //! # Architecture
-//! Continuously evaluates real-time latency (DNS lookup, TLS/HTTP TTFB)
+//! Measures latency on demand (DNS lookup, TLS/HTTP TTFB)
 //! across critical services without saturating network connections:
 //! 1. YouTube Web & 4K Streaming (`youtube.com:443`, `googlevideo.com:443`)
 //! 2. Discord Gateway API (`discord.com:443`, `gateway.discord.gg:443`)
@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use tokio::net::lookup_host;
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 
 /// Operational status of a probed endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,6 +296,7 @@ impl DiagnosticsReport {
 /// Diagnostics service managing active network probes.
 pub struct DiagnosticsService {
     report: Arc<RwLock<DiagnosticsReport>>,
+    last_run: Arc<tokio::sync::Mutex<Option<Instant>>>,
     client: reqwest::Client,
     /// Redirect-limited client for IPC-supplied (untrusted) probe targets (M-6).
     untrusted_client: reqwest::Client,
@@ -311,6 +312,7 @@ impl DiagnosticsService {
             .build().unwrap_or_default();
         Self {
             report: Arc::new(RwLock::new(DiagnosticsReport::default())),
+            last_run: Arc::new(tokio::sync::Mutex::new(None)),
             client,
             untrusted_client,
         }
@@ -321,6 +323,7 @@ impl DiagnosticsService {
     pub fn for_strategy(&self) -> Result<Self, reqwest::Error> {
         Ok(Self {
             report: self.report.clone(),
+            last_run: self.last_run.clone(),
             client: Self::client_builder().no_proxy().build()?,
             untrusted_client: self.untrusted_client.clone(),
         })
@@ -698,10 +701,16 @@ impl DiagnosticsService {
             .await
     }
 
-    /// Runs all diagnostic probes concurrently and updates current report.
-    /// Light probes only: the 30 s polling loop uses this.
-    pub async fn run_probes_now(&self) -> DiagnosticsReport {
-        self.run_probes_inner(false).await
+    /// Only visible views request these reports. Coalesce tab switches and
+    /// reuse a recent deep check instead of replacing it with a light one.
+    pub async fn visible_report(&self) -> DiagnosticsReport {
+        let mut last = self.last_run.lock().await;
+        if last.is_some_and(|when| when.elapsed() < Duration::from_secs(30)) {
+            return self.get_report();
+        }
+        let report = self.run_probes_inner(false).await;
+        *last = Some(Instant::now());
+        report
     }
 
     /// Same, but YouTube runs the deep body probe: the watchdog and
@@ -709,7 +718,10 @@ impl DiagnosticsService {
     /// cannot. Costs one homepage fetch (≈48 KB + one chunk, ≤12 s
     /// wall: 2 s DNS + 10 s HTTP) per run.
     pub async fn run_probes_now_deep(&self) -> DiagnosticsReport {
-        self.run_probes_inner(true).await
+        let mut last = self.last_run.lock().await;
+        let report = self.run_probes_inner(true).await;
+        *last = Some(Instant::now());
+        report
     }
 
     async fn run_probes_inner(&self, deep_youtube: bool) -> DiagnosticsReport {
@@ -747,20 +759,6 @@ impl DiagnosticsService {
 
         *self.report.write() = new_report.clone();
         new_report
-    }
-
-    /// Starts the continuous background polling loop (every 30 seconds).
-    pub fn start_polling_loop<F>(self: Arc<Self>, emit_callback: F)
-    where
-        F: Fn(DiagnosticsReport) + Send + Sync + 'static,
-    {
-        tokio::spawn(async move {
-            loop {
-                let report = self.run_probes_now().await;
-                emit_callback(report);
-                sleep(Duration::from_secs(30)).await;
-            }
-        });
     }
 }
 

@@ -42,7 +42,6 @@ use crate::svc_ipc::{ClientMessage, ServerMessage, PROTOCOL_VERSION};
 #[cfg(windows)]
 use crate::svc_ipc::SVC_PIPE_NAME;
 use crate::svc_ipc::SvcEvent;
-use crate::engine::DiagnosticsReport;
 
 /// Broadcasts engine events to subscribed pipe clients.
 pub struct PipeSink {
@@ -63,11 +62,6 @@ impl EventSink for PipeSink {
     }
     fn emit_state_changed(&self, state: SupervisorState) {
         let _ = self.tx.send(SvcEvent::StateChanged { state });
-    }
-    fn emit_probe_update(&self, report: &DiagnosticsReport) {
-        let _ = self.tx.send(SvcEvent::ProbeUpdate {
-            report: report.clone(),
-        });
     }
     fn emit_logs_cleared(&self) {
         let _ = self.tx.send(SvcEvent::LogsCleared);
