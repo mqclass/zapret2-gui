@@ -13,7 +13,7 @@ interface HorizonSunProps {
  * The main switch drawn like a print: a crisp disc cut clean by the
  * horizon, thin arcs above it, its reflection as broken lines on the
  * water below. Off = a dim disc at the horizon. On = risen,
- * and alive: the arcs breathe, the outer arc turns, the water shimmers.
+ * and lit. Motion ends after the transition to avoid idle SVG repaints.
  * The moment it rises a single ring rolls out across the sky.
  * All colors come from the theme's --sun-* tokens.
  */
@@ -116,17 +116,17 @@ export const HorizonSun: React.FC<HorizonSunProps> = ({ on, busy, disabled, labe
               initial={false}
               animate={{
                 cy,
-                r: on && animateSky ? [r, r + 2.5, r] : r,
+                r: on ? r + 2 : r,
                 opacity: on ? 0.55 - i * 0.15 : busy && animateSky ? [0.1, 0.35, 0.1] : 0.25 - i * 0.07,
-                strokeDashoffset: on && animateSky && i === 2 ? [0, -64] : 0,
+                strokeDashoffset: on && animateSky && i === 2 ? -16 : 0,
               }}
               transition={{
                 cy: spring,
-                r: on && animateSky ? { duration: 4.5, repeat: Infinity, ease: "easeInOut", delay: i * 0.6 } : { duration: 0.6 },
+                r: { duration: animateSky ? 0.6 : 0 },
                 opacity: busy && animateSky
                   ? { duration: 1.4, repeat: Infinity, delay: i * 0.2 }
                   : { duration: 0.8, delay: on ? 0.4 + i * 0.12 : 0 },
-                strokeDashoffset: on && animateSky && i === 2 ? { duration: 6, repeat: Infinity, ease: "linear" } : { duration: 0 },
+                strokeDashoffset: { duration: animateSky ? 1.4 : 0 },
               }}
               style={{ stroke: sun(1) }}
             />
@@ -159,7 +159,7 @@ export const HorizonSun: React.FC<HorizonSunProps> = ({ on, busy, disabled, labe
           </motion.g>
         </g>
 
-        {/* reflection on the water: lines unroll, then keep shimmering */}
+        {/* Reflection settles after the sun has risen. */}
         {reflections.map((l, i) => {
           const period = l.dash[0] + l.dash[1];
           return (
@@ -172,13 +172,13 @@ export const HorizonSun: React.FC<HorizonSunProps> = ({ on, busy, disabled, labe
                 x1: CX - l.w / 2,
                 x2: CX + l.w / 2,
                 opacity: on ? 0.75 - i * 0.13 : 0,
-                strokeDashoffset: on && animateSky ? (i % 2 ? [0, period * 2] : [0, -period * 2]) : 0,
+                strokeDashoffset: on && animateSky ? (i % 2 ? period : -period) : 0,
               }}
               transition={{
                 x1: { duration: 0.9, delay: on ? 0.5 + i * 0.08 : 0, ease: [0.22, 1, 0.36, 1] },
                 x2: { duration: 0.9, delay: on ? 0.5 + i * 0.08 : 0, ease: [0.22, 1, 0.36, 1] },
                 opacity: { duration: 0.9, delay: on ? 0.5 + i * 0.08 : 0 },
-                strokeDashoffset: on && animateSky ? { duration: 3 + i * 0.7, repeat: Infinity, ease: "linear" } : { duration: 0 },
+                strokeDashoffset: { duration: animateSky ? 1.2 + i * 0.1 : 0 },
               }}
               strokeWidth={2}
               strokeDasharray={l.dash.join(" ")}

@@ -17,7 +17,7 @@ use crate::platform::privileges::{ensure_elevated, is_elevated};
 
 /// Extra Chromium flags for the main window, mirroring the old
 /// tauri.conf.json value (the window is built in code now, issue #8).
-const ADDITIONAL_BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --disable-gpu-vsync";
+const ADDITIONAL_BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required";
 
 #[tokio::main]
 async fn main() {
@@ -394,7 +394,7 @@ async fn main() {
             let _tray = TrayIconBuilder::new()
                 .menu(&tray_menu)
                 .icon(icon)
-                .tooltip("zapret2 — Обход блокировок активен")
+                .tooltip("zapret2")
                 .show_menu_on_left_click(false)
                 .on_menu_event(move |app_h, event| {
                     match event.id.as_ref() {

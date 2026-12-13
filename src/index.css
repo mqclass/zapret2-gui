@@ -964,15 +964,8 @@
   80%, 100% { transform: scale(2.8); opacity: 0; }
 }
 
-/* Theme switch: every color glides to the new palette instead of
-   snapping. The class lives on <html> for ~700ms (utils/theme.ts). */
-html.theme-anim,
-html.theme-anim *,
-html.theme-anim *::before,
-html.theme-anim *::after {
-  transition-property: background-color, border-color, color, fill, stroke, stop-color, box-shadow, outline-color, text-decoration-color !important;
-  transition-duration: 0.65s !important;
-  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1) !important;
+html.theme-switch, html.theme-switch *, html.theme-switch *::before, html.theme-switch *::after {
+  transition: none !important;
 }
 
 /* Tactile press on every real button; quiet enough to not notice,
@@ -993,7 +986,6 @@ main {
 @media (prefers-reduced-motion: reduce) {
   main { scroll-behavior: auto; }
   .page-enter > * > * { animation: none; }
-  html.theme-anim * { transition: none !important; }
   .sun-ring,
   .horizon-sun-busy,
   .stagger-item,

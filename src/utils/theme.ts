@@ -47,20 +47,18 @@ export function readStoredTheme(): ThemeId {
   }
 }
 
-let themeAnimTimer: number | undefined;
+let themeFrame = 0;
 
-/**
- * Apply a theme. With `animate`, every color glides to the new palette
- * (html.theme-anim in index.css) instead of snapping; the startup call
- * passes nothing so the first paint is instant.
- */
+// Commit the palette in one paint. Animating every descendant's colors
+// kept the whole WebView repainting for 650ms on every theme change.
 export function applyTheme(id: ThemeId, animate = false): void {
   const root = document.documentElement;
-  const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-  if (animate && !reduce && root.dataset.theme !== id) {
-    root.classList.add("theme-anim");
-    window.clearTimeout(themeAnimTimer);
-    themeAnimTimer = window.setTimeout(() => root.classList.remove("theme-anim"), 750);
+  if (animate && root.dataset.theme !== id) {
+    root.classList.add('theme-switch');
+    cancelAnimationFrame(themeFrame);
+    themeFrame = requestAnimationFrame(() => {
+      themeFrame = requestAnimationFrame(() => root.classList.remove('theme-switch'));
+    });
   }
   root.dataset.theme = id;
   try {

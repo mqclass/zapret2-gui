@@ -419,7 +419,7 @@ engineDebug,
                   <Palette className="h-4 w-4" />
                 </div>
                 <h3 className="text-xs font-semibold text-ink">{t.settingsTab.accentTitle}</h3>
-                {designSwitch}
+                {slate && designSwitch}
               </div>
 
               <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">

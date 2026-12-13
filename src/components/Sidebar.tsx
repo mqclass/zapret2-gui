@@ -117,7 +117,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
             <div className="flex items-center gap-2">
               <span className="relative flex h-[6px] w-[6px]">
                 {isRunning && (
-                  <span className="absolute inset-0 rounded-full bg-sun2 opacity-60 animate-[status-ping_2.4s_cubic-bezier(0,0,0.2,1)_infinite]" />
+                  <span className="absolute -inset-1 rounded-full bg-sun2 opacity-20" />
                 )}
                 <span
                   className={`relative h-[6px] w-[6px] rounded-full transition-colors duration-700 ${
