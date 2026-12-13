@@ -725,11 +725,7 @@ impl TgProxyManager {
         }
     }
 
-    /// Builds the bridge configuration through the library's own CLI parser,
-    /// so all of its defaults (timeouts, pool sizes, fallbacks) stay exactly
-    /// as the upstream project ships them — we only override what the user
-    /// controls: port, bind host, secret, connection mode, and the IP
-    /// advertised in the tg:// link.
+    /// Keep upstream pool settings and tune connect timeouts in fallback modes.
     ///
     /// The mode pins the upstream tier order: "auto" leaves the library's
     /// default ladder alone (CF-proxy → TCP fallback; the direct WS tier is

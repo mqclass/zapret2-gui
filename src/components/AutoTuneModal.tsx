@@ -50,6 +50,7 @@ export const AUTO_TUNE_CANDIDATES = [
   // do not, and it will not win probes that do not measure video
   // download specifically.
   "wssize",
+  "prism-ws",
   // Imported kinlay0 strategies: new techniques, probed after the
   // proven candidates — they exist for providers where the whole
   // standard pool fails.

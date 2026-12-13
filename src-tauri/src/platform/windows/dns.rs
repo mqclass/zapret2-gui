@@ -93,20 +93,20 @@ pub fn get_available_providers() -> Vec<DnsProviderInfo> {
 }
 
 /// Queries the primary active network adapter and its active DNS servers in a single silent PowerShell execution.
-pub fn get_adapter_and_dns() -> (String, Vec<String>) {
+fn adapter_snapshot() -> Result<(String, Vec<String>, bool), String> {
     let script = r#"
         [Console]::OutputEncoding = [System.Text.Encoding]::UTF8;
-        $r = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1;
-        $alias = if ($r) {
-            $a = Get-NetAdapter -InterfaceIndex $r.InterfaceIndex -ErrorAction SilentlyContinue;
-            if ($a) { $a.Name } else { $r.InterfaceAlias }
-        } else {
-            $a = Get-NetAdapter | Where-Object Status -eq 'Up' | Sort-Object LinkSpeed -Descending | Select-Object -First 1;
-            if ($a) { $a.Name } else { 'Ethernet' }
-        };
-        $dns = (Get-DnsClientServerAddress -InterfaceAlias $alias -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses;
+        $ErrorActionPreference = 'Stop';
+        $metrics = @{};
+        Get-NetIPInterface -AddressFamily IPv4 -ConnectionState Connected | ForEach-Object { $metrics[$_.InterfaceIndex] = $_.InterfaceMetric };
+        $r = Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Where-Object { $metrics.ContainsKey($_.InterfaceIndex) } | Sort-Object { $_.RouteMetric + $metrics[$_.InterfaceIndex] } | Select-Object -First 1;
+        if (!$r) { exit 1 };
+        $a = Get-NetAdapter -IncludeHidden -InterfaceIndex $r.InterfaceIndex;
+        $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\' + $a.InterfaceGuid;
+        $manual = (Get-ItemProperty -LiteralPath $key).NameServer;
+        $dns = (Get-DnsClientServerAddress -InterfaceIndex $r.InterfaceIndex -AddressFamily IPv4).ServerAddresses;
         $dnsStr = if ($dns) { $dns -join ',' } else { '' };
-        [string]::Format('{0}::{1}', $alias, $dnsStr)
+        [string]::Format('{0}::{1}::{2}', $a.Name, $dnsStr, [int][string]::IsNullOrWhiteSpace($manual))
     "#;
 
     let output = Command::new(crate::platform::system32(r"WindowsPowerShell\v1.0\powershell.exe"))
@@ -114,34 +114,30 @@ pub fn get_adapter_and_dns() -> (String, Vec<String>) {
         .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script])
         .output();
 
-    if let Ok(out) = output {
+    if let Some(out) = output.ok().filter(|out| out.status.success()) {
         let stdout = String::from_utf8_lossy(&out.stdout);
         let line = stdout.lines().filter(|l| !l.trim().is_empty()).last().unwrap_or("").trim();
         // SECURITY (L-7): split on the LAST "::" — the DNS part is a comma-joined
         // IPv4 list which can never contain "::", so any "::" must belong to
         // the adapter name. split_once would misattribute it.
-        if let Some((adapter, dns_csv)) = line.rsplit_once("::") {
-            let adapter_name = if adapter.trim().is_empty() {
-                "Ethernet".to_string()
-            } else {
-                adapter.trim().to_string()
-            };
+        if let Some((data, automatic)) = line.rsplit_once("::") {
+            let (adapter, dns_csv) = data.rsplit_once("::").ok_or("Invalid DNS response")?;
+            if adapter.is_empty() { return Err("Unknown network adapter".into()); }
             let servers = dns_csv
                 .split(',')
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
-            return (adapter_name, servers);
+            return Ok((adapter.to_owned(), servers, automatic == "1"));
         }
     }
 
-    ("Ethernet".into(), Vec::new())
+    Err("Не удалось определить активный IPv4-адаптер и прочитать DNS Windows".into())
 }
 
 /// Detects the primary active network adapter name (Ethernet or Wi-Fi).
 pub fn detect_primary_adapter() -> Result<String, String> {
-    let (adapter, _) = get_adapter_and_dns();
-    Ok(adapter)
+    adapter_snapshot().map(|s| s.0)
 }
 
 /// Queries active DNS server addresses on the primary adapter.
@@ -269,12 +265,12 @@ pub const SPLIT_DNS_NAMESPACES: &[&str] = &[
 ];
 
 /// Checks if Windows NRPT Split-DNS rule for Zapret2 is currently active.
-pub fn check_split_dns_status() -> (bool, Vec<String>) {
+fn check_split_dns_status() -> Result<(bool, Vec<String>), String> {
     let script = r#"
         [Console]::OutputEncoding = [System.Text.Encoding]::UTF8;
-        $r = Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Where-Object { $_.Comment -eq 'Zapret2_SplitDNS' };
+        $r = Get-DnsClientNrptRule -ErrorAction Stop | Where-Object { $_.Comment -eq 'Zapret2_SplitDNS' };
         if ($r) {
-            $servers = if ($r.NameServers) { $r.NameServers -join ',' } else { '' };
+            $servers = if ($r.NameServers) { ($r.NameServers -join ',') -replace ';', ',' } else { '' };
             [string]::Format('ACTIVE::{0}', $servers)
         } else {
             'INACTIVE::'
@@ -296,12 +292,13 @@ pub fn check_split_dns_status() -> (bool, Vec<String>) {
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
                     .collect();
-                return (true, servers);
+                return Ok((true, servers));
             }
+            if status == "INACTIVE" && out.status.success() { return Ok((false, Vec::new())); }
         }
     }
 
-    (false, Vec::new())
+    Err("Не удалось прочитать правила Split DNS в Windows".into())
 }
 
 /// Applies selective Split-DNS using Windows Name Resolution Policy Table (NRPT).
@@ -336,12 +333,15 @@ pub fn apply_split_dns_nrpt(primary: &str, secondary: &str) -> Result<(), String
     let script = format!(
         r#"
         [Console]::OutputEncoding = [System.Text.Encoding]::UTF8;
-        $existing = Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Where-Object {{ $_.Comment -eq 'Zapret2_SplitDNS' }};
-        if ($existing) {{
-            $existing | Remove-DnsClientNrptRule -Force -ErrorAction SilentlyContinue;
-        }}
+        $existing = @(Get-DnsClientNrptRule -ErrorAction Stop | Where-Object {{ $_.Comment -eq 'Zapret2_SplitDNS' }});
         $ns = @({});
-        Add-DnsClientNrptRule -Namespace $ns -NameServers @({}) -Comment 'Zapret2_SplitDNS' -ErrorAction Stop;
+        $servers = @({});
+        if ($existing.Count) {{
+            Set-DnsClientNrptRule -Name $existing[0].Name -Namespace $ns -NameServers $servers -ErrorAction Stop;
+            $existing | Select-Object -Skip 1 | ForEach-Object {{ Remove-DnsClientNrptRule -Name $_.Name -Force -ErrorAction Stop }};
+        }} else {{
+            Add-DnsClientNrptRule -Namespace $ns -NameServers $servers -Comment 'Zapret2_SplitDNS' -ErrorAction Stop;
+        }}
         "#,
         ns_list, ns_servers
     );
@@ -416,7 +416,7 @@ pub fn add_split_dns_domain(domain: &str) -> Result<Vec<String>, String> {
     })
     .map_err(|e| e.to_string())?;
     // If split-DNS is currently live, re-apply so the new domain takes effect immediately.
-    if check_split_dns_status().0 {
+    if check_split_dns_status()?.0 {
         let provider = load_settings().dns_provider.clone();
         set_system_dns(&provider, Some("split"))?;
     }
@@ -432,7 +432,7 @@ pub fn remove_split_dns_domain(domain: &str) -> Result<Vec<String>, String> {
     })
     .map_err(|e| e.to_string())?;
     // If split-DNS is currently live, re-apply so the removal takes effect immediately.
-    if check_split_dns_status().0 {
+    if check_split_dns_status()?.0 {
         let provider = load_settings().dns_provider.clone();
         set_system_dns(&provider, Some("split"))?;
     }
@@ -443,34 +443,37 @@ pub fn remove_split_dns_domain(domain: &str) -> Result<Vec<String>, String> {
 pub fn clear_split_dns_nrpt() -> Result<(), String> {
     let script = r#"
         [Console]::OutputEncoding = [System.Text.Encoding]::UTF8;
-        $existing = Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Where-Object { $_.Comment -eq 'Zapret2_SplitDNS' };
-        if ($existing) {
-            $existing | Remove-DnsClientNrptRule -Force -ErrorAction SilentlyContinue;
-        }
+        Get-DnsClientNrptRule -ErrorAction Stop | Where-Object { $_.Comment -eq 'Zapret2_SplitDNS' } |
+            ForEach-Object { Remove-DnsClientNrptRule -Name $_.Name -Force -ErrorAction Stop };
     "#;
-
-    let _ = Command::new(crate::platform::system32(r"WindowsPowerShell\v1.0\powershell.exe"))
-        .creation_flags(CREATE_NO_WINDOW)
-        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script])
-        .output();
-
-    Ok(())
+    run_powershell(script)
 }
 
 /// Retrieves the comprehensive DNS configuration status silently without console popup windows.
 pub fn get_dns_status() -> Result<DnsStatus, String> {
     let settings = load_settings();
-    let (adapter, active_servers) = get_adapter_and_dns();
-    let (split_active, split_servers) = check_split_dns_status();
-
-    let scope_str = match settings.dns_scope {
-        crate::platform::settings::DnsScope::Split => "split",
-        crate::platform::settings::DnsScope::Full => "full",
+    let (adapter, active_servers, automatic) = adapter_snapshot()?;
+    let (split_active, split_servers) = check_split_dns_status()?;
+    let providers = get_available_providers();
+    let actual = if split_active { &split_servers } else { &active_servers };
+    let active_id = if !split_active && (automatic || settings.dns_scope == crate::platform::settings::DnsScope::Split) {
+        "system".to_string()
+    } else {
+        providers.iter().filter(|p| p.id != "system" &&
+            [p.primary.as_str(), p.secondary.as_str()].into_iter()
+                .filter(|ip| !ip.is_empty() && *ip != "-").eq(actual.iter().map(String::as_str)))
+            .min_by_key(|p| p.id != settings.dns_provider)
+            .map(|p| p.id.clone()).unwrap_or_else(|| "external".into())
     };
 
+    let scope_str = if split_active { "split" } else { match settings.dns_scope {
+        crate::platform::settings::DnsScope::Split => "split",
+        crate::platform::settings::DnsScope::Full => "full",
+    }};
+
     Ok(DnsStatus {
-        current_provider: settings.dns_provider.clone(),
-        active_provider_id: settings.dns_provider,
+        current_provider: active_id.clone(),
+        active_provider_id: active_id,
         active_servers: active_servers.clone(),
         current_dns: if split_active && !split_servers.is_empty() {
             split_servers.clone()
@@ -478,7 +481,7 @@ pub fn get_dns_status() -> Result<DnsStatus, String> {
             active_servers
         },
         adapter_name: adapter,
-        available_providers: get_available_providers(),
+        available_providers: providers,
         dns_scope: scope_str.into(),
         split_dns_active: split_active,
         split_dns_servers: split_servers,
@@ -533,32 +536,26 @@ pub fn add_custom_dns(name: &str, primary: &str, secondary: &str) -> Result<DnsS
         secondary: secondary.to_string(),
     };
     update_settings(|s| {
-        // Cap at 10 custom entries to keep the list manageable.
         if s.custom_dns.len() >= 10 {
-            s.custom_dns.remove(0);
+            return Err("Уже добавлено 10 DNS-серверов. Удалите ненужный сервер.".to_string());
         }
-        s.custom_dns.push(entry.clone());
-    })
-    .map_err(|e| e.to_string())?;
+        s.custom_dns.push(entry);
+        Ok(())
+    })??;
     get_dns_status()
 }
 
 pub fn remove_custom_dns(id: &str) -> Result<DnsStatus, String> {
-    let removed_active = update_settings(|s| {
-        let was_active = s.dns_provider == format!("custom:{}", id);
+    let key = format!("custom:{}", id);
+    if get_dns_status()?.active_provider_id == key {
+        return Err("Сначала выберите другой DNS-сервер".into());
+    }
+    update_settings(|s| {
         s.custom_dns.retain(|e| e.id != id);
-        // If the removed entry was active, fall back to system DNS.
-        if was_active {
+        if s.dns_provider == key {
             s.dns_provider = "system".into();
         }
-        was_active
-    })
-    .map_err(|e| e.to_string())?;
-    if removed_active {
-        // Actually reset the adapter to DHCP, not just the setting —
-        // otherwise stale custom servers stay on the interface.
-        return set_system_dns("system", None);
-    }
+    })?;
     get_dns_status()
 }
 
@@ -569,7 +566,7 @@ pub fn remove_custom_dns(id: &str) -> Result<DnsStatus, String> {
 pub fn set_system_dns(provider_id: &str, scope: Option<&str>) -> Result<DnsStatus, String> {
     let settings = load_settings();
     // Single PowerShell round-trip gives us both the adapter and the pre-change DNS snapshot.
-    let (adapter, previous_dns) = get_adapter_and_dns();
+    let (adapter, previous_dns, automatic) = adapter_snapshot()?;
     let adapter_esc = escape_ps(&adapter);
     let providers = get_available_providers();
 
@@ -579,15 +576,15 @@ pub fn set_system_dns(provider_id: &str, scope: Option<&str>) -> Result<DnsStatu
         _ => settings.dns_scope,
     };
 
+    let mut touched_adapter = false;
     let apply_result: Result<(), String> = (|| {
         if provider_id == "system" || provider_id == "dhcp" {
-            // Reset Split-DNS NRPT rule
-            clear_split_dns_nrpt()?;
             if effective_scope == crate::platform::settings::DnsScope::Full {
                 // Reset adapter to automatic DHCP assignment only in Full mode
+                touched_adapter = true;
                 reset_adapter_dns(&adapter_esc)?;
             }
-            Ok(())
+            clear_split_dns_nrpt()
         } else if let Some(target) = providers.iter().find(|p| p.id == provider_id) {
             // Custom entries store "-" as a display placeholder for an empty
             // secondary; never pass it to PowerShell as an address.
@@ -609,9 +606,9 @@ pub fn set_system_dns(provider_id: &str, scope: Option<&str>) -> Result<DnsStatu
                     apply_split_dns_nrpt(primary, secondary)
                 }
                 crate::platform::settings::DnsScope::Full => {
-                    // In Full mode: clear any Split NRPT rules and set adapter DNS
-                    clear_split_dns_nrpt()?;
-                    set_adapter_dns(&adapter_esc, primary, secondary)
+                    touched_adapter = true;
+                    set_adapter_dns(&adapter_esc, primary, secondary)?;
+                    clear_split_dns_nrpt()
                 }
             }
         } else {
@@ -621,8 +618,9 @@ pub fn set_system_dns(provider_id: &str, scope: Option<&str>) -> Result<DnsStatu
 
     if let Err(e) = apply_result {
         // Best-effort rollback to the DNS configuration found before the change.
-        rollback_adapter_dns(&adapter_esc, &previous_dns);
-        let _ = clear_split_dns_nrpt();
+        if touched_adapter {
+            rollback_adapter_dns(&adapter_esc, if automatic { &[] } else { &previous_dns });
+        }
         return Err(e);
     }
 
@@ -635,12 +633,20 @@ pub fn set_system_dns(provider_id: &str, scope: Option<&str>) -> Result<DnsStatu
     // Persist choice in settings only after the change actually succeeded.
     // Serialized vs. concurrent mutations (L-4): re-load inside the lock so a
     // concurrent settings write in between is not clobbered.
-    let _ = update_settings(|s| {
+    update_settings(|s| {
         s.dns_provider = provider_id.to_string();
         s.dns_scope = effective_scope;
-    });
+    }).map_err(|e| e.to_string())?;
 
-    get_dns_status()
+    let status = get_dns_status()?;
+    let reset = matches!(provider_id, "system" | "dhcp");
+    let split = effective_scope == crate::platform::settings::DnsScope::Split;
+    if status.split_dns_active != (split && !reset) ||
+        (!reset && status.active_provider_id != provider_id) ||
+        (reset && !split && status.active_provider_id != "system") {
+        return Err("Windows не подтвердила выбранные настройки DNS. Обновите состояние адаптера.".into());
+    }
+    Ok(status)
 }
 
 #[cfg(test)]

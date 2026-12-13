@@ -31,6 +31,9 @@
           "url": "https://github.com/*"
         },
         {
+          "url": "https://one.one.one.one/"
+        },
+        {
           "url": "tg://*"
         }
       ]

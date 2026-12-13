@@ -1,4 +1,5 @@
 mod commands;
+mod warp;
 mod engine;
 mod svc_client;
 mod svc_ipc;
@@ -574,6 +575,7 @@ async fn main() {
             commands::set_split_tunnel_mode,
             commands::run_auto_doctor,
             commands::get_dns_status,
+            warp::warp_client,
             commands::set_system_dns,
             commands::add_custom_dns,
             commands::remove_custom_dns,

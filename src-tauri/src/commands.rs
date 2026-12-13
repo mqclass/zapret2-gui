@@ -623,7 +623,7 @@ pub async fn probe_strategy(
         Err(e) => return Ok(probe_error_result(&strategy_id, &strategy_name, &e)),
     };
 
-    let diag = DiagnosticsService::for_strategy().map_err(|e| e.to_string())?;
+    let diag = state.diagnostics.for_strategy().map_err(|e| e.to_string())?;
     // Finals only (a handful of strategies): YouTube runs the deep
     // body probe so a strategy that passes the handshake but freezes
     // at ~16 KB scores Degraded instead of winning the auto-pick.
@@ -694,7 +694,7 @@ pub async fn probe_strategy_screen(
         Err(e) => return Ok(screen_error_result(&strategy_id, &strategy_name, &e)),
     };
 
-    let diag = DiagnosticsService::for_strategy().map_err(|e| e.to_string())?;
+    let diag = state.diagnostics.for_strategy().map_err(|e| e.to_string())?;
     let yt = diag.probe_youtube().await;
 
     if let Err(e) = probe_engine_state(&backend, &strategy_id, running).await {
@@ -1074,7 +1074,8 @@ pub async fn ensure_tgproxy_backend(state: &State<'_, AppState>) {
 /// transport ids, names or readiness — it renders exactly this snapshot.
 #[tauri::command]
 pub async fn list_transports() -> Result<Vec<crate::engine::transport::TransportView>, String> {
-    Ok(crate::engine::transport::global_registry().list())
+    // System WARP has its own client controls, not the placeholder transport.
+    Ok(crate::engine::transport::global_registry().list().into_iter().filter(|v| v.id != "warp").collect())
 }
 
 /// Returns the currently selected transport id, if any (`None` = direct launch).
@@ -1329,7 +1330,14 @@ pub async fn run_auto_doctor(
 /// Retrieves DNS status and available providers.
 #[tauri::command]
 pub async fn get_dns_status() -> Result<crate::platform::dns::DnsStatus, String> {
-    crate::platform::dns::get_dns_status()
+    dns_operation(crate::platform::dns::get_dns_status).await
+}
+
+async fn dns_operation(f: impl FnOnce() -> Result<crate::platform::dns::DnsStatus, String> + Send + 'static)
+    -> Result<crate::platform::dns::DnsStatus, String> {
+    static DNS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = DNS_LOCK.lock().await;
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
 }
 
 /// Configures system DNS on the active network adapter or selective Split-DNS via NRPT.
@@ -1338,7 +1346,7 @@ pub async fn set_system_dns(
     provider_id: String,
     scope: Option<String>,
 ) -> Result<crate::platform::dns::DnsStatus, String> {
-    crate::platform::dns::set_system_dns(&provider_id, scope.as_deref())
+    dns_operation(move || crate::platform::dns::set_system_dns(&provider_id, scope.as_deref())).await
 }
 
 /// Adds a user-defined DNS resolver (name + IPv4 addresses).
@@ -1348,13 +1356,13 @@ pub async fn add_custom_dns(
     primary: String,
     secondary: String,
 ) -> Result<crate::platform::dns::DnsStatus, String> {
-    crate::platform::dns::add_custom_dns(&name, &primary, &secondary)
+    dns_operation(move || crate::platform::dns::add_custom_dns(&name, &primary, &secondary)).await
 }
 
 /// Removes a user-defined DNS resolver by its id.
 #[tauri::command]
 pub async fn remove_custom_dns(id: String) -> Result<crate::platform::dns::DnsStatus, String> {
-    crate::platform::dns::remove_custom_dns(&id)
+    dns_operation(move || crate::platform::dns::remove_custom_dns(&id)).await
 }
 
 /// Lists running applications for per-app split tunneling selection.

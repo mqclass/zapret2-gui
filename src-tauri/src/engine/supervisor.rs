@@ -1495,14 +1495,8 @@ impl Supervisor {
                 //   "referenced by other objects" text) is different: the
                 //   driver loaded, but a running game's anti-cheat blocks
                 //   its WFP registration, and retrying cannot help.
-                // - Any other code (177 today: the driver SERVICE cannot
-                //   start at all — disabled, or its binary path points at a
-                //   deleted folder): restarting changes nothing, the
-                //   registration has to be repaired (see platform::windivert).
-                //   The signature is specific enough that a future winws2
-                //   changing its exit code still lands on the repair banner;
-                //   the repair re-diagnoses first and returns
-                //   nothing_to_repair when the service is actually healthy.
+                // - Other codes (including 177) need a service check before
+                //   offering repair. The signature alone is inconclusive.
                 // The stderr reader drains the pipes asynchronously, so give
                 // it a short grace period before deciding. The flag is
                 // usually already set by the time the monitor notices the
@@ -1523,10 +1517,7 @@ impl Supervisor {
                 let superseded =
                     *supervisor_clone.generation.read() != generation_before;
                 let mut recovery_requested = false;
-                // Any code but 10 with the signature: no recovery restart —
-                // a broken service registration cannot heal by retrying.
-                // Surface the repair banner instead (the GUI offers a
-                // one-click fix).
+                // Only present repair for the two conditions the repair command supports.
                 if windivert_signature
                     && status.code().is_some_and(|c| c != 10)
                     && !superseded
@@ -3070,7 +3061,7 @@ impl Supervisor {
         };
         let wssize = Self::wssize_needs_globals(&strat.id);
 
-        Ok(Self::build_lua_preset_args(
+        let mut args = Self::build_lua_preset_args(
             settings.split_tunnel_mode,
             &game_tcp,
             &game_udp,
@@ -3083,7 +3074,21 @@ impl Supervisor {
             &lists,
             strat.id == "syndata",
             wssize,
-        ))
+        );
+        if strat.id == "prism-ws" {
+            if !binaries.bin_dir.join("zapret-wssize.lua").is_file() || antidpi_init.is_none() {
+                return Err(ProcessError::InvalidStrategy("Prism + WS: отсутствуют модули Lua в bin".into()));
+            }
+            Self::add_ws_module(&mut args)?;
+        }
+        Ok(args)
+    }
+
+    fn add_ws_module(args: &mut Vec<String>) -> Result<(), ProcessError> {
+        let index = args.iter().position(|a| a == "--lua-init=@zapret-antidpi.lua")
+            .ok_or_else(|| ProcessError::InvalidStrategy("Prism + WS: zapret-antidpi.lua".into()))?;
+        args.insert(index + 1, "--lua-init=@zapret-wssize.lua".into());
+        Ok(())
     }
 
     /// Whether this preset needs the two engine-wide arguments its
@@ -3103,7 +3108,7 @@ impl Supervisor {
     /// Single source of truth: the frontend's engine globals in
     /// supervisor.rs read this same id set (see the preset's header).
     fn wssize_needs_globals(strategy_id: &str) -> bool {
-        strategy_id == "wssize"
+        matches!(strategy_id, "wssize" | "prism-ws")
     }
 
     /// Settings spelling of the split tunnel mode ("full" | "strict" |
@@ -3442,7 +3447,7 @@ impl Supervisor {
             // list only by the exclusion lines, which the historical
             // list was missing (that is the bug this fixes).
             args.push("--filter-tcp=80,443,2053,2083,2087,2096,8443".into());
-            if let Some(auto) = auto {
+            if auto.is_some() {
                 // Auto-hostlist gating (design §3), right after the
                 // filter, before the payload lines: listed hosts get
                 // desync immediately, unlisted ones go through the
@@ -5471,6 +5476,31 @@ mod tests {
             QuicKillSwitch::NoUdpCapture
         );
         assert_eq!(args, before);
+    }
+
+    #[test]
+    fn prism_ws_loads_both_modules_before_the_video_profile() {
+        use crate::platform::settings::SplitTunnelMode;
+        for mode in [SplitTunnelMode::Full, SplitTunnelMode::Strict, SplitTunnelMode::GameMode] {
+            let mut args = Supervisor::build_lua_preset_args(mode, "1024-65535", "1024-65535",
+                Some("--lua-init=@zapret-lib.lua"), Some("--lua-init=@zapret-antidpi.lua"),
+                Some("--lua-init=@zapret-prism.lua"), "lists/list-google.txt", "lists/ipset-all.txt",
+                None, &lua_test_lists(), false, Supervisor::wssize_needs_globals("prism-ws"));
+            Supervisor::add_ws_module(&mut args).unwrap();
+            let position = |arg: &str| args.iter().position(|a| a == arg).unwrap();
+            assert!(position("--lua-init=@zapret-wssize.lua") < position("--lua-init=@zapret-prism.lua"));
+            assert!(position("--lua-init=@zapret-prism.lua") < position("--name=googlevideo_ws"));
+            assert!(position("--hostlist-domains=googlevideo.com") < position("--lua-desync=wssize_first_retry"));
+            #[cfg(windows)]
+            if let Some(exe) = std::env::var_os("ZAPRET_TEST_ENGINE") {
+                use std::os::windows::process::CommandExt;
+                let out = std::process::Command::new(exe).env("__COMPAT_LAYER", "RunAsInvoker")
+                    .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../bin"))
+                    // Match no packets and avoid colliding with a running client's filter.
+                    .creation_flags(0x08000000).args(["--dry-run", "--wf-raw-filter=false"]).args(&args).output().unwrap();
+                assert!(out.status.success(), "{} {}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            }
+        }
     }
 
     /// Manual validation hook: dumps the built argument lists (one

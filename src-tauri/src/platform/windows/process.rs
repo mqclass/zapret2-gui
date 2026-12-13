@@ -492,6 +492,16 @@ pub fn discover_strategies() -> Result<Vec<LuaStrategy>, ProcessError> {
         }
     }
 
+    // Compose shipped modules only when both presets are available.
+    if list.iter().any(|s| s.id == "wssize") && !list.iter().any(|s| s.id == "prism-ws") {
+        if let Some(mut hybrid) = list.iter().find(|s| s.id == "prism").cloned() {
+            hybrid.id = "prism-ws".into();
+            hybrid.name = "zapret2 Prism + YouTube WS".into();
+            hybrid.description = "Prism для сайтов и отдельный режим WS для googlevideo.com. Попробуйте, если YouTube открывается, а видео зависают. Скорость загрузки может снизиться.".into();
+            list.push(hybrid);
+        }
+    }
+
     // 3. Load user-defined custom profiles
     let custom_profiles = crate::platform::custom_profiles::load_custom_profiles();
     for custom in custom_profiles {
