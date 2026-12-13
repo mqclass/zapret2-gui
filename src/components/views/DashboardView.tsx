@@ -260,6 +260,11 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
               </div>
             </div>
           )}
+        {status.last_engine_error === 'windivert_open_failed' && status.state !== 'running' && (
+          <div role="alert" className="flex gap-2 rounded-panel border border-warnline bg-warnwash p-4 text-xs text-ink2">
+            <AlertTriangle size={16} className="shrink-0"/>{t.dashboard.windivertOpenFailed}
+          </div>
+        )}
         {/* WinDivert driver broken: the engine died with exit code 177
             because the driver service is disabled or points at a deleted
             folder. One-click repair; the result line comes from the backend

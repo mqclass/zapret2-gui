@@ -413,15 +413,8 @@ pub struct Supervisor {
     /// (flagship, custom args) or nothing was launched. Reset in the
     /// same places as app_split_launch.
     split_tunnel_launch: Arc<RwLock<Option<String>>>,
-    /// Set by the stderr reader when the child reports a WinDivert open-filter
-    /// failure; reset on every start attempt. Read by the monitor task.
-    windivert_open_error: Arc<AtomicBool>,
-    /// Set by the stderr reader when the open-filter failure is
-    /// FWP_E_IN_USE (the driver registration is blocked, e.g. by a running
-    /// game's anti-cheat); reset on every start attempt. The monitor task
-    /// skips the recovery restart for this mode: retrying cannot help while
-    /// the blocker stays active.
-    windivert_in_use_error: Arc<AtomicBool>,
+    /// Unlike the user request generation, only changes on a real spawn.
+    launch_id: std::sync::atomic::AtomicU64,
     /// Whether the one-shot WinDivert recovery restart already ran for the
     /// current user-initiated start. Re-armed by user starts only, after the
     /// early-return checks in start_inner; never by the recovery restart
@@ -473,8 +466,7 @@ impl Supervisor {
             last_engine_error: Arc::new(RwLock::new(None)),
             app_split_launch: Arc::new(RwLock::new(AppSplitLaunchState::default())),
             split_tunnel_launch: Arc::new(RwLock::new(None)),
-            windivert_open_error: Arc::new(AtomicBool::new(false)),
-            windivert_in_use_error: Arc::new(AtomicBool::new(false)),
+            launch_id: std::sync::atomic::AtomicU64::new(0),
             windivert_recovery_done: Arc::new(AtomicBool::new(false)),
             last_start_params: Arc::new(RwLock::new((None, None))),
             generation: Arc::new(RwLock::new(0)),
@@ -818,12 +810,9 @@ impl Supervisor {
         // mutation, so a rejected start leaves a running engine untouched.
         // The None path (tray/autostart/first run) keeps its compatibility
         // fallback below, with logging.
+        let strategies = discover_strategies()?;
         if let Some(ref id) = strategy_id {
-            let discovered = match crate::platform::process::discover_strategies() {
-                Ok(list) => list,
-                Err(e) => return Err(e),
-            };
-            if !discovered.iter().any(|s| &s.id == id) {
+            if !strategies.iter().any(|s| &s.id == id) {
                 let msg = format!("Неизвестная стратегия: {}", id);
                 self.log(
                     "error",
@@ -832,16 +821,6 @@ impl Supervisor {
                 return Err(ProcessError::InvalidStrategy(msg));
             }
         }
-
-        // Fresh attempt: forget any previous engine error and any stale
-        // WinDivert signature, and remember the params for a possible
-        // recovery restart.
-        self.windivert_open_error
-            .store(false, Ordering::SeqCst);
-        self.windivert_in_use_error
-            .store(false, Ordering::SeqCst);
-        *self.last_engine_error.write() = None;
-        *self.last_start_params.write() = (strategy_id.clone(), custom_args.clone());
 
         // Support seamless strategy switching or fresh start
         {
@@ -852,7 +831,8 @@ impl Supervisor {
             if *state == SupervisorState::Running {
                 let active = self.active_strategy.read().clone();
                 let requested = strategy_id.clone().unwrap_or_else(|| "flowseal-alt".into());
-                if active.as_deref() == Some(&requested) && custom_args.is_none() {
+                if active.as_deref() == Some(&requested) && custom_args.is_none()
+                    && !self.active_custom_args.load(Ordering::SeqCst) {
                     return Ok(());
                 }
                 *state = SupervisorState::Starting;
@@ -865,6 +845,8 @@ impl Supervisor {
         // forget the old custom-args flag now, so a failed attempt
         // cannot keep advertising a custom run. It is set again on
         // successful spawn below, from custom_args.is_some().
+        *self.last_engine_error.write() = None;
+        *self.last_start_params.write() = (strategy_id.clone(), custom_args.clone());
         self.active_custom_args.store(false, Ordering::SeqCst);
         let is_custom_args = custom_args.is_some();
 
@@ -951,7 +933,6 @@ impl Supervisor {
         }
 
         // Determine target strategy & engine
-        let strategies = discover_strategies().unwrap_or_default();
         let target_strat = if let Some(ref id) = strategy_id {
             strategies.iter().find(|s| &s.id == id).cloned()
         } else {
@@ -1396,8 +1377,11 @@ impl Supervisor {
 
         let log_tx_stderr = self.log_tx.clone();
         let file_logger_stderr = self.file_logger.clone();
-        let windivert_open_error = self.windivert_open_error.clone();
-        let windivert_in_use_error = self.windivert_in_use_error.clone();
+        // Late stderr from a terminated child must never affect its successor.
+        let open_error = Arc::new(AtomicBool::new(false));
+        let in_use_error = Arc::new(AtomicBool::new(false));
+        let windivert_open_error = open_error.clone();
+        let windivert_in_use_error = in_use_error.clone();
         if let Some(stderr_stream) = stderr {
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stderr_stream).lines();
@@ -1433,13 +1417,21 @@ impl Supervisor {
         }
 
         // 6. Spawn monitor task for process exit (reads the child via active_child)
+        let launch_id = self.launch_id.fetch_add(1, Ordering::SeqCst) + 1;
+        #[cfg(target_os = "windows")]
+        let monkey_mode = binaries.monkey_mode;
         let supervisor_clone = self.clone();
         tokio::spawn(async move {
             // The guard must not live across any await below: it is not Send,
             // so exit handling runs after the loop, outside the guard's scope.
-            let mut exited_status = None;
+            let _exit_guard;
+            let exited_status;
             loop {
                 tokio::time::sleep(Duration::from_millis(500)).await;
+                let guard = supervisor_clone.lifecycle.lock().await;
+                if supervisor_clone.launch_id.load(Ordering::SeqCst) != launch_id {
+                    return;
+                }
                 let mut child_guard = supervisor_clone.active_child.lock();
                 if let Some(child) = child_guard.as_mut() {
                     match child.try_wait() {
@@ -1450,18 +1442,19 @@ impl Supervisor {
                             );
                             *child_guard = None;
                             drop(child_guard);
+                            _exit_guard = guard;
                             exited_status = Some(status);
                             break;
                         }
                         Ok(None) => {}
                         Err(e) => {
                             supervisor_clone.log("error", &format!("Error checking process status: {}", e));
-                            *child_guard = None;
-                            break;
+                            // Keep ownership so stop() can still terminate the child.
+                            continue;
                         }
                     }
                 } else {
-                    break;
+                    return;
                 }
             }
 
@@ -1515,17 +1508,12 @@ impl Supervisor {
                 // usually already set by the time the monitor notices the
                 // exit, so check it once for free before polling — the poll
                 // itself only runs for the known codes (10/177).
-                let mut windivert_signature = supervisor_clone
-                    .windivert_open_error
-                    .load(Ordering::SeqCst);
+                let mut windivert_signature = open_error.load(Ordering::SeqCst);
                 if !windivert_signature
                     && (status.code() == Some(10) || status.code() == Some(177))
                 {
                     for _ in 0..10 {
-                        if supervisor_clone
-                            .windivert_open_error
-                            .load(Ordering::SeqCst)
-                        {
+                        if open_error.load(Ordering::SeqCst) {
                             windivert_signature = true;
                             break;
                         }
@@ -1543,21 +1531,26 @@ impl Supervisor {
                     && status.code().is_some_and(|c| c != 10)
                     && !superseded
                 {
-                    *supervisor_clone.last_engine_error.write() =
-                        Some("windivert_driver_broken".to_string());
+                    #[cfg(target_os = "windows")]
+                    let repairable = matches!(
+                        crate::platform::windivert::check_windivert_driver_with_mode(monkey_mode).state.as_str(),
+                        "service_disabled" | "stale_path"
+                    );
+                    #[cfg(not(target_os = "windows"))]
+                    let repairable = false;
+                    *supervisor_clone.last_engine_error.write() = Some(if repairable {
+                        "windivert_driver_broken"
+                    } else { "windivert_open_failed" }.to_string());
                     supervisor_clone.log(
                         "error",
                         &format!(
-                            "WinDivert filter open failed (exit code {}): the driver service is disabled or points at a missing file. Use the repair button on the dashboard or run the Auto-Doctor in Diagnostics.",
-                            status.code().unwrap_or(-1),
+                            "WinDivert filter open failed (exit code {}, repairable registration: {})",
+                            status.code().unwrap_or(-1), repairable,
                         ),
                     );
                 }
                 if windivert_signature && status.code() == Some(10) && !superseded {
-                    if supervisor_clone
-                        .windivert_in_use_error
-                        .load(Ordering::SeqCst)
-                    {
+                    if in_use_error.load(Ordering::SeqCst) {
                         // FWP_E_IN_USE: the driver loaded, but registering
                         // its WFP callouts was refused - the known blocker
                         // is a running game's anti-cheat. A recovery
@@ -1614,16 +1607,9 @@ impl Supervisor {
                     }
                 }
 
-                // The detached driver cleanup runs on every death except when
-                // a recovery restart is scheduled (the worker cleans up itself
-                // right before relaunching, and a detached `sc stop` racing
-                // the fresh engine's driver open must not run here) and except
-                // when this death was superseded (a new engine may already be
-                // opening the driver).
+                // Finish cleanup before releasing lifecycle to a new launch.
                 if !recovery_requested && !superseded {
-                    tokio::spawn(async {
-                        let _ = cleanup_windivert_driver().await;
-                    });
+                    let _ = cleanup_windivert_driver().await;
                 }
 
                 // A superseded death must not emit Stopped over a fresh

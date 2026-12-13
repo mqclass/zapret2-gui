@@ -805,6 +805,10 @@ impl TgProxyManager {
         if normalize_mode(mode) != "direct" {
             args.push("--cf-ip".to_string());
             args.push(TGWS_CF_EDGE_IPS.join(","));
+            // Leave time for a fallback inside the 15s bridge health check.
+            // Keep direct-only connections on the upstream timeout budget.
+            args.extend(["--ws-connect-timeout", "4", "--cf-connect-timeout", "5"]
+                .into_iter().map(String::from));
         }
         tg_ws_proxy_rs::config::Config::try_parse_from(args)
             // `try_parse_from` only parses; every value that can be defaulted
@@ -829,7 +833,8 @@ impl TgProxyManager {
         // The fallback link must advertise a connectable address, not the
         // bind host: with LAN on, bind_host is 0.0.0.0, which no client can
         // dial. Same rule as the bridge's --link-ip (see link_ip_for).
-        let link_host = Self::link_ip_for(lan_enabled, Self::detect_lan_ip());
+        let lan_ip = if lan_enabled { Self::detect_lan_ip() } else { None };
+        let link_host = Self::link_ip_for(lan_enabled, lan_ip.clone());
         // The secret as Telegram sees it: the library prefixes the raw
         // key with `dd` in the canonical link, so the fallback link
         // must carry the same value or the two links disagree.
@@ -880,11 +885,7 @@ impl TgProxyManager {
             degraded_reason: self.degraded_reason.read().clone(),
             mode: normalize_mode(&settings.tgproxy_mode).to_string(),
             lan_enabled,
-            lan_ip: if lan_enabled {
-                Self::detect_lan_ip()
-            } else {
-                None
-            },
+            lan_ip,
             stale_secret_detected,
             secret_rotated,
             telegram_unreachable,
@@ -905,8 +906,10 @@ impl TgProxyManager {
                 return Err(TgProxyError::AlreadyRunning);
             }
         }
-        if let Some(old_task) = self.health_task.lock().take() {
+        let previous_check = self.health_task.lock().take();
+        if let Some(old_task) = previous_check {
             old_task.abort();
+            let _ = old_task.await;
         }
         *self.degraded_reason.write() = None;
 
@@ -972,7 +975,9 @@ impl TgProxyManager {
 
         // M2: a config error must never leave us stuck in `Starting` with no
         // task running — build it before touching the state machine.
-        let link_ip = Self::link_ip_for(settings.tgproxy_lan, Self::detect_lan_ip());
+        let link_ip = Self::link_ip_for(settings.tgproxy_lan, if settings.tgproxy_lan {
+            Self::detect_lan_ip()
+        } else { None });
         let config = Self::bridge_config(host, port, &secret, &settings.tgproxy_mode, &link_ip)?;
 
         // Clear the old link BEFORE flipping the state: between the two
@@ -1064,13 +1069,18 @@ impl TgProxyManager {
 
         let health_manager = self.clone();
         let health_task = tokio::spawn(async move {
+            let mut interval = 8;
             loop {
-                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
+                if *health_manager.state.read() == SupervisorState::Starting {
+                    continue;
+                }
                 if *health_manager.state.read() != SupervisorState::Running {
                     break;
                 }
                 match health_manager.test_connection_impl(false).await {
                     Ok(_) => {
+                        interval = 60;
                         let had_degraded = health_manager.degraded_reason.write().take().is_some();
                         if had_degraded {
                             health_manager.supervisor.log(
@@ -1080,6 +1090,7 @@ impl TgProxyManager {
                         }
                     }
                     Err(e) => {
+                        interval = 20;
                         let reason = health_manager.redact_secret(&e.to_string());
                         let mut degraded = health_manager.degraded_reason.write();
                         if degraded.as_deref() != Some(reason.as_str()) {
@@ -1127,8 +1138,10 @@ impl TgProxyManager {
         *self.state.write() = SupervisorState::Stopping;
         self.emit_state(SupervisorState::Stopping);
         self.supervisor.log("info", "[tg-bridge] Остановка моста…");
-        if let Some(task) = self.health_task.lock().take() {
+        let previous_check = self.health_task.lock().take();
+        if let Some(task) = previous_check {
             task.abort();
+            let _ = task.await;
         }
         *self.degraded_reason.write() = None;
 

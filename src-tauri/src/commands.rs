@@ -623,7 +623,7 @@ pub async fn probe_strategy(
         Err(e) => return Ok(probe_error_result(&strategy_id, &strategy_name, &e)),
     };
 
-    let diag = state.diagnostics.clone();
+    let diag = DiagnosticsService::for_strategy().map_err(|e| e.to_string())?;
     // Finals only (a handful of strategies): YouTube runs the deep
     // body probe so a strategy that passes the handshake but freezes
     // at ~16 KB scores Degraded instead of winning the auto-pick.
@@ -645,7 +645,9 @@ pub async fn probe_strategy(
         Some(latencies.iter().sum::<u64>() / (latencies.len() as u64))
     };
 
-    let (engine_running, error) = probe_engine_state(&backend, running).await;
+    if let Err(e) = probe_engine_state(&backend, &strategy_id, running).await {
+        return Ok(probe_error_result(&strategy_id, &strategy_name, &e));
+    }
 
     Ok(crate::engine::probes::StrategyProbeResult {
         strategy_id,
@@ -658,8 +660,8 @@ pub async fn probe_strategy(
         voice_ms: voice.latency_ms,
         score,
         average_ping_ms,
-        engine_running,
-        error,
+        engine_running: true,
+        error: None,
     })
 }
 
@@ -692,18 +694,20 @@ pub async fn probe_strategy_screen(
         Err(e) => return Ok(screen_error_result(&strategy_id, &strategy_name, &e)),
     };
 
-    let diag = state.diagnostics.clone();
+    let diag = DiagnosticsService::for_strategy().map_err(|e| e.to_string())?;
     let yt = diag.probe_youtube().await;
 
-    let (engine_running, error) = probe_engine_state(&backend, running).await;
+    if let Err(e) = probe_engine_state(&backend, &strategy_id, running).await {
+        return Ok(screen_error_result(&strategy_id, &strategy_name, &e));
+    }
 
     Ok(crate::engine::probes::StrategyScreenResult {
         strategy_id,
         strategy_name,
         youtube_status: yt.status,
         youtube_ms: yt.latency_ms,
-        engine_running,
-        error,
+        engine_running: true,
+        error: None,
     })
 }
 
@@ -722,26 +726,40 @@ fn resolve_strategy_name(strategy_id: &str) -> Option<String> {
 /// Starts the engine on a strategy and waits until it reports Running
 /// (up to ~6s), then lets the WinDivert filter and conntrack settle for
 /// 1s before measuring: probing a half-initialized engine would report
-/// false Blocked. Returns whether the engine reached Running; a start
-/// failure is an Err (the caller reports it without probing).
+/// false Blocked. Only a live, matching process can be measured.
 async fn start_engine_for_probe(
     backend: &crate::svc_client::SupervisorBackend,
     strategy_id: &str,
-) -> Result<bool, String> {
+) -> Result<u32, String> {
     backend.start(Some(strategy_id.to_string()), None).await?;
-    let mut running = false;
     for _ in 0..12 {
-        let status = backend.get_status().await;
-        if status.state == crate::engine::supervisor::SupervisorState::Running {
-            running = true;
-            break;
+        let status = live_probe_status(backend).await?;
+        if status.state == SupervisorState::Running {
+            let pid = matching_pid(&status, strategy_id)?;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            probe_engine_state(backend, strategy_id, pid).await?;
+            return Ok(pid);
         }
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
-    if running {
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    Err("Движок не перешёл в состояние Running".into())
+}
+
+async fn live_probe_status(backend: &crate::svc_client::SupervisorBackend) -> Result<SupervisorStatus, String> {
+    use crate::svc_client::SupervisorBackend;
+    // A cached status is useful for the UI but cannot validate a probe.
+    match backend {
+        SupervisorBackend::Local(s) => Ok(s.get_status()),
+        SupervisorBackend::Remote(c) => c.get_status().await.map_err(|e| format!("SVC_UNREACHABLE: {e}")),
     }
-    Ok(running)
+}
+
+fn matching_pid(status: &SupervisorStatus, id: &str) -> Result<u32, String> {
+    if status.state == SupervisorState::Running && !status.active_custom_args
+        && status.active_strategy.as_deref() == Some(id) {
+        if let Some(pid) = status.pid { return Ok(pid); }
+    }
+    Err("Движок остановлен или выбрана другая стратегия".into())
 }
 
 /// The engine counts as measured only if it was up when probing started
@@ -750,19 +768,13 @@ async fn start_engine_for_probe(
 /// error instead of posing as a clean measurement.
 async fn probe_engine_state(
     backend: &crate::svc_client::SupervisorBackend,
-    was_running: bool,
-) -> (bool, Option<String>) {
-    let final_running = backend.get_status().await.state
-        == crate::engine::supervisor::SupervisorState::Running;
-    let engine_running = was_running && final_running;
-    let error = if engine_running {
-        None
-    } else if !was_running {
-        Some("Движок не перешёл в состояние Running".to_string())
-    } else {
-        Some("Движок остановился во время проверки".to_string())
-    };
-    (engine_running, error)
+    id: &str,
+    pid: u32,
+) -> Result<(), String> {
+    if matching_pid(&live_probe_status(backend).await?, id)? != pid {
+        return Err("Движок перезапустился во время проверки".into());
+    }
+    Ok(())
 }
 
 /// Restores the persisted last-used strategy without starting the engine.

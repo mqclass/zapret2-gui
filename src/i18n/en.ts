@@ -279,6 +279,7 @@ export const en: Translations = {
     autoTuneNoWinner: "No strategy passed the check",
     autoTuneApplyBest: "Apply the best",
     autoTuneBusy: "Engine is switching right now, try again in a few seconds",
+    autoTuneCustom: "Stop the engine before tuning. One-off arguments cannot be restored automatically.",
   },
   classifier: {
     bannerTitle: "Why won't a site open?",
@@ -855,6 +856,7 @@ export const en: Translations = {
     windivertInUseTitle: "A game's anti-cheat is blocking the bypass driver",
     windivertInUseBody: "The bypass could not start: the system refused to register the WinDivert driver - a running game's anti-cheat (for example Easy Anti-Cheat) usually does this. Close the game and press enable again, or enable the bypass first and start the game after.",
     windivertDriverTitle: "Bypass driver is broken",
+    windivertOpenFailed: "Could not open the WinDivert filter. No repairable service issue was confirmed. Check the diagnostics log immediately before the engine stopped.",
     windivertDriverFixedTitle: "Driver repaired",
     windivertDriverBody: "The engine could not start: the WinDivert driver service is disabled or points at a folder that no longer exists. This happens when a new version is unpacked into a new folder and the old one is deleted.",
     windivertDriverRepair: "Repair driver",

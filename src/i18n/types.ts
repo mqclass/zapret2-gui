@@ -284,6 +284,7 @@ export interface Translations {
     autoTuneNoWinner: string;
     autoTuneApplyBest: string;
     autoTuneBusy: string;
+    autoTuneCustom: string;
   };
   classifier: {
     /** Diagnostics banner + card. */
@@ -851,6 +852,7 @@ export interface Translations {
     windivertInUseTitle: string;
     windivertInUseBody: string;
     windivertDriverTitle: string;
+    windivertOpenFailed: string;
     windivertDriverFixedTitle: string;
     windivertDriverBody: string;
     windivertDriverRepair: string;

@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Sparkles, Zap, Loader2, X, HelpCircle } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  AppSettings,
   ProbeStatus,
   StrategyProbeResult,
   StrategyScreenResult,
@@ -15,13 +16,13 @@ import { NavTab } from "./Sidebar";
 import { useI18n } from "../i18n";
 import { formatErrorMessage } from "../utils/error";
 import {
+  installedCandidates,
   isProbeCycleRunning,
   setAutoTuneModalOpenFlag,
   setProbeCycleRunning,
 } from "../utils/watchdog";
 
-// Candidates probed in order. Custom user profiles are out of scope for
-// the first slice: these cover the shipped engines. The three new winws2
+// Built-in order. installedCandidates appends saved custom profiles. The winws2
 // lua presets (yt4k, discord-light, tspu-max) are included; sites-light
 // is deliberately left out: the weakest tier cannot win YouTube/Discord
 // probes, it is a manual pick for weak hardware.
@@ -247,6 +248,7 @@ export function useAutoTune({
     // probe fails fast with ADMIN_REQUIRED, which aborts the loop below.
     let wasRunning = false;
     let originalId: string | null = null;
+    let candidates: string[];
     try {
       let st = await invoke<SupervisorStatusResponse>("get_supervisor_status");
       for (
@@ -264,7 +266,12 @@ export function useAutoTune({
         return;
       }
       wasRunning = st.supervisor.state === "running";
-      originalId = st.supervisor.active_strategy ?? null;
+      if (st.supervisor.active_custom_args || (wasRunning && !st.supervisor.active_strategy)) {
+        throw new Error(t.diagnostics.autoTuneCustom);
+      }
+      originalId = wasRunning ? st.supervisor.active_strategy ?? null
+        : (await invoke<AppSettings>('get_app_settings')).last_strategy_id ?? null;
+      candidates = await installedCandidates(AUTO_TUNE_CANDIDATES);
     } catch (err) {
       console.error("Auto-tune pre-check error:", err);
       reportError(formatErrorMessage(err));
@@ -290,10 +297,10 @@ export function useAutoTune({
       // Phase 1: screen every candidate, YouTube only. Cheap per
       // candidate (one probe instead of three) — the full set runs only
       // on the finalists in phase 2.
-      for (let i = 0; i < AUTO_TUNE_CANDIDATES.length; i++) {
+      for (let i = 0; i < candidates.length; i++) {
         if (autoTuneCancelRef.current) break;
-        const id = AUTO_TUNE_CANDIDATES[i];
-        setAutoTuneProgress({ phase: "screen", index: i + 1, total: AUTO_TUNE_CANDIDATES.length, id });
+        const id = candidates[i];
+        setAutoTuneProgress({ phase: "screen", index: i + 1, total: candidates.length, id });
         probedAny = true;
         lastStartedId = id;
         try {
@@ -401,7 +408,7 @@ export function useAutoTune({
               curStrategy === lastStartedId &&
               lastStartedId !== originalId
             ) {
-              onSelectAndStartStrategy?.(originalId);
+              await invoke('start_supervisor', { strategyId: originalId });
             }
             // Already on the original, or the user stopped/switched: leave it.
           } else if (!wasRunning) {
@@ -416,7 +423,7 @@ export function useAutoTune({
               } catch (err) {
                 console.error("Auto-tune restore settings error:", err);
               }
-            } else if (curState === "stopped" || curState === "stopping") {
+            } else if (curState === "stopped" || curState === "stopping" || curState === "error") {
               // Engine already down (by the user or by itself): only the
               // persisted last strategy still points at a probed one.
               try {

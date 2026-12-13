@@ -22,12 +22,21 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AppSettings,
+  LuaStrategy,
   DiagnosticsReport,
   ProbeStatus,
   StrategyProbeResult,
   SupervisorStatusResponse,
 } from "../types";
 import { formatErrorMessage } from "./error";
+
+export async function installedCandidates(defaults: string[]): Promise<string[]> {
+  const list = await invoke<LuaStrategy[]>("list_strategies");
+  const ids = new Set(list.map(s => s.id));
+  const custom = list.filter(s => s.category === 'custom').map(s => s.id);
+  return Array.from(new Set([...defaults.filter(id => ids.has(id)), ...custom]));
+}
 
 /* Shared probe-cycle state (module-level: App, DiagnosticsCard and the
  * watchdog hook all run in the same webview). */
@@ -189,7 +198,10 @@ export async function runHeadlessAutoTune(
         return [];
       }
       wasRunning = st.supervisor.state === "running";
-      originalId = st.supervisor.active_strategy ?? null;
+      if (st.supervisor.active_custom_args) return [];
+      originalId = wasRunning ? st.supervisor.active_strategy ?? null
+        : (await invoke<AppSettings>('get_app_settings')).last_strategy_id ?? null;
+      if (wasRunning && !originalId) return [];
     } catch (err) {
       console.error("Watchdog cycle pre-check error:", err);
       return [];
@@ -199,7 +211,7 @@ export async function runHeadlessAutoTune(
     let probedAny = false;
     let lastStartedId: string | null = null;
     try {
-      for (const id of deps.candidates) {
+      for (const id of await installedCandidates([...deps.candidates])) {
         if (deps.isCancelled()) break;
         probedAny = true;
         lastStartedId = id;

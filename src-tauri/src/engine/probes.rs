@@ -304,13 +304,22 @@ pub struct DiagnosticsService {
 impl DiagnosticsService {
     /// Creates a new instance with optimized timeouts and safe connection pooling.
     pub fn new() -> Self {
+        Self::build(false).expect("create diagnostics client")
+    }
+
+    /// A separate connection pool for each measured launch. Never reuse a
+    /// previous strategy's HTTP/2 session or route through a system proxy.
+    pub fn for_strategy() -> Result<Self, reqwest::Error> {
+        Self::build(true)
+    }
+
+    fn build(direct: bool) -> Result<Self, reqwest::Error> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_millis(3500))
             .connect_timeout(Duration::from_millis(2500))
             .danger_accept_invalid_certs(false)
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-            .build()
-            .unwrap_or_default();
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
+        let client = if direct { client.no_proxy().build()? } else { client.build().unwrap_or_default() };
 
         // SECURITY (M-6): untrusted probe targets get at most 2 redirects so a
         // malicious redirect chain cannot be used to bounce requests around.
@@ -323,11 +332,11 @@ impl DiagnosticsService {
             .build()
             .unwrap_or_default();
 
-        Self {
+        Ok(Self {
             report: Arc::new(RwLock::new(DiagnosticsReport::default())),
             client,
             untrusted_client,
-        }
+        })
     }
 
     /// Retrieves current report snapshot.
