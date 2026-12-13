@@ -1,0 +1,59 @@
+/* Optional desktop layout. Accent tokens stay under the user's control. */
+:root[data-design="v2"] {
+  --c-app: 13 19 30;
+  --c-sidebar: 16 24 38;
+  --c-card: 27 38 55;
+  --c-cardin: 17 26 41;
+  --c-raise: 34 47 66;
+  --c-hovert: 43 58 81;
+  --c-line: 176 204 240;
+  --c-ink: 241 246 255;
+  --c-ink2: 214 226 246;
+  --c-ink3: 178 198 223;
+  --c-ink4: 150 171 201;
+  --c-ink5: 111 133 164;
+  --r-card: 12px;
+  --r-panel: 9px;
+  --r-control: 7px;
+  --glass-sidebar-bg: rgb(var(--c-sidebar));
+  --glass-bar-bg: rgb(var(--c-app));
+  --glass-card-bg: rgb(var(--c-card));
+  --shadow-card: 0 2px 5px rgb(0 0 0 / 12%);
+  --line-alpha: 0.14;
+}
+
+[data-design="v2"] .app-bg {
+  gap: 0;
+  padding: 0;
+  background-image: none;
+}
+[data-design="v2"] .app-bg::after,
+[data-design="v2"] .nav-description { display: none; }
+[data-design="v2"] .panel-float,
+[data-design="v2"] .glass-sidebar {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+[data-design="v2"] .glass-sidebar {
+  width: 13.75rem;
+  border-right: 1px solid rgb(var(--c-line) / var(--line-alpha));
+}
+[data-design="v2"] .t-navitem-lg { padding: 11px 10px; }
+[data-design="v2"] .t-navitem-tile {
+  width: 20px;
+  height: 20px;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+[data-design="v2"] .t-navitem-active {
+  background: linear-gradient(90deg, var(--c-accent-wash), transparent);
+  color: rgb(var(--c-ink));
+}
+[data-design="v2"] .t-navitem-active .t-navitem-tile { color: rgb(var(--c-accent-soft)); }
+[data-design="v2"] main { padding: 16px 20px; }
+[data-design="v2"] .t-section-title { letter-spacing: 0; text-transform: none; }
+[data-design="v2"] .app-bg[data-engine="on"] .glass-sidebar {
+  box-shadow: inset 0 3px #34d399;
+}

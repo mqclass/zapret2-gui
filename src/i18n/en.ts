@@ -672,6 +672,7 @@ export const en: Translations = {
     quicTcpBtnDisable: "Disable QUIC→TCP mode",
     quicTcpFlowsealNote: "Not in effect right now: a Flowseal strategy is active, and QUIC blocking only works for zapret2 (winws2) strategies. The setting is saved and will apply when such a strategy starts.",
     accentTitle: "App color",
+    designPreview: "Slate design (preview)",
     accentDesc:
       "Recolors the whole app: backgrounds, glass and accents. The app stays dark.",
     accentCustom: "Custom color",

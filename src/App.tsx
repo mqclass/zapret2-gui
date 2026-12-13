@@ -26,10 +26,6 @@ import { UpdateBanner } from "./components/UpdateBanner";
 import { UpdateDialog, UpdatePhase } from "./components/UpdateDialog";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { DashboardView } from "./components/views/DashboardView";
-import { PresetsView } from "./components/views/PresetsView";
-import { DnsView } from "./components/views/DnsView";
-import { DiagnosticsLogsView } from "./components/views/DiagnosticsLogsView";
-import { SettingsView } from "./components/views/SettingsView";
 import { AlertCircle, CheckCircle2, ShieldAlert, X } from "lucide-react";
 import { I18nProvider, useI18n } from "./i18n";
 import { formatErrorMessage } from "./utils/error";
@@ -44,6 +40,11 @@ import {
 } from "./utils/accent";
 import { useWatchdog } from "./utils/useWatchdog";
 import { save } from "@tauri-apps/plugin-dialog";
+
+const PresetsView = React.lazy(() => import("./components/views/PresetsView").then(m => ({ default: m.PresetsView })));
+const DnsView = React.lazy(() => import("./components/views/DnsView").then(m => ({ default: m.DnsView })));
+const DiagnosticsLogsView = React.lazy(() => import("./components/views/DiagnosticsLogsView").then(m => ({ default: m.DiagnosticsLogsView })));
+const SettingsView = React.lazy(() => import("./components/views/SettingsView").then(m => ({ default: m.SettingsView })));
 
 const EXPERT_MODE_STORAGE_KEY = "zapret2.expert_mode";
 
@@ -1226,8 +1227,7 @@ setEngineDebug(cfg.engine_debug ?? false);
             </div>
           )}
 
-          {/* Active View Router — redesign stage 1: five shell tabs, the
-              legacy screens stacked inside the composite ones. */}
+          <React.Suspense fallback={<div role="status" className="p-6 text-center text-ink3">…</div>}>
           {activeTab === "dashboard" && (
             <DashboardView
               expertMode={expertMode}
@@ -1350,6 +1350,7 @@ engineDebug={engineDebug}
               updateInfo={updateInfo}
             />
           )}
+          </React.Suspense>
           </ErrorBoundary>
         </motion.main>
         </AnimatePresence>

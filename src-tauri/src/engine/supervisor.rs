@@ -2424,7 +2424,7 @@ impl Supervisor {
     ) -> Vec<String> {
         let mut args: Vec<String> = vec![
             "--wf-tcp-out=80,443,2053,2083,2087,2096,8443".into(),
-            "--wf-udp-out=443,19294-19344,50000-65535".into(),
+            "--wf-udp-out=443,19294-19344,50000-50100".into(),
             "--lua-init=@zapret-lib.lua".into(),
             "--lua-init=@zapret-antidpi.lua".into(),
             "--lua-init=@zapret-auto.lua".into(),
@@ -2434,8 +2434,10 @@ impl Supervisor {
                 args.push(format!("--blob={}:@{}", name, file));
             }
         }
-        for (slug, profile_args) in imported.profiles {
-            args.push(format!("--new={}", slug));
+        for (index, (slug, profile_args)) in imported.profiles.iter().enumerate() {
+            // The first profile already exists. Opening another leaves an empty filter.
+            let header = if index == 0 { "name" } else { "new" };
+            args.push(format!("--{header}={slug}"));
             for arg in *profile_args {
                 if let Some(pos) = arg.find("{L}") {
                     let file = &arg[pos + 3..];
@@ -2633,7 +2635,8 @@ impl Supervisor {
         new_lines: &[String],
     ) {
         let marker = format!("--new={}", section);
-        let Some(start) = args.iter().position(|a| a == &marker) else {
+        let name = format!("--name={section}");
+        let Some(start) = args.iter().position(|a| a == &marker || a == &name) else {
             return;
         };
         let end = args
@@ -3332,9 +3335,8 @@ impl Supervisor {
         //
         // The body deliberately carries NO leading `--new`: the very
         // first profile of an argument list is implicit, and opening it
-        // with `--new=...` would leave an empty profile in front of it
-        // (the same defect that makes the imported kinlay0-alt15 emit
-        // an "empty filter" warning). The caller closes the profile by
+        // with `--new=...` would leave an empty profile in front of it.
+        // The caller closes the profile by
         // opening the next one.
         let push_wssize_section = |args: &mut Vec<String>| {
             // Label the implicit profile so the engine log names it.
@@ -5101,9 +5103,10 @@ mod tests {
     /// The `--new=<slug>` section span of a built argument list.
     fn section_of<'a>(args: &'a [String], slug: &str) -> &'a [String] {
         let marker = format!("--new={}", slug);
+        let name = format!("--name={slug}");
         let start = args
             .iter()
-            .position(|a| a == &marker)
+            .position(|a| a == &marker || a == &name)
             .unwrap_or_else(|| panic!("section {} missing", slug));
         let end = args
             .iter()
@@ -5127,7 +5130,10 @@ mod tests {
             // Our root capture first, stock lua inits, no collection
             // wrapping anywhere in the output.
             assert_eq!(args[0], "--wf-tcp-out=80,443,2053,2083,2087,2096,8443", "{}", strat.id);
-            assert_eq!(args[1], "--wf-udp-out=443,19294-19344,50000-65535", "{}", strat.id);
+            assert_eq!(args[1], "--wf-udp-out=443,19294-19344,50000-50100", "{}", strat.id);
+            for ports in args.iter().filter_map(|arg| arg.strip_prefix("--filter-udp=")) {
+                assert!(matches!(ports, "443" | "19294-19344,50000-50100"), "{}: {ports}", strat.id);
+            }
             assert_eq!(
                 args.iter().filter(|a| a.starts_with("--lua-init=")).count(),
                 3,
@@ -5157,9 +5163,11 @@ mod tests {
             // The .bat game sections are dropped: 9 profiles become 7.
             let sections: Vec<&String> = args
                 .iter()
-                .filter(|a| a.starts_with("--new="))
+                .filter(|a| a.starts_with("--new=") || a.starts_with("--name="))
                 .collect();
             assert_eq!(sections.len(), 7, "{}", strat.id);
+            assert!(sections[0].starts_with("--name="));
+            assert!(sections[1..].iter().all(|a| a.starts_with("--new=")));
             // Blob completeness: every blob a desync chain references
             // is registered our way before the profiles start. Blob
             // references come as blob= (fake payload),
@@ -5171,7 +5179,7 @@ mod tests {
             // hex patterns, not blob names.
             let first_section = args
                 .iter()
-                .position(|a| a.starts_with("--new="))
+                .position(|a| a.starts_with("--name="))
                 .unwrap();
             for arg in &args {
                 if let Some(pos) = arg.find("--lua-desync=") {

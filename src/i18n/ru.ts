@@ -672,6 +672,7 @@ export const ru: Translations = {
     quicTcpBtnDisable: "Выключить режим QUIC→TCP",
     quicTcpFlowsealNote: "Сейчас не действует: активна стратегия Flowseal, а отключение QUIC работает только для стратегий zapret2 (winws2). Настройка сохранится и применится при запуске такой стратегии.",
     accentTitle: "Цвет приложения",
+    designPreview: "Дизайн Slate (тест)",
     accentDesc:
       "Меняет цвет всего приложения: фоны, стекло и акценты. Приложение остаётся тёмным.",
     accentCustom: "Свой цвет",

@@ -675,6 +675,7 @@ export interface Translations {
     quicTcpBtnDisable: string;
     quicTcpFlowsealNote: string;
     accentTitle: string;
+    designPreview: string;
     accentDesc: string;
     accentCustom: string;
     accentSunrise: string;

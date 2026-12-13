@@ -174,6 +174,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
             return (
               <button
                 key={item.id}
+                aria-current={isActive ? "page" : undefined}
                 onClick={() => onTabChange(item.id)}
                 className={`t-navitem t-navitem-lg ${isActive ? "t-navitem-active" : ""}`}
               >
@@ -183,7 +184,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                     <span className="text-[13px] font-semibold leading-tight whitespace-nowrap">
                       {item.label}
                     </span>
-                    <span className="text-[10.5px] font-normal text-ink4 truncate mt-0.5">
+                    <span className="nav-description text-[10.5px] font-normal text-ink4 truncate mt-0.5">
                       {item.sub}
                     </span>
                   </span>

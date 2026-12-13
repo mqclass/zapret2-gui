@@ -2,6 +2,7 @@ import React, { lazy, Suspense } from "react";
 import ReactDOM from "react-dom/client";
 import { MotionConfig } from "framer-motion";
 import "./index.css";
+import "./slate.css";
 import { applyAccent, readStoredAccent } from "./utils/accent";
 
 // Single theme: always "sun" (sunrise). No theme switching.
@@ -13,6 +14,12 @@ document.documentElement.dataset.theme = "sun";
 applyAccent(readStoredAccent());
 
 const isMacWindow = new URLSearchParams(window.location.search).get("platform") === "macos";
+if (!isMacWindow) {
+  const design = new URLSearchParams(location.search).get("design");
+  if (design === "v2" || (!design && localStorage.getItem("zapret.design") === "v2")) {
+    document.documentElement.dataset.design = "v2";
+  }
+}
 const App = isMacWindow ? lazy(() => import("./macos/MacApp")) : lazy(() => import("./App"));
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
