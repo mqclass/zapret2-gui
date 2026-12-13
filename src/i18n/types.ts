@@ -81,7 +81,6 @@ export interface Translations {
   /** Redesign stage 4: the unified "Ускорение и DNS" tab. */
   dnsTab: {
     customAndSplit: string;
-    bridgeSettings: string;
     showAll: string;
     blockedShort: string;
   };
@@ -444,7 +443,6 @@ export interface Translations {
     applyBtn: string;
     applying: string;
     activeBadge: string;
-    dohBadge: string;
     successApplied: string;
     closeBtn: string;
     scopeLabel: string;
@@ -927,6 +925,13 @@ export interface Translations {
     saveSettings: string;
     settingsSaved: string;
     mustStopFirst: string;
+    workersHint: string;
+    media: string;
+    inherit: string;
+    workerFirst: string;
+    badWorkers: string;
+    saveRoutes: string;
+    routesSaved: string;
     modeLabel: string;
     modeAuto: string;
     modeAutoDesc: string;

@@ -12,7 +12,7 @@ import {
   ConflictItem,
   SplitTunnelMode,
   AppSettings,
-  ListSyncReport,
+  SupervisorState,
   UpdateInfo,
   UpdateProgress,
   UpdatePrefs,
@@ -29,6 +29,7 @@ import { UpdateBanner } from "./components/UpdateBanner";
 import { UpdateDialog, UpdatePhase } from "./components/UpdateDialog";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { DashboardView } from "./components/views/DashboardView";
+import { TelegramView } from "./components/views/TelegramView";
 import { ExpertJump, type ExpertDestination } from './components/ExpertNav';
 import { AlertCircle, CheckCircle2, ShieldAlert, X } from "lucide-react";
 import { I18nProvider, useI18n } from "./i18n";
@@ -118,12 +119,11 @@ const AppContent: React.FC = () => {
         setPaletteOpen((v) => !v);
         return;
       }
-      // Ctrl+1…5 jumps between the sidebar screens (shown in the
-      // nav tooltips). e.code again, so it works on any layout.
-      const m = /^Digit([1-5])$/.exec(e.code);
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && m) {
+      const m = /^Digit([1-9])$/.exec(e.code);
+      const tab = m && NAV_ORDER[Number(m[1]) - 1];
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && tab) {
         e.preventDefault();
-        setActiveTab(NAV_ORDER[Number(m[1]) - 1]);
+        setActiveTab(tab);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -627,14 +627,22 @@ const AppContent: React.FC = () => {
       pendingLogsRef.current = [];
       setLogs(prev => appendLogs(prev, batch));
     };
-    // 1. Initial full status query
+    // The GUI already runs probes on startup. Subscribe before requesting
+    // the snapshot so a slow system scan cannot overwrite a newer result.
+    let receivedProbe = false;
+    const unlistenProbesPromise = listen<DiagnosticsReport>("probe-update", (event) => {
+      if (disposed) return;
+      receivedProbe = true;
+      setDiagnostics(event.payload);
+    });
     invoke<SystemStatusResponse>("get_system_status")
       .then((res) => {
+        if (disposed) return;
         setIsElevated(res.is_elevated);
         setAdminGateApplicable(res.admin_gate_applicable);
         setStatus(res.supervisor);
         setConflicts(res.conflicts || []);
-        if (res.diagnostics) {
+        if (!receivedProbe && res.diagnostics) {
           setDiagnostics(res.diagnostics);
         }
         setIsAutostart(res.autostart_enabled);
@@ -643,18 +651,11 @@ const AppContent: React.FC = () => {
         console.error("Failed to query initial system status:", err);
       });
 
-    // Also query probes immediately
-    invoke<DiagnosticsReport>("get_probe_metrics")
-      .then((diag) => {
-        if (diag) setDiagnostics(diag);
-      })
-      .catch((err) => console.error("Failed to fetch initial probes:", err));
-
     // Load saved settings once and reuse the promise (Split-Tunneling / Game Mode)
     const settingsPromise = invoke<AppSettings>("get_app_settings");
     settingsPromise
       .then((cfg) => {
-        if (cfg) {
+        if (!disposed && cfg) {
           setSplitTunnelMode(cfg.split_tunnel_mode);
           const notifEnabled = cfg.notifications_enabled ?? true;
           setNotificationsOn(notifEnabled);
@@ -662,7 +663,7 @@ const AppContent: React.FC = () => {
           setWatchdogOn(cfg.watchdog_enabled ?? true);
           setWatchdogInterval(cfg.watchdog_interval_minutes ?? 15);
           setAutoHostlistOn(cfg.auto_hostlist_enabled ?? true);
-setEngineDebug(cfg.engine_debug ?? false);
+          setEngineDebug(cfg.engine_debug ?? false);
           setMonkeyDriverOn(cfg.monkey_driver ?? false);
           setQuicToTcpOn(cfg.quic_to_tcp ?? false);
           const accent = cfg.accent_color ?? null;
@@ -702,6 +703,7 @@ setEngineDebug(cfg.engine_debug ?? false);
     // 2. Discover strategies
     invoke<LuaStrategy[]>("list_strategies")
       .then((strats) => {
+        if (disposed) return;
         setStrategies(strats);
         if (strats.length > 0) {
           settingsPromise
@@ -745,16 +747,8 @@ setEngineDebug(cfg.engine_debug ?? false);
     });
 
     // 5. Listen for supervisor state transitions
-    const unlistenStatePromise = listen<string>("state-changed", (event) => {
-      setStatus((prev) => ({
-        ...prev,
-        state: event.payload as any,
-      }));
-    });
-
-    // 6. Listen for real-time probe diagnostics updates
-    const unlistenProbesPromise = listen<DiagnosticsReport>("probe-update", (event) => {
-      setDiagnostics(event.payload);
+    const unlistenStatePromise = listen<SupervisorState>("state-changed", (event) => {
+      if (!disposed) setStatus(prev => prev.state === event.payload ? prev : { ...prev, state: event.payload });
     });
 
     // 7. Listen for logs-cleared event
@@ -799,13 +793,16 @@ setEngineDebug(cfg.engine_debug ?? false);
     };
     document.addEventListener("visibilitychange", onVisibility);
 
+    let scanning = false;
     const conflictsTimer = setInterval(() => {
-      if (document.hidden) return;
+      if (document.hidden || scanning || disposed) return;
+      scanning = true;
       invoke<ConflictItem[]>("scan_conflicts")
         .then((res) => {
-          setConflicts(res || []);
+          if (!disposed) setConflicts(prev => !prev.length && !res?.length ? prev : res || []);
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => { scanning = false; });
     }, 60000);
 
     return () => {
@@ -1334,10 +1331,11 @@ setEngineDebug(cfg.engine_debug ?? false);
           {activeTab === "dns" && (
             <DnsView
               expertMode={expertMode}
-              logs={logs}
               onExpertModeChange={handleExpertModeChange}
             />
           )}
+
+          {activeTab === "telegram" && <TelegramView logs={logs} onRefreshLogs={handleRefreshLogs} />}
 
           {activeTab === "settings" && (
             <SettingsView

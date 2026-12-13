@@ -1002,6 +1002,15 @@ pub async fn set_tgproxy_mode(state: State<'_, AppState>, mode: String) -> Resul
     tgproxy.set_mode(mode).await
 }
 
+#[tauri::command]
+pub async fn set_tgproxy_routes(
+    state: State<'_, AppState>,
+    routes: crate::engine::tgproxy::TelegramRoutes,
+) -> Result<(), String> {
+    let tgproxy = state.tgproxy.read().clone();
+    tgproxy.set_routes(routes).await
+}
+
 /// Honest end-to-end test of the Telegram bridge: handshake through the
 /// listener to the Telegram DC. Returns the DC round-trip time in
 /// milliseconds. Fails with the broken step named when the chain is down.
@@ -1081,7 +1090,7 @@ pub async fn list_transports() -> Result<Vec<crate::engine::transport::Transport
 /// Returns the currently selected transport id, if any (`None` = direct launch).
 #[tauri::command]
 pub async fn get_active_transport() -> Result<Option<String>, String> {
-    Ok(crate::platform::settings::load_settings().active_transport_id)
+    Ok(crate::platform::settings::settings_snapshot().active_transport_id.clone())
 }
 
 /// Selects the active camouflage transport.
@@ -1110,19 +1119,11 @@ pub async fn set_active_transport(transport_id: String) -> Result<(), String> {
         ));
     }
 
-    let mut settings = crate::platform::settings::load_settings();
-    if transport_id == "direct" {
-        settings.active_transport_id = None;
-    } else {
-        settings.active_transport_id = Some(transport_id.clone());
-    }
-    // Ensure a config entry exists so the UI can offer editing later.
-    settings
-        .transport_configs
-        .entry(transport_id.clone())
-        .or_insert_with(|| crate::engine::transport::TransportConfig::for_transport(&transport_id));
-    crate::platform::settings::save_settings(settings)?;
-    Ok(())
+    crate::platform::settings::update_settings(|settings| {
+        settings.active_transport_id = (transport_id != "direct").then(|| transport_id.clone());
+        settings.transport_configs.entry(transport_id.clone())
+            .or_insert_with(|| crate::engine::transport::TransportConfig::for_transport(&transport_id));
+    })
 }
 
 /// Saves a transport's config options (as a JSON string) after validating
@@ -1162,21 +1163,18 @@ pub async fn set_transport_config(
         .to_string()
     })?;
 
-    let mut settings = crate::platform::settings::load_settings();
-    let enabled = settings
-        .transport_configs
-        .get(&transport_id)
-        .map(|c| c.enabled)
-        .unwrap_or(true);
-    let config = crate::engine::transport::TransportConfig {
+    let mut config = crate::engine::transport::TransportConfig {
         transport_id: transport_id.clone(),
-        enabled,
+        enabled: true,
         options,
     };
     transport.validate_config(&config).map_err(|e| e.to_string())?;
-    settings.transport_configs.insert(transport_id, config);
-    crate::platform::settings::save_settings(settings)?;
-    Ok(())
+    crate::platform::settings::update_settings(|settings| {
+        if let Some(stored) = settings.transport_configs.get(&transport_id) {
+            config.enabled = stored.enabled;
+        }
+        settings.transport_configs.insert(transport_id, config);
+    })
 }
 
 /// Validates a transport config JSON without starting the engine, so the UI
@@ -1426,7 +1424,7 @@ pub async fn get_split_dns_domains() -> Result<SplitDnsDomains, String> {
             .iter()
             .map(|s| s.to_string())
             .collect(),
-        custom: crate::platform::settings::load_settings().dns_split_custom_domains,
+        custom: crate::platform::settings::settings_snapshot().dns_split_custom_domains.clone(),
     })
 }
 
@@ -1492,7 +1490,7 @@ pub async fn set_smart_hosts_sources(
         s.smart_hosts_sources = filtered;
     })?;
     // Re-apply with the new source set if currently enabled.
-    if crate::platform::settings::load_settings().smart_hosts_enabled {
+    if crate::platform::settings::settings_snapshot().smart_hosts_enabled {
         crate::platform::smart_hosts::refresh_smart_hosts().await
     } else {
         Ok(crate::platform::smart_hosts::status())
@@ -1507,7 +1505,7 @@ pub async fn set_smart_hosts_adblock(
     crate::platform::settings::update_settings(|s| {
         s.smart_hosts_include_adblock = include;
     })?;
-    if crate::platform::settings::load_settings().smart_hosts_enabled {
+    if crate::platform::settings::settings_snapshot().smart_hosts_enabled {
         crate::platform::smart_hosts::refresh_smart_hosts().await
     } else {
         Ok(crate::platform::smart_hosts::status())
@@ -1529,7 +1527,7 @@ pub async fn set_youtube_throttle_enabled(
     crate::platform::settings::update_settings(|s| {
         s.youtube_throttle_enabled = enabled;
     })?;
-    if crate::platform::settings::load_settings().smart_hosts_enabled {
+    if crate::platform::settings::settings_snapshot().smart_hosts_enabled {
         crate::platform::smart_hosts::refresh_smart_hosts().await
     } else {
         Ok(crate::platform::smart_hosts::status())
@@ -1556,7 +1554,7 @@ pub async fn set_youtube_asset_healing_enabled(
     crate::platform::settings::update_settings(|s| {
         s.youtube_asset_healing_enabled = enabled;
     })?;
-    if crate::platform::settings::load_settings().smart_hosts_enabled {
+    if crate::platform::settings::settings_snapshot().smart_hosts_enabled {
         crate::platform::smart_hosts::refresh_smart_hosts().await
     } else {
         Ok(crate::platform::smart_hosts::status())

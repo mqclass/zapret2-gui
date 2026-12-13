@@ -391,15 +391,20 @@ pub fn discover_strategies() -> Result<Vec<LuaStrategy>, ProcessError> {
         if let Some(exe_dir) = exe_path.parent() {
             search_dirs.push(exe_dir.join("strategies"));
             search_dirs.push(exe_dir.join("lua"));
+            // Portable builds may ship the Lua modules only alongside winws2.
+            search_dirs.push(exe_dir.join("bin"));
         }
     }
+    search_dirs.push(cwd.join("bin"));
 
+    let mut visited = std::collections::HashSet::new();
     for dir in search_dirs {
+        if !visited.insert(dir.clone()) { continue; }
         if dir.is_dir() {
             if let Ok(entries) = fs::read_dir(&dir) {
                 for entry in entries.flatten() {
                     let path = entry.path();
-                    if path.is_file() && path.extension().map_or(false, |ext| ext == "lua") {
+                    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lua")) {
                         if let Some(filename_str) = path.file_name().and_then(|f| f.to_str()) {
                             // Skip internal zapret2 helper, test, and capture scripts
                             if INTERNAL_LUA_SCRIPTS.iter().any(|&s| s.eq_ignore_ascii_case(filename_str)) {
@@ -412,8 +417,9 @@ pub fn discover_strategies() -> Result<Vec<LuaStrategy>, ProcessError> {
                                 continue;
                             }
 
-                            let metadata = entry.metadata().ok();
-                            let size_bytes = metadata.map(|m| m.len()).unwrap_or(0);
+                            let Ok(metadata) = entry.metadata() else { continue };
+                            if !metadata.is_file() { continue; }
+                            let size_bytes = metadata.len();
 
                             let (name, description) = match id.as_str() {
                                 "antidpi" => (

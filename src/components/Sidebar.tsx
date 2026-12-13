@@ -1,18 +1,12 @@
 import React from "react";
 import { motion } from "framer-motion";
-import { House, Layers, Globe2, Activity, Settings, SlidersHorizontal } from "lucide-react";
+import { House, Layers, Globe2, Activity, Settings, SlidersHorizontal, Send } from "lucide-react";
 import { handleTitleMouseDown } from "../utils/windowDrag";
 import { useI18n } from "../i18n";
 import { SupervisorState, SplitTunnelMode } from "../types";
 
-export type NavTab =
-  | "dashboard"
-  | "presets"
-  | "dns"
-  | "diagnostics"
-  | "settings";
-
-export const NAV_ORDER: NavTab[] = ["dashboard", "presets", "dns", "diagnostics", "settings"];
+export const NAV_ORDER = ["dashboard", "presets", "dns", "telegram", "diagnostics", "settings"] as const;
+export type NavTab = typeof NAV_ORDER[number];
 
 interface SidebarProps {
   activeTab: NavTab;
@@ -43,6 +37,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
       { id: "dashboard", label: t.nav.dashboard, icon: House },
       { id: "presets", label: t.nav.presets, icon: Layers },
       { id: "dns", label: t.nav.dns, icon: Globe2 },
+      { id: "telegram", label: "Telegram", icon: Send },
       { id: "diagnostics", label: t.nav.diagnostics, icon: Activity },
       { id: "settings", label: t.nav.settings, icon: Settings },
     ];

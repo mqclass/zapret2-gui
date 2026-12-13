@@ -32,7 +32,7 @@ Everything on this list is already in the current version.
 - **It repairs itself when the provider tightens the blocks.** A familiar story: yesterday everything opened, today YouTube is dead. Auto-tuning runs through the ready-made strategies (there are more than a dozen) and keeps the one that works right now. A separate watchdog keeps an eye on the bypass in the background and runs the same tuning when quality degrades, without you lifting a finger.
 - **Three bypass modes.** Full: bypass for everything. Strict: only YouTube and Discord, while games, banks, government services and torrents go direct, as if there were no bypass at all. Gaming: full plus the ports of games and voice chats, so lobbies and voice work. The modes apply to Flowseal strategies and Lua presets; they do not extend to the flagship strategy or to custom configs.
 - **Per-app split tunneling.** You can send only selected programs through the bypass, say Discord and a browser, and leave everything else direct. Or the other way round: everything through the bypass except the selected ones.
-- **Telegram without a VPN.** A built-in bridge for Telegram, for the cases when the messenger won't open through the regular bypass.
+- **Telegram without a VPN.** Open Telegram (`Ctrl+4`), enable the built-in bridge and click “Open in Telegram”. The connection check tells you whether a Telegram server responded. To connect a phone, enable LAN access and scan the QR code.
 - **Your own DNS in one click.** Cloudflare, Google, Quad9 and others instead of the provider's, plus a split mode: one DNS for blocked domains, another for the rest. The same screen has a YouTube speed test right in the program, so you can see that the bypass is not throttling your video.
 - **Diagnostics in one button.** The "Doctor" checks the network, finds conflicts with other bypass tools (GoodbyeDPI and the like), tidies up stuck processes and resets the site addresses the system has memorized (the DNS cache).
 - **It doesn't die with the window.** When you close it, the program folds into the tray, and a separate background service keeps the bypass running. Close the window through Task Manager and the bypass carries on. Stop the service, and it leaves no stuck drivers and no broken internet behind: stuck drivers and a dead network after shutdown are the eternal disease of tools like this, here the service cleans up after itself.
@@ -49,6 +49,12 @@ You need Windows 10 or 11, 64-bit.
 3. Press "Enable bypass" and answer what you want to unblock. That's all.
 
 If some site still doesn't open after that, add its domain on the sites tab or run auto-tuning on the strategies tab.
+
+### Custom Telegram routes
+
+Stop the bridge and enter up to eight domains of existing Workers compatible with tg-ws-proxy. Use one domain per line, without paths or ports. Cloudflare mode tries your Workers first. Direct mode ignores saved Workers.
+
+By default, media follows the same route as messages. You can send media directly or try a Worker first and fall back to a direct connection. Click “Save routes” and start the bridge again.
 
 ## What is responsible for what
 
@@ -100,7 +106,7 @@ This program is made by one person, and one person cannot test it on every provi
 
 - [bol-van](https://github.com/bol-van/zapret2) for the zapret2 engine and the DPI bypass method itself.
 - [Flowseal](https://github.com/Flowseal/zapret-discord-youtube) for the strategies and domain lists.
-- [kinlay0](https://github.com/kinlay0/zapret2-discord-youtube-strats) for the community strategy collection: 24 auto-tune strategies (double and single fake, host fake with TS, ClientHello clone, EXP and the ALT, SIMPLE FAKE, FAKE TLS AUTO, LEGACY continuations) come from it.
+- [kinlay0](https://github.com/kinlay0/zapret2-discord-youtube-strats) for 26 community strategies, including the CIRCULAR presets.
 - [medvedeff-true](https://github.com/medvedeff-true/Zapret-Gui) for interface ideas.
 
 ## License

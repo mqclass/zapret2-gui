@@ -99,6 +99,48 @@ fn bridge_log_filter() -> tracing_subscriber::filter::Targets {
         .with_target(VENDOR_LOG_TARGET, LevelFilter::DEBUG)
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaRoute {
+    #[default]
+    Inherit,
+    Direct,
+    Worker,
+}
+
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct TelegramRoutes {
+    pub workers: Vec<String>,
+    pub media: MediaRoute,
+}
+
+impl TelegramRoutes {
+    fn normalized(&self) -> Result<Self, TgProxyError> {
+        let mut workers = Vec::<String>::new();
+        for input in &self.workers {
+            let raw = input.trim().to_ascii_lowercase();
+            let host = raw.strip_prefix("https://").unwrap_or(&raw).trim_end_matches('/');
+            if host.len() > 253 || !host.contains('.')
+                || !host.rsplit('.').next().unwrap_or_default().bytes().any(|b| b.is_ascii_alphabetic())
+                || host.split('.').any(|label| label.is_empty() || label.len() > 63
+                    || label.starts_with('-') || label.ends_with('-')
+                    || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+            {
+                return Err(TgProxyError::BadWorkers);
+            }
+            if !workers.iter().any(|w| w == host) {
+                if workers.len() == 8 { return Err(TgProxyError::BadWorkers); }
+                workers.push(host.to_owned());
+            }
+        }
+        if self.media == MediaRoute::Worker && workers.is_empty() {
+            return Err(TgProxyError::BadWorkers);
+        }
+        Ok(Self { workers, media: self.media })
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct TgProxyStatus {
@@ -124,6 +166,9 @@ pub struct TgProxyStatus {
     pub degraded_reason: Option<String>,
     /// Connection mode: "auto", "cfproxy" or "direct".
     pub mode: String,
+    /// None indicates an older service without route editing support.
+    #[serde(default)]
+    pub routes: Option<TelegramRoutes>,
     /// Whether LAN access is enabled (bridge bound to 0.0.0.0).
     pub lan_enabled: bool,
     /// This machine's LAN IPv4 address (for the phone QR code); None when
@@ -174,6 +219,8 @@ pub enum TgProxyError {
     BadSecret,
     #[error("unknown connection mode: {0} (expected auto, cfproxy or direct)")]
     BadMode(String),
+    #[error("invalid Worker domains (up to 8 hostnames, no paths or ports)")]
+    BadWorkers,
     #[error("stop the bridge before changing its config")]
     ConfigLocked,
     #[error("settings: {0}")]
@@ -398,7 +445,7 @@ impl BridgeHealth {
 /// transitions reach the log (one line each). Good-handshake lines are kept:
 /// they are infrequent and are the evidence that the bridge itself is fine.
 struct BridgeLogLayer {
-    supervisor: Arc<Supervisor>,
+    supervisor: std::sync::Weak<Supervisor>,
     redact: Arc<RwLock<String>>,
     health: Arc<BridgeHealth>,
 }
@@ -429,6 +476,7 @@ where
         event: &tracing::Event<'_>,
         _ctx: tracing_subscriber::layer::Context<'_, S>,
     ) {
+        let Some(supervisor) = self.supervisor.upgrade() else { return };
         let mut visitor = MsgVisitor {
             message: String::new(),
         };
@@ -461,7 +509,7 @@ where
             && (text.contains("CF WS") || text.contains("CF Worker") || text.starts_with("WS DC"))
         {
             if let Some(count) = self.health.record_cf_timeout() {
-                self.supervisor.log(
+                supervisor.log(
                     "warn",
                     &format!(
                         "[tg-bridge] Telegram-транспорты не отвечают: {count} таймаутов за минуту. Telegram сейчас недостижим, мост продолжит попытки."
@@ -475,7 +523,7 @@ where
         {
             let (became_stale, count) = self.health.record_bad_handshake();
             if became_stale {
-                self.supervisor.log(
+                supervisor.log(
                     "warn",
                     &format!(
                         "[tg-bridge] Похоже, Telegram стучится со старым секретом: {count} неудачных подключений за 60 секунд. Обновите ссылку в Telegram."
@@ -508,15 +556,15 @@ where
             tracing::Level::WARN => "warn",
             _ => "info",
         };
-        self.supervisor.log(level, &format!("[tg-bridge] {msg}"));
+        supervisor.log(level, &format!("[tg-bridge] {msg}"));
         if warning_cleared {
-            self.supervisor.log(
+            supervisor.log(
                 "info",
                 "[tg-bridge] Подключение с актуальным секретом: предупреждение о старой ссылке снято",
             );
         }
         if unreachable_cleared {
-            self.supervisor.log(
+            supervisor.log(
                 "info",
                 "[tg-bridge] Telegram снова отвечает: предупреждение о недостижимости снято",
             );
@@ -738,6 +786,7 @@ impl TgProxyManager {
         secret: &str,
         mode: &str,
         link_ip: &str,
+        routes: &TelegramRoutes,
     ) -> Result<tg_ws_proxy_rs::config::Config, TgProxyError> {
         // M1 hardening: the library declares `env = "TG_..."` on ~40 options.
         // try_parse_from would silently inherit them from our process
@@ -766,8 +815,7 @@ impl TgProxyManager {
             "--link-ip".to_string(),
             link_ip.to_string(),
         ];
-        // Pin the tier order for non-default modes. Media connections keep
-        // the default ladder (pinning media too aggressively breaks calls).
+        // Without a dedicated media preference the library inherits the main route.
         //
         // --default-domains enables the cfproxy tier via the community CF
         // domain list. Without it the cfproxy tier is silently skipped in
@@ -782,11 +830,22 @@ impl TgProxyManager {
             args.push("--dc-ip".to_string());
             args.push(format!("{dc}:{ip}"));
         }
-        match normalize_mode(mode) {
+        let mode = normalize_mode(mode);
+        let routes = if mode == "direct" { TelegramRoutes::default() } else { routes.normalized()? };
+        if !routes.workers.is_empty() {
+            args.extend(["--cf-worker-domain".into(), routes.workers.join(",")]);
+        }
+        match routes.media {
+            MediaRoute::Inherit => {}
+            MediaRoute::Direct => args.extend(["--pinned-media-upstream".into(), "ws,tcp".into()]),
+            MediaRoute::Worker => args.extend(["--pinned-media-upstream".into(), "cfworker,ws,tcp".into()]),
+        }
+        match mode {
             "cfproxy" => {
                 args.push("--default-domains".to_string());
                 args.push("--pinned-upstream".to_string());
-                args.push("cfproxy,ws,tcp".to_string());
+                let order = if routes.workers.is_empty() { "cfproxy,ws,tcp" } else { "cfworker,cfproxy,ws,tcp" };
+                args.push(order.to_string());
             }
             "direct" => {
                 args.push("--pinned-upstream".to_string());
@@ -798,7 +857,7 @@ impl TgProxyManager {
         }
         // Pin Cloudflare edges only for the modes that actually use the CF
         // tier: "direct" skips it, so the flag would be dead weight there.
-        if normalize_mode(mode) != "direct" {
+        if mode != "direct" {
             args.push("--cf-ip".to_string());
             args.push(TGWS_CF_EDGE_IPS.join(","));
             // Leave time for a fallback inside the 15s bridge health check.
@@ -817,7 +876,7 @@ impl TgProxyManager {
     }
 
     pub fn get_status(&self) -> TgProxyStatus {
-        let settings = crate::platform::settings::load_settings();
+        let settings = crate::platform::settings::settings_snapshot();
         let port = Self::normalize_port(settings.tgproxy_port);
         let secret = settings.tgproxy_secret.clone();
         let uptime_secs = self
@@ -880,6 +939,7 @@ impl TgProxyManager {
             last_error: self.last_error.read().clone(),
             degraded_reason: self.degraded_reason.read().clone(),
             mode: normalize_mode(&settings.tgproxy_mode).to_string(),
+            routes: Some(settings.tgproxy_routes.clone()),
             lan_enabled,
             lan_ip,
             stale_secret_detected,
@@ -911,7 +971,7 @@ impl TgProxyManager {
 
         // Ensure a valid secret exists (persisted via settings; DPAPI at rest
         // is handled transparently by the settings layer).
-        let settings = crate::platform::settings::load_settings();
+        let settings = crate::platform::settings::settings_snapshot();
         let mut secret = settings.tgproxy_secret.clone();
         // A fresh counting run: handshakes from a previous run must not
         // combine with the new one. Rotation deliberately survives restarts.
@@ -974,7 +1034,7 @@ impl TgProxyManager {
         let link_ip = Self::link_ip_for(settings.tgproxy_lan, if settings.tgproxy_lan {
             Self::detect_lan_ip()
         } else { None });
-        let config = Self::bridge_config(host, port, &secret, &settings.tgproxy_mode, &link_ip)?;
+        let config = Self::bridge_config(host, port, &secret, &settings.tgproxy_mode, &link_ip, &settings.tgproxy_routes)?;
 
         // Clear the old link BEFORE flipping the state: between the two
         // writes get_status could otherwise read Starting + the previous
@@ -1188,9 +1248,8 @@ impl TgProxyManager {
         use tracing_subscriber::layer::SubscriberExt;
         static INSTALLED: std::sync::Once = std::sync::Once::new();
         INSTALLED.call_once(|| {
-            let warn_supervisor = supervisor.clone();
             let layer = BridgeLogLayer {
-                supervisor,
+                supervisor: Arc::downgrade(&supervisor),
                 redact,
                 health,
             };
@@ -1204,7 +1263,7 @@ impl TgProxyManager {
                 // Another subscriber already owns the global default: the
                 // library's diagnostics (handshakes, ladder decisions)
                 // would be silently invisible, so say so in our own log.
-                warn_supervisor.log(
+                supervisor.log(
                     "warn",
                     "[tg-bridge] Не удалось подключить логирование библиотеки: глобальный подписчик tracing уже установлен, события моста не будут видны.",
                 );
@@ -1212,9 +1271,10 @@ impl TgProxyManager {
         });
     }
 
-    fn ensure_config_change_allowed(&self) -> Result<(), TgProxyError> {
+    fn lock_config(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, TgProxyError> {
+        let guard = self.lifecycle.try_lock().map_err(|_| TgProxyError::ConfigLocked)?;
         match *self.state.read() {
-            SupervisorState::Stopped | SupervisorState::Error => Ok(()),
+            SupervisorState::Stopped | SupervisorState::Error => Ok(guard),
             _ => Err(TgProxyError::ConfigLocked),
         }
     }
@@ -1222,7 +1282,7 @@ impl TgProxyManager {
     /// Updates port/secret. Refused while running — the bridge reads config
     /// only at startup, so a silent no-op would be worse than an explicit error.
     pub fn set_config(&self, port: u16, secret: String) -> Result<(), TgProxyError> {
-        self.ensure_config_change_allowed()?;
+        let _guard = self.lock_config()?;
         if port == 0 {
             return Err(TgProxyError::BadPort(port));
         }
@@ -1245,7 +1305,7 @@ impl TgProxyManager {
     /// Updates the connection mode ("auto", "cfproxy", "direct").
     /// Refused while running — the bridge reads the mode only at startup.
     pub fn set_mode(&self, mode: String) -> Result<(), TgProxyError> {
-        self.ensure_config_change_allowed()?;
+        let _guard = self.lock_config()?;
         let mode = validate_mode(&mode)?.to_string();
         crate::platform::settings::update_settings(|settings| {
             settings.tgproxy_mode = mode.clone();
@@ -1254,10 +1314,17 @@ impl TgProxyManager {
         Ok(())
     }
 
+    pub fn set_routes(&self, routes: TelegramRoutes) -> Result<(), TgProxyError> {
+        let _guard = self.lock_config()?;
+        let routes = routes.normalized()?;
+        crate::platform::settings::update_settings(|s| s.tgproxy_routes = routes)
+            .map_err(TgProxyError::Settings)
+    }
+
     /// Toggles LAN access (bind to 0.0.0.0 so phones on the local network
     /// can use the bridge). Refused while running.
     pub fn set_lan(&self, enabled: bool) -> Result<(), TgProxyError> {
-        self.ensure_config_change_allowed()?;
+        let _guard = self.lock_config()?;
         crate::platform::settings::update_settings(|settings| {
             settings.tgproxy_lan = enabled;
         })
@@ -1285,7 +1352,7 @@ impl TgProxyManager {
                 "мост не запущен — сначала включите его".to_string(),
             ));
         }
-        let settings = crate::platform::settings::load_settings();
+        let settings = crate::platform::settings::settings_snapshot();
         let port = Self::normalize_port(settings.tgproxy_port);
         let secret = settings.tgproxy_secret.clone();
         if !Self::is_valid_secret(&secret) {
@@ -1336,7 +1403,7 @@ impl TgProxyManager {
 
     /// Generates a fresh CSPRNG secret and persists it.
     pub fn regenerate_secret(&self) -> Result<String, TgProxyError> {
-        self.ensure_config_change_allowed()?;
+        let _guard = self.lock_config()?;
         let secret = Self::generate_secret();
         let secret_clone = secret.clone();
         crate::platform::settings::update_settings(|settings| {
@@ -1518,6 +1585,27 @@ mod tests {
     }
 
     #[test]
+    fn worker_routes_are_checked_and_direct_mode_stays_direct() {
+        use tg_ws_proxy_rs::config::UpstreamTier;
+        let mut routes = TelegramRoutes { media: MediaRoute::Worker, workers: vec![] };
+        assert!(routes.normalized().is_err());
+        for invalid in ["user@site.example", "127.0.0.1", "site.example/path", "a.example:443", "-x.example"] {
+            routes.workers = vec![invalid.into()];
+            assert!(routes.normalized().is_err());
+        }
+        routes.workers = vec!["https://ONE.example/".into(), "one.example".into(), "two.example".into()];
+        let build = |mode| TgProxyManager::bridge_config(TGWS_DEFAULT_HOST, 1443, TEST_SECRET, mode, TGWS_DEFAULT_HOST, &routes).unwrap();
+        let cfg = build("auto");
+        assert_eq!(cfg.cf_worker_domains(), ["one.example", "two.example"]);
+        assert!(cfg.forced_upstreams(false).is_none());
+        assert_eq!(cfg.forced_upstreams(true).unwrap()[0], UpstreamTier::Cfworker);
+        assert_eq!(build("cfproxy").forced_upstreams(false).unwrap()[0], UpstreamTier::Cfworker);
+        let cfg = build("direct");
+        assert!(cfg.cf_worker_domains().is_empty());
+        assert_eq!(cfg.forced_upstreams(true).unwrap(), [UpstreamTier::Ws, UpstreamTier::Tcp]);
+    }
+
+    #[test]
     fn bridge_config_advertises_the_passed_link_ip() {
         // Regression test for issue #3: without --link-ip the library
         // auto-detects the LAN IP even when bound to loopback, so the
@@ -1528,6 +1616,7 @@ mod tests {
             TEST_SECRET,
             "auto",
             TGWS_DEFAULT_HOST,
+            &TelegramRoutes::default(),
         )
         .expect("bridge config must parse");
         assert_eq!(cfg.link_host(), "127.0.0.1");
@@ -1538,6 +1627,7 @@ mod tests {
             TEST_SECRET,
             "auto",
             "192.168.1.121",
+            &TelegramRoutes::default(),
         )
         .expect("bridge config must parse");
         assert_eq!(cfg.link_host(), "192.168.1.121");
@@ -1556,6 +1646,7 @@ mod tests {
                 TEST_SECRET,
                 mode,
                 TGWS_DEFAULT_HOST,
+                &TelegramRoutes::default(),
             )
             .expect("bridge config must parse");
             let redirects = cfg.dc_redirects();
@@ -1584,6 +1675,7 @@ mod tests {
                 TEST_SECRET,
                 mode,
                 TGWS_DEFAULT_HOST,
+                &TelegramRoutes::default(),
             )
             .expect("bridge config must parse");
             let pinned: Vec<String> = cfg.cf_ips.iter().map(|ip| ip.to_string()).collect();
@@ -1603,6 +1695,7 @@ mod tests {
             TEST_SECRET,
             "direct",
             TGWS_DEFAULT_HOST,
+            &TelegramRoutes::default(),
         )
         .expect("bridge config must parse");
         assert!(

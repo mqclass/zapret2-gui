@@ -134,7 +134,7 @@ export default function ExpertDashboard({ status, headline, strategy, strategyNa
         </li>)}
       </ul>
     </section>,
-    telegram: <TelegramView variant="dashboard"/>,
+    telegram: <TelegramView variant="dashboard" onOpen={() => onNavigate('telegram')}/>,
     transports: <TransportPanel/>,
   };
   return <div className="expert-board" data-compact={layout.compact}>

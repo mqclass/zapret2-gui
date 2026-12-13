@@ -88,6 +88,7 @@ export const TopBar: React.FC<TopBarProps> = React.memo(
       presets: t.tabMeta.presetsTitle,
       diagnostics: t.tabMeta.diagnosticsTitle,
       dns: t.tabMeta.dnsTitle,
+      telegram: "Telegram",
       settings: t.tabMeta.settingsTitle,
     };
     const tabTitle = titles[activeTab] ?? t.tabMeta.dashboardTitle;

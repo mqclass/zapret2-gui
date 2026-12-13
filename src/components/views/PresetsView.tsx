@@ -184,7 +184,6 @@ export const PresetsView: React.FC<PresetsViewProps> = React.memo(
             onSaveCustomProfile={onSaveCustomProfile}
             onDeleteCustomProfile={onDeleteCustomProfile}
             disabled={disabled}
-            onShowAllStrategies={() => { jump.pending.current = 'expert-presets'; onExpertModeChange(true); }}
             onShowExpert={() => { jump.pending.current = 'expert-presets'; onExpertModeChange(true); }}
           />
           <HostlistSummary

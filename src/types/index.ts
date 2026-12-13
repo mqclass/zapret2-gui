@@ -82,6 +82,11 @@ export interface SupervisorStatus {
   split_tunnel_applied_mode?: string | null;
 }
 
+export interface TelegramRoutes {
+  workers: string[];
+  media: 'inherit' | 'direct' | 'worker';
+}
+
 export interface TgProxyStatus {
   state: SupervisorState;
   host: string;
@@ -100,7 +105,8 @@ export interface TgProxyStatus {
   /** Active health-check failure while the bridge is still running. */
   degraded_reason?: string | null;
   /** Connection mode: "auto" | "cfproxy" | "direct". */
-  mode: string;
+  mode: 'auto' | 'cfproxy' | 'direct';
+  routes?: TelegramRoutes | null;
   /** Whether LAN access is enabled (bridge bound to 0.0.0.0). */
   lan_enabled: boolean;
   /** This machine's LAN IPv4 for the phone QR; null when LAN is off. */
@@ -125,6 +131,9 @@ export interface TgProxyStatus {
 export interface ZapretBinaries {
   bin_dir: string;
   winws2_exe: string;
+  winws_exe: string | null;
+  lists_dir: string | null;
+  monkey_mode?: boolean;
   /** Split-enforcing fork build; null when the fork has not shipped yet. */
   winws2_split_exe?: string | null;
   windivert_dll: string;
@@ -195,18 +204,58 @@ export interface SupervisorStatusResponse {
 
 export type SplitTunnelMode = "full" | "strict" | "game_mode";
 
+export interface CustomDnsEntry {
+  id: string;
+  name: string;
+  primary: string;
+  secondary: string;
+}
+
+export interface YoutubeNodeRecord {
+  host: string;
+  measured_at: number;
+}
+
+export interface YoutubeAssetFix {
+  host: string;
+  ip: string;
+  measured_at: number;
+}
+
 export interface AppSettings {
   split_tunnel_mode: SplitTunnelMode;
-  game_filter_tcp: boolean;
-  game_filter_udp: boolean;
-  game_ports_tcp: string;
-  game_ports_udp: string;
+  game_filter_tcp: string;
+  game_filter_udp: string;
+  app_split_mode?: 'disabled' | 'allowlist' | 'blocklist';
+  app_split_list?: string[];
+  dns_split_custom_domains?: string[];
+  dns_scope?: 'full' | 'split';
+  custom_dns?: CustomDnsEntry[];
   dns_provider: string;
   last_strategy_id?: string | null;
   /** Block classifier dead-man record; present only while a cycle runs (or after an interrupted one). */
   classifier_session?: ClassifierSession | null;
   auto_start_bypass?: boolean;
-  auto_doctor_on_start?: boolean;
+  tgproxy_port?: number;
+  tgproxy_secret?: string;
+  tgproxy_enabled?: boolean;
+  tgproxy_mode?: string;
+  tgproxy_routes?: TelegramRoutes;
+  tgproxy_lan?: boolean;
+  transport_configs?: Record<string, TransportConfig>;
+  smart_hosts_enabled?: boolean;
+  smart_hosts_sources?: string[];
+  smart_hosts_include_adblock?: boolean;
+  smart_hosts_last_update?: number | null;
+  smart_hosts_entry_count?: number;
+  smart_hosts_last_error?: string | null;
+  youtube_throttle_enabled?: boolean;
+  youtube_throttled_nodes?: YoutubeNodeRecord[];
+  youtube_fast_nodes?: YoutubeNodeRecord[];
+  youtube_throttle_blocked_count?: number;
+  youtube_asset_healing_enabled?: boolean;
+  youtube_asset_fixes?: YoutubeAssetFix[];
+  youtube_asset_fixed_count?: number;
   notifications_enabled?: boolean;
   auto_update_enabled?: boolean;
   last_update_check?: number | null;
@@ -225,7 +274,8 @@ export interface AppSettings {
   /** UI accent color override ("#RRGGBB"); null/undefined = built-in sunrise. */
   accent_color?: string | null;
   /** Active camouflage transport id (`null`/`undefined` = direct launch). */
-  active_transport_id?: string | null;}
+  active_transport_id?: string | null;
+}
 
 /** Release information returned by the `check_for_updates` IPC command. */
 export interface UpdateInfo {
@@ -256,9 +306,7 @@ export interface SidecarStatusView {
 export interface UpdatePrefs {
   auto_check_enabled: boolean;
   last_check_epoch: number;
-  tgproxy_port?: number;
-  tgproxy_secret?: string;
-  tgproxy_enabled?: boolean;}
+}
 
 export interface DoctorStep {
   id: string;
@@ -282,7 +330,6 @@ export interface DnsProvider {
   primary: string;
   secondary: string;
   description: string;
-  is_doh_capable?: boolean;
 }
 
 export interface DnsStatus {

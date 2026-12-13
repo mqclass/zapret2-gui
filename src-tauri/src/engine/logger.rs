@@ -1,7 +1,7 @@
 //! High-Performance Persistent File Logger for zapret2 Supervisor
 //!
 //! Features:
-//! - Thread-safe, non-blocking disk persistence for all engine & supervisor events.
+//! - Thread-safe, buffered disk persistence for engine & supervisor events.
 //! - Automatic directory detection (`./logs` adjacent to executable or working directory).
 //! - Graceful fallback to `%LOCALAPPDATA%\zapret2\logs` if the working directory is read-only.
 //! - Timestamped ISO formatting: `[YYYY-MM-DD HH:MM:SS.mmm] [LEVEL] message`.
@@ -9,7 +9,7 @@
 //! - Native Windows Explorer integration (`open_logs_folder`).
 
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{BufWriter, Write};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -28,7 +28,7 @@ const MAX_LOG_SIZE_BYTES: u64 = 5 * 1024 * 1024;
 pub struct FileLogger {
     log_dir: PathBuf,
     current_file: PathBuf,
-    writer: Mutex<Option<File>>,
+    writer: Mutex<Option<BufWriter<File>>>,
     bytes_written: AtomicUsize,
 }
 
@@ -50,7 +50,7 @@ impl FileLogger {
         let logger = Self {
             log_dir,
             current_file,
-            writer: Mutex::new(file_opt),
+            writer: Mutex::new(file_opt.map(BufWriter::new)),
             bytes_written: AtomicUsize::new(initial_bytes),
         };
 
@@ -157,13 +157,11 @@ impl FileLogger {
 
     /// Appends a structured log entry to `zapret2.log`, triggering rotation if size exceeds limit.
     ///
-    /// Writes are buffered by the OS: there is intentionally NO per-line `flush()` here
-    /// (a syscall per log line while holding a blocking mutex). Call [`Self::flush`]
-    /// to force buffered data to disk — it runs automatically on rotation and on a
-    /// periodic timer owned by the supervisor.
+    /// Batch normal traffic in memory. Preserve errors immediately even on abrupt exit.
     pub fn write_entry(&self, level: &str, message: &str) {
         let timestamp = Self::format_now();
-        let line = format!("[{}] [{}] {}\n", timestamp, level.to_uppercase(), message);
+        let level = level.to_ascii_uppercase();
+        let line = format!("[{timestamp}] [{level}] {message}\n");
         let line_bytes = line.as_bytes();
 
         let mut guard = self.writer.lock();
@@ -177,6 +175,8 @@ impl FileLogger {
                     let _ = file.flush();
                     Self::rotate_locked(&mut guard, &self.log_dir, &self.current_file);
                     self.bytes_written.store(0, Ordering::Relaxed);
+                } else if matches!(level.as_str(), "ERROR" | "STDERR") {
+                    let _ = file.flush();
                 }
             }
         }
@@ -184,7 +184,7 @@ impl FileLogger {
 
     /// Performs the log rotation; caller must hold the writer lock.
     fn rotate_locked(
-        guard: &mut parking_lot::MutexGuard<Option<File>>,
+        guard: &mut parking_lot::MutexGuard<Option<BufWriter<File>>>,
         log_dir: &Path,
         current_file: &Path,
     ) {
@@ -200,10 +200,10 @@ impl FileLogger {
             .open(current_file)
             .ok();
 
-        **guard = new_file;
+        **guard = new_file.map(BufWriter::new);
     }
 
-    /// Forces any OS-buffered log data to disk.
+    /// Pass buffered lines to the OS.
     pub fn flush(&self) {
         if let Some(file) = self.writer.lock().as_mut() {
             let _ = file.flush();
@@ -212,6 +212,7 @@ impl FileLogger {
 
     /// Retrieves the path to the current log file.
     pub fn get_log_file_path(&self) -> PathBuf {
+        self.flush();
         self.current_file.clone()
     }
 
@@ -277,6 +278,7 @@ impl FileLogger {
 
     /// Opens the logs directory in Windows Explorer.
     pub fn open_in_explorer(&self) -> Result<PathBuf, String> {
+        self.flush();
         Self::open_dir_in_explorer(&self.log_dir)
     }
 }

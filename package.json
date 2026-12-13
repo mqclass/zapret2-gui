@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
+    "build": "node scripts/check-ipc.mjs && tsc && vite build",
     "lint": "oxlint --deny correctness src",
     "preview": "vite preview",
     "tauri": "tauri"

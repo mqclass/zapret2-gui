@@ -2,7 +2,7 @@
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import { emit } from '@tauri-apps/api/event';
 import { readStoredAccent } from './utils/accent';
-import type { DnsStatus, SmartHostsStatus } from './types';
+import type { AppSettings, DnsStatus, SmartHostsStatus, TelegramRoutes, TgProxyStatus, UpdatePrefs } from './types';
 
 document.title = 'zapret2 • Демо';
 mockWindows('main');
@@ -10,6 +10,16 @@ const strategies = [
   ['flowseal-alt', 'Flowseal ALT', 'YouTube'],
   ['flowseal-fake-tls-auto', 'Flowseal Fake TLS Auto', 'Discord'],
   ['flowseal-alt11', 'Flowseal ALT11', 'YouTube + Discord'],
+  ['flowseal-general', 'Flowseal General', 'Multisplit'],
+  ['flowseal-simple-fake', 'Flowseal Simple Fake', 'Wi-Fi'],
+  ['zapret2-ru-ultimate', 'zapret2 РФ Ultimate', 'YouTube 4K + Discord'],
+  ...['antidpi', 'yt4k', 'discord-light', 'sites-light', 'tspu-max', 'extsplit', 'firstbyte', 'syndata', 'ipfrag']
+    .map(id => [id, `zapret2 ${id}`, `zapret-${id}.lua`]),
+  ...['double-fake', 'double-fake-alt', 'double-fake-alt2', 'single-fake', 'single-fake-alt',
+    'hostfakesplit-ts', 'hostfakesplit-ts-alt', 'exp5', 'exp', 'alt14', 'alt15', 'alt16',
+    'simple-fake-alt3', 'simple-fake-alt4', 'fake-tls-auto-alt4', 'fake-tls-auto-alt5',
+    'fake-tls-auto-alt6', 'legacy10', 'legacy11', 'exp1', 'exp2', 'exp3', 'exp4', 'experimental-ts',
+    'circular', 'circular1'].map(id => [`kinlay0-${id}`, `kinlay0 ${id.toUpperCase()}`, 'kinlay0']),
   ['wssize', 'YouTube WS', 'Googlevideo'],
   ['prism-ws', 'zapret2 Prism + YouTube WS', 'Prism для сайтов и WS для googlevideo.com'],
   ['clone', 'TLS Clone', 'TLS'],
@@ -19,8 +29,12 @@ const strategies = [
   category: id.startsWith('flowseal') ? 'flowseal' : 'zapret2', engine: id.startsWith('flowseal') ? 'winws' : 'winws2' }));
 let active: string | null = null;
 let started = 0;
-let mode = 'full';
-let telegram = false;
+const settings: AppSettings = { split_tunnel_mode: 'full', game_filter_tcp: '1024-65535', game_filter_udp: '1024-65535',
+  dns_provider: 'system', accent_color: readStoredAccent(), notifications_enabled: false, watchdog_enabled: false };
+const telegram: TgProxyStatus = { state: 'stopped', host: '127.0.0.1', port: 1443, secret: '', tg_link: '', uptime_secs: 0,
+  mode: 'auto', routes: { workers: [], media: 'inherit' }, last_error: null, lan_enabled: false, lan_ip: null,
+  stale_secret_detected: false, secret_rotated: false, bad_handshake_count: 0, rotation_count: 0 };
+let tgStarted = 0;
 const dns: DnsStatus = {
   adapter_name: 'Демо', current_dns: ['192.0.2.1'], active_servers: ['192.0.2.1'], active_provider_id: 'system', dns_scope: 'full',
   available_providers: [
@@ -98,15 +112,36 @@ mockIPC(async (command, payload) => {
     }
     case 'refresh_probes': await new Promise(resolve => setTimeout(resolve, 400)); return probes();
     case 'get_probe_metrics': return probes();
-    case 'set_split_tunnel_mode': mode = String(args?.mode); return { split_tunnel_mode: mode };
-    case 'get_app_settings': return { split_tunnel_mode: mode, accent_color: readStoredAccent(), notifications_enabled: false, watchdog_enabled: false };
+    case 'set_split_tunnel_mode': settings.split_tunnel_mode = args?.mode as AppSettings['split_tunnel_mode']; return { ...settings };
+    case 'get_app_settings': return { ...settings };
     case 'set_accent_color': return args?.color;
-    case 'get_update_prefs': return { auto_update_enabled: false };
+    case 'get_update_prefs': return { auto_check_enabled: false, last_check_epoch: 0 } satisfies UpdatePrefs;
     case 'get_active_transport': return null;
     case 'list_transports': case 'scan_conflicts': case 'get_sidecar_statuses': return [];
-    case 'start_tgproxy': telegram = true; return;
-    case 'stop_tgproxy': telegram = false; return;
-    case 'get_tgproxy_status': return { state: telegram ? 'running' : 'stopped', host: 'localhost', port: 0, secret: '', tg_link: '', uptime_secs: 0 };
+    case 'set_tgproxy_mode': telegram.mode = args?.mode as TgProxyStatus['mode']; return;
+    case 'set_tgproxy_lan': telegram.lan_enabled = Boolean(args?.enabled); telegram.lan_ip = telegram.lan_enabled ? '192.0.2.1' : null; return;
+    case 'set_tgproxy_config': telegram.port = Number(args?.port); telegram.secret = String(args?.secret); return;
+    case 'regenerate_tgproxy_secret': return telegram.secret = crypto.randomUUID().replace(/-/g, '');
+    case 'set_tgproxy_routes': {
+      const routes = args?.routes as TelegramRoutes;
+      const workers = [...new Set(routes.workers.map(w => w.toLowerCase().replace(/^https:\/\//, '').replace(/\/+$/, '')))];
+      if (workers.length > 8 || workers.some(w => !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]+$/.test(w))) throw new Error('invalid Worker');
+      telegram.routes = { ...routes, workers };
+      return;
+    }
+    case 'start_tgproxy': case 'stop_tgproxy': {
+      tgStarted = epoch();
+      telegram.state = command === 'start_tgproxy' ? 'running' : 'stopped';
+      telegram.secret ||= '0'.repeat(32);
+      const entry = { timestamp: tgStarted, level: 'tgproxy', message: `[tg-bridge] Демо • ${telegram.state}` };
+      logs.push(entry);
+      if (logs.length > 1000) logs.shift();
+      await emit('log-batch', [entry]);
+      await emit('tgproxy-state', telegram.state);
+      return;
+    }
+    case 'get_tgproxy_status': return { ...telegram, link_secret: telegram.secret && `dd${telegram.secret}`,
+      uptime_secs: telegram.state === 'running' ? epoch() - tgStarted : 0 } satisfies TgProxyStatus;
     default:
       if (command.startsWith('set_smart_hosts_') || command.startsWith('set_youtube_')) throw new Error('Недоступно в демо');
       if (command.startsWith('set_')) return args?.enabled ?? args?.enable ?? args?.minutes ?? args?.mode;

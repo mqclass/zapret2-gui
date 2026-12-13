@@ -39,8 +39,6 @@ interface StrategySelectorProps {
   onSaveCustomProfile: (strategy: LuaStrategy) => Promise<void>;
   onDeleteCustomProfile: (id: string) => Promise<void>;
   disabled?: boolean;
-  /** Simple variant only: jump to the full list (expert mode). */
-  onShowAllStrategies?: () => void;
   /** Simple variant only: switch the shell to expert mode (the
       «Свой конфиг» gate's "go to Expert" button). */
   onShowExpert?: () => void;
@@ -55,7 +53,7 @@ interface StrategySelectorProps {
   variant?: "full" | "simple";
 }
 
-type TabType = "all" | "flowseal" | "zapret2" | "custom";
+type TabType = "all" | "flowseal" | "zapret2" | "kinlay0" | "custom";
 
 const viewKey = 'zapret2.expert.presetView';
 
@@ -72,13 +70,13 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
     onDeleteCustomProfile,
     disabled = false,
     variant = "full",
-    onShowAllStrategies,
     onShowExpert,
   }) => {
     const { t } = useI18n();
     const isSimple = variant === "simple";
 
-    const [activeTab, setActiveTab] = useState<TabType>("flowseal");
+    const [activeTab, setActiveTab] = useState<TabType>("all");
+    const [expanded, setExpanded] = useState(false);
     const [rows, setRows] = useState(() => {
       try { return localStorage.getItem(viewKey) === 'rows'; } catch { return false; }
     });
@@ -106,15 +104,6 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
       }
       return strat.description || t.strategies.friendlyCustom;
     };
-
-    const filteredStrategies = matches.filter((strat) => {
-      if (search) return true;
-      if (activeTab === "all") return true;
-      if (activeTab === "flowseal") return strat.category === "flowseal" || strat.engine === "winws";
-      if (activeTab === "zapret2") return strat.category === "zapret2" && strat.engine === "winws2";
-      if (activeTab === "custom") return strat.category === "custom";
-      return true;
-    });
 
     // Creating a custom profile is an expert action: in the simple
     // view both entry points (the wizard's «Свой конфиг» goal and the
@@ -145,37 +134,33 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
     // Families in display order: Flowseal, zapret2, kinlay0 set, custom.
     // Imported kinlay0 strategies carry "kinlay0-" ids and live in the
     // zapret2 category on the backend — they get their own group here.
-    const simpleGroups: { label: string; items: LuaStrategy[] }[] = [
+    const simpleGroups = [
       {
+        id: 'flowseal', icon: Sparkles,
         label: t.presetsTab.familyFlowseal,
         items: matches.filter((s) => s.category === "flowseal"),
       },
       {
-        label: t.presetsTab.familyZapret2,
+        id: 'zapret2', icon: Cpu, label: t.presetsTab.familyZapret2,
         items: matches.filter(
           (s) => s.category === "zapret2" && !s.id.startsWith("kinlay0-")
         ),
       },
       {
-        label: t.presetsTab.familyKinlay0,
+        id: 'kinlay0', icon: Layers, label: t.presetsTab.familyKinlay0,
         items: matches.filter((s) => s.id.startsWith("kinlay0-")),
       },
       {
-        label: t.strategies.tabCustom,
+        id: 'custom', icon: Wrench, label: t.strategies.tabCustom,
         items: matches.filter((s) => s.category === "custom"),
       },
-    ].filter((g) => g.items.length > 0);
+    ] as const;
+    const tabs = [{ id: 'all' as const, icon: Layers, label: t.strategies.tabAll, items: matches }, ...simpleGroups];
+    const filteredStrategies = search ? matches : tabs.find(tab => tab.id === activeTab)!.items;
 
-    // The simple view must fit 1050x760 without scrolling, so each
-    // family shows at most three rows here — a hard cap, in every
-    // state. The active and the selected strategy always stay
-    // visible: when they sit past the cap they take the last slots.
-    // (A filter that merely *adds* them past the cap would let a
-    // diverged active/selected pair grow a family to five rows and
-    // push the tab over the viewport.) The hidden remainder is one
-    // click away in expert mode.
+    // Keep selected and running profiles visible even in the compact list.
     const SIMPLE_PER_FAMILY = 3;
-    const visibleSimpleGroups = isSimple && !search
+    const visibleSimpleGroups = isSimple && !search && !expanded
       ? simpleGroups.map((g) => {
           const pinned = g.items.filter(s => s.id === activeStrategyId || s.id === selectedStrategyId);
           const rest = g.items.filter(s => !pinned.includes(s)).slice(0, SIMPLE_PER_FAMILY - pinned.length);
@@ -184,10 +169,7 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
         })
       : simpleGroups;
     const emptyMessage = search ? t.palette.noResults : t.strategies.noStrategiesInTab;
-    const hiddenSimpleCount = isSimple
-      ? simpleGroups.reduce((n, g) => n + g.items.length, 0) -
-        visibleSimpleGroups.reduce((n, g) => n + g.items.length, 0)
-      : 0;
+    const canExpand = simpleGroups.some(g => g.items.length > SIMPLE_PER_FAMILY);
 
     const renderRow = (strat: LuaStrategy) => {
       const isSelected = selectedStrategyId === strat.id;
@@ -401,81 +383,27 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
             <p className="text-[11px] text-ink4 leading-snug px-1">
               {matches.length ? t.strategies.simpleHint : emptyMessage}
             </p>
-            {/* No family headers here: "Flowseal" / "zapret2" / "Набор
-                kinlay0" mean nothing to an ordinary user, and the
-                groups only exist to cap the visible rows. */}
-            {visibleSimpleGroups.map((g) => (
+            {!search && canExpand && <button type="button" aria-expanded={expanded}
+              onClick={() => setExpanded(!expanded)} className="t-btn t-btn-ghost w-full">
+              {expanded ? t.expert.compact : t.strategies.showAllSimple.replace('{count}', String(strategies.length))}
+            </button>}
+            {visibleSimpleGroups.filter(g => g.items.length).map((g) => (
               <div key={g.label}>
+                {(expanded || search) && <h3 className="mb-2 text-xs text-ink3">{g.label} · {g.items.length}</h3>}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
                   {g.items.map(renderRow)}
                 </div>
               </div>
             ))}
-            {hiddenSimpleCount > 0 && onShowAllStrategies && (
-              <button
-                type="button"
-                onClick={onShowAllStrategies}
-                className="w-full rounded-panel border border-line bg-raise px-3 py-1.5 text-xs font-medium text-ink3 hover:bg-hovert hover:text-ink transition-colors cursor-pointer"
-              >
-                {t.strategies.showAllSimple.replace(
-                  "{count}",
-                  String(hiddenSimpleCount),
-                )}
-              </button>
-            )}
           </div>
         ) : (
           <>
         {/* Category Tabs */}
-        {!search && <div className="flex items-center gap-1.5 border-b border-line pb-3 mb-4 overflow-x-auto text-xs">
-          <button
-            type="button"
-            onClick={() => setActiveTab("flowseal")}
-            className={`flex items-center gap-1.5 rounded-control px-3 py-1.5 font-medium transition-all cursor-pointer shrink-0 ${
-              activeTab === "flowseal"
-                ? "bg-hovert text-ink border border-linestrong shadow-sm"
-                : "text-ink4 hover:text-ink2 hover:bg-raise"
-            }`}
-          >
-            <Sparkles className="h-3.5 w-3.5 text-accent" />
-            <span>{t.strategies.tabFlowseal}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("zapret2")}
-            className={`flex items-center gap-1.5 rounded-control px-3 py-1.5 font-medium transition-all cursor-pointer shrink-0 ${
-              activeTab === "zapret2"
-                ? "bg-hovert text-ink border border-linestrong shadow-sm"
-                : "text-ink4 hover:text-ink2 hover:bg-raise"
-            }`}
-          >
-            <Cpu className="h-3.5 w-3.5 text-accent" />
-            <span>{t.strategies.tabZapret2}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("custom")}
-            className={`flex items-center gap-1.5 rounded-control px-3 py-1.5 font-medium transition-all cursor-pointer shrink-0 ${
-              activeTab === "custom"
-                ? "bg-hovert text-ink border border-linestrong shadow-sm"
-                : "text-ink4 hover:text-ink2 hover:bg-raise"
-            }`}
-          >
-            <Wrench className="h-3.5 w-3.5 text-accent" />
-            <span>{t.strategies.tabCustom}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("all")}
-            className={`flex items-center gap-1.5 rounded-control px-3 py-1.5 font-medium transition-all cursor-pointer shrink-0 ${
-              activeTab === "all"
-                ? "bg-hovert text-ink border border-linestrong shadow-sm"
-                : "text-ink4 hover:text-ink2 hover:bg-raise"
-            }`}
-          >
-            <Layers className="h-3.5 w-3.5 text-ink4" />
-            <span>{t.strategies.tabAll}</span>
-          </button>
+        {!search && <div className="flex flex-wrap items-center gap-1 border-b border-line pb-3 mb-4 text-xs">
+          {tabs.map(({ id, icon: Icon, label, items }) => <button key={id} type="button" aria-pressed={activeTab === id}
+            onClick={() => setActiveTab(id)} className={`flex items-center gap-1.5 rounded-control px-2 py-1.5 font-medium transition-colors cursor-pointer ${activeTab === id ? 'bg-accent-wash text-accent' : 'text-ink3 hover:bg-raise'}`}>
+            <Icon size={14}/>{label}<span className="font-mono text-[10px] opacity-80">{items.length}</span>
+          </button>)}
         </div>}
 
         {/* Strategies Cards Grid */}
@@ -524,7 +452,7 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
                   className={`spotlight-card relative flex flex-col justify-between rounded-card border p-4 text-left transition-all duration-200 cursor-pointer min-h-[175px] stagger-item hover-lift ${cardStyle} ${
                     isTransitioning ? "opacity-75" : ""
                   }`}
-                  style={{ "--stagger-i": Math.min(idx, 11) } as React.CSSProperties}
+                  style={{ "--stagger-i": Math.min(idx, 5), contentVisibility: 'auto', containIntrinsicSize: 'auto 180px' } as React.CSSProperties}
                 >
                   {/* Top Content: Title, Badges, Description, Filename */}
                   <div>

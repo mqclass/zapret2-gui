@@ -101,6 +101,7 @@ pub enum ClientMessage {
     /// Set the bridge connection mode ("auto", "cfproxy", "direct").
     /// Refused while the bridge is running.
     TgproxySetMode { mode: String },
+    TgproxySetRoutes { routes: crate::engine::tgproxy::TelegramRoutes },
     /// End-to-end test: handshake through the listener to the DC.
     /// Returns the DC round-trip time in `rtt_ms`.
     TgproxyTestConnection,

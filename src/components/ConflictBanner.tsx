@@ -1,5 +1,5 @@
 import React from "react";
-import { AlertTriangle, Wrench, RefreshCw, ShieldAlert } from "lucide-react";
+import { Wrench, RefreshCw, ShieldAlert } from "lucide-react";
 import { ConflictItem } from "../types";
 import { useI18n } from "../i18n";
 

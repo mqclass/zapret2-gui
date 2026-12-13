@@ -99,9 +99,6 @@ impl SinkSlot {
     pub fn emit_state_changed(&self, state: SupervisorState) {
         self.inner.read().emit_state_changed(state);
     }
-    pub fn emit_probe_update(&self, report: &DiagnosticsReport) {
-        self.inner.read().emit_probe_update(report);
-    }
     pub fn emit_logs_cleared(&self) {
         self.inner.read().emit_logs_cleared();
     }

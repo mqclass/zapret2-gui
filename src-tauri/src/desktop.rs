@@ -59,7 +59,7 @@ async fn main() {
     let supervisor = Arc::new(
         Supervisor::new().expect("Failed to initialize Windows Job Object and supervisor"),
     );
-    let diagnostics = supervisor.diagnostics();
+    let diagnostics = Arc::new(engine::DiagnosticsService::new());
 
     let supervisor_clone = supervisor.clone();
     let diagnostics_clone = diagnostics.clone();
@@ -207,7 +207,7 @@ async fn main() {
                             // bridge is enabled but not running in the
                             // svc, start it there (best-effort; a
                             // running bridge is left alone).
-                            if crate::platform::settings::load_settings().tgproxy_enabled {
+                            if crate::platform::settings::settings_snapshot().tgproxy_enabled {
                                 let tgproxy = tgproxy_backend.read().clone();
                                 let running = matches!(
                                     tgproxy.get_status().await.state,
@@ -264,7 +264,8 @@ async fn main() {
             let sink: Arc<dyn crate::engine::EventSink> =
                 Arc::new(crate::engine::TauriSink::new(handle.clone()));
             supervisor.set_event_sink(sink.clone());
-            tgproxy.set_event_sink(sink);
+            tgproxy.set_event_sink(sink.clone());
+            diagnostics.start_polling_loop(move |report| sink.emit_probe_update(&report));
 
             // If the Telegram proxy was left enabled, restore it (best-effort).
             // Runs after the attach probe above, so it lands in the svc when
@@ -287,7 +288,7 @@ async fn main() {
                 {
                     return;
                 }
-                let enabled = crate::platform::settings::load_settings().tgproxy_enabled;
+                let enabled = crate::platform::settings::settings_snapshot().tgproxy_enabled;
                 if enabled {
                     // Drop the parking_lot guard before .await: the guard is
                     // not Send, and spawn requires a Send future.
@@ -602,6 +603,7 @@ async fn main() {
             commands::set_tgproxy_config,
             commands::regenerate_tgproxy_secret,
             commands::set_tgproxy_mode,
+            commands::set_tgproxy_routes,
             commands::test_tgproxy_connection,
             commands::set_tgproxy_lan,
             commands::benchmark_youtube_speed,

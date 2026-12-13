@@ -55,6 +55,7 @@ function rustTests() {
 }
 
 const node = (file, ...args) => run(process.execPath, [file, ...args]);
+check('IPC contracts', () => node('scripts/check-ipc.mjs'));
 check('Lua syntax', () => node('scripts/check-lua.mjs'));
 if (!quick) {
   check('Frontend', () => {

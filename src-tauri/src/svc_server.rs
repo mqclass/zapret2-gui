@@ -266,6 +266,13 @@ async fn handle_client<S>(
                         };
                         let _ = write_msg(&writer, &reply).await;
                     }
+                    ClientMessage::TgproxySetRoutes { routes } => {
+                        let reply = match tgproxy.set_routes(routes) {
+                            Ok(()) => ServerMessage::ok(),
+                            Err(e) => ServerMessage::err(e.to_string()),
+                        };
+                        let _ = write_msg(&writer, &reply).await;
+                    }
                     ClientMessage::TgproxyTestConnection => {
                         let reply = match tgproxy.test_connection().await {
                             Ok(rtt) => ServerMessage::Response {

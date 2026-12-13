@@ -556,8 +556,8 @@ impl SupervisorBackend {
     pub fn get_log_file_path(&self) -> String {
         match self {
             Self::Local(s) => s.get_log_file_path(),
-            Self::Remote(_) => crate::engine::FileLogger::new()
-                .get_log_file_path()
+            Self::Remote(_) => crate::engine::FileLogger::log_dir_path()
+                .join("zapret2.log")
                 .to_string_lossy()
                 .to_string(),
         }
@@ -623,6 +623,7 @@ impl TgproxyBackend {
                 last_error: Some("svc unreachable".to_string()),
                 degraded_reason: Some("svc unreachable".to_string()),
                 mode: "auto".to_string(),
+                routes: None,
                 lan_enabled: false,
                 lan_ip: None,
                 stale_secret_detected: false,
@@ -675,6 +676,17 @@ impl TgproxyBackend {
         match self {
             Self::Local(m) => m.test_connection().await.map_err(|e| e.to_string()),
             Self::Remote(c) => c.tgproxy_test_connection().await,
+        }
+    }
+
+    pub async fn set_routes(&self, routes: crate::engine::tgproxy::TelegramRoutes) -> Result<(), String> {
+        match self {
+            Self::Local(m) => m.set_routes(routes).map_err(|e| e.to_string()),
+            Self::Remote(c) => {
+                let msg = c.roundtrip(&ClientMessage::TgproxySetRoutes { routes }).await
+                    .map_err(|e| e.to_string())?;
+                SvcClient::into_response(msg).map(|_| ())
+            }
         }
     }
 

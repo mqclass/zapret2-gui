@@ -620,7 +620,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
               void refreshAppSplitSummary();
             }}
           />
-          <motion.div className="mt-2" variants={itemVariants}><TelegramView variant="dashboard" /></motion.div>
+          <motion.div className="mt-2" variants={itemVariants}><TelegramView variant="dashboard" onOpen={() => onNavigateTab('telegram')} /></motion.div>
           <CustomConfigGateModal
             isOpen={isCustomGateOpen}
             onClose={() => setIsCustomGateOpen(false)}

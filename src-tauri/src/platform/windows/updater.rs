@@ -42,7 +42,7 @@ use tauri::{AppHandle, Emitter};
 
 use crate::engine::managed::ManagedSidecar;
 use crate::engine::supervisor::SupervisorState;
-use crate::platform::settings::{load_settings, save_settings};
+use crate::platform::settings::{settings_snapshot, update_settings};
 
 /// GitHub API endpoint for the latest zapret2-gui release.
 const GITHUB_API_LATEST: &str = "https://api.github.com/repos/mqclass/zapret2-gui/releases/latest";
@@ -330,9 +330,7 @@ pub async fn check_for_updates() -> Result<UpdateInfo, String> {
 
     *LAST_CHECKED.write() = Some(CheckedRelease { tag: latest.clone() });
 
-    let mut settings = load_settings();
-    settings.last_update_check = Some(unix_now());
-    let _ = save_settings(settings);
+    let _ = update_settings(|s| s.last_update_check = Some(unix_now()));
 
     Ok(UpdateInfo {
         current_version: current,
@@ -1120,7 +1118,7 @@ pub fn run_update_helper(plan_path: &Path) -> i32 {
 
 /// Returns the auto-check toggle and the last successful check timestamp.
 pub fn get_update_prefs() -> UpdatePrefs {
-    let s = load_settings();
+    let s = settings_snapshot();
     UpdatePrefs {
         auto_check_enabled: s.auto_update_enabled,
         last_check_epoch: s.last_update_check.unwrap_or(0),
@@ -1129,9 +1127,7 @@ pub fn get_update_prefs() -> UpdatePrefs {
 
 /// Enables or disables the scheduled update check.
 pub fn set_auto_update_enabled(enable: bool) -> Result<bool, String> {
-    let mut s = load_settings();
-    s.auto_update_enabled = enable;
-    save_settings(s).map_err(|e| e.to_string())?;
+    update_settings(|s| s.auto_update_enabled = enable)?;
     Ok(enable)
 }
 

@@ -1245,14 +1245,6 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
                 <div className="min-w-0 space-y-0.5 pr-2 break-words">
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-semibold text-ink">{splitDefault ? t.dns.currentDnsLabel : p.name}</span>
-                    {/* No "active" badge here either: the button on the
-                        right already shows the same state (check +
-                        label) — same dedup as the simple rows above. */}
-                    {p.is_doh_capable && (
-                      <span className="rounded-chip bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 text-[9px] font-medium text-emerald-400">
-                        {t.dns.dohBadge}
-                      </span>
-                    )}
                   </div>
                   <p className="text-[11px] text-ink4 font-mono">
                     {splitDefault ? dnsStatus.active_servers?.join(' · ') || t.expert.noData : p.id === 'system' ? t.dns.dhcpProvider : [p.primary, p.secondary].filter(ip => ip && ip !== '-').join(' · ')}

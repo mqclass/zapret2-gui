@@ -24,12 +24,12 @@ use tokio::sync::mpsc::{channel, unbounded_channel, Receiver, Sender, UnboundedR
 use tokio::time::interval;
 
 use crate::engine::logger::FileLogger;
-use crate::engine::probes::DiagnosticsService;
 use crate::platform::job_object::JobObject;
+use crate::platform::settings::AppSettings;
 use crate::platform::process::{
     cleanup_windivert_driver, discover_strategies, kill_stray_winws2_processes, resolve_binaries,
     spawn_process, spawn_winws2, stop_winws2_gracefully, ProcessError, SupervisedProcess,
-    ZapretBinaries,
+    LuaStrategy, ZapretBinaries,
 };
 
 /// Maximum log capacity in RAM to ensure memory consumption stays well below 20 MB.
@@ -391,14 +391,12 @@ pub struct Supervisor {
     start_time: Arc<RwLock<Option<Instant>>>,
 
     job_object: Arc<JobObject>,
-    diagnostics: Arc<DiagnosticsService>,
 
     ring_buffer: Arc<Mutex<VecDeque<LogEntry>>>,
     log_tx: Sender<LogEntry>,
     file_logger: Arc<FileLogger>,
 
     sink: SinkSlot,
-    probes_started: Arc<AtomicBool>,
 
     /// Last fatal engine error code surfaced to the UI, e.g. "windivert_conflict".
     /// Cleared on every start attempt; set by the monitor task when the child
@@ -439,7 +437,6 @@ impl Supervisor {
     /// Initializes a new supervisor instance with Windows Job Object and micro-batching worker.
     pub fn new() -> Result<Self, ProcessError> {
         let job_object = Arc::new(JobObject::create()?);
-        let diagnostics = Arc::new(DiagnosticsService::new());
         let ring_buffer = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_LOG_CAPACITY)));
         let file_logger = Arc::new(FileLogger::new());
 
@@ -457,12 +454,10 @@ impl Supervisor {
             binary_path: Arc::new(RwLock::new(None)),
             start_time: Arc::new(RwLock::new(None)),
             job_object,
-            diagnostics,
             ring_buffer,
             log_tx,
             file_logger: file_logger.clone(),
             sink: SinkSlot::new(),
-            probes_started: Arc::new(AtomicBool::new(false)),
             last_engine_error: Arc::new(RwLock::new(None)),
             app_split_launch: Arc::new(RwLock::new(AppSplitLaunchState::default())),
             split_tunnel_launch: Arc::new(RwLock::new(None)),
@@ -478,14 +473,15 @@ impl Supervisor {
         // Spawn high-throughput micro-batching engine
         supervisor.spawn_micro_batching_worker(log_rx);
 
-        // Periodically flush OS-buffered log data to disk (file writes are buffered,
-        // not flushed per line — see FileLogger).
-        let file_logger_flush = file_logger.clone();
+        // Let the flush task exit as soon as the last writer is gone.
+        let file_logger_flush = Arc::downgrade(&file_logger);
         tokio::spawn(async move {
             let mut ticker = interval(Duration::from_secs(5));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 ticker.tick().await;
-                file_logger_flush.flush();
+                let Some(logger) = file_logger_flush.upgrade() else { break };
+                logger.flush();
             }
         });
 
@@ -495,18 +491,9 @@ impl Supervisor {
         Ok(supervisor)
     }
 
-    /// Installs the UI event sink. The background network probe loop is started
-    /// exactly once, on the first call; it always emits through the *current*
-    /// sink so the destination can be swapped at runtime.
+    /// The desktop owns the diagnostic loop, even when the service runs the engine.
     pub fn set_event_sink(&self, sink: Arc<dyn EventSink>) {
         self.sink.set(sink);
-
-        if !self.probes_started.swap(true, Ordering::SeqCst) {
-            let slot = self.sink.clone();
-            self.diagnostics.clone().start_polling_loop(move |report| {
-                slot.emit_probe_update(&report);
-            });
-        }
     }
 
     // Idle workers sleep on the channel. The deadline starts at the first
@@ -599,7 +586,7 @@ impl Supervisor {
         let app_split_configured_mode = Some(
             format!(
                 "{:?}",
-                crate::platform::settings::load_settings().app_split_mode
+                crate::platform::settings::settings_snapshot().app_split_mode
             )
             .to_lowercase(),
         );
@@ -649,11 +636,6 @@ impl Supervisor {
         self.ring_buffer.lock().iter().cloned().collect()
     }
 
-    /// Retrieves the shared diagnostics service.
-    pub fn diagnostics(&self) -> Arc<DiagnosticsService> {
-        self.diagnostics.clone()
-    }
-
     /// Clears the log ring buffer.
     pub fn clear_logs(&self) {
         self.ring_buffer.lock().clear();
@@ -676,12 +658,15 @@ impl Supervisor {
             .swap(true, Ordering::SeqCst)
         {
             if let Some(rx) = self.recovery_rx.lock().take() {
-                let worker = self.clone();
+                // The supervisor owns the sender. Holding it across recv would
+                // keep both ends of the channel alive after migration to svc.
+                let owner = Arc::downgrade(&self);
                 tokio::spawn(async move {
                     let mut rx = rx;
                     while let Some((generation, strategy_id, custom_args)) =
                         rx.recv().await
                     {
+                        let Some(worker) = owner.upgrade() else { break };
                         // Hold the lifecycle lock for the whole cleanup and
                         // restart: a user start/stop can only bump the
                         // generation (before blocking on this lock) or run
@@ -941,7 +926,7 @@ impl Supervisor {
             // retired preset) still falls back to the default, but loudly:
             // this is the only substitution left, and it is logged both
             // to stderr and to the engine log.
-            let last_id = crate::platform::settings::load_settings().last_strategy_id;
+            let last_id = crate::platform::settings::settings_snapshot().last_strategy_id.clone();
             let from_last = last_id
                 .as_ref()
                 .and_then(|lid| strategies.iter().find(|s| s.id == *lid).cloned());
@@ -963,11 +948,7 @@ impl Supervisor {
                 .or_else(|| strategies.first().cloned())
         };
 
-        // Hardening: an explicitly requested id must never silently fall
-        // through to the default here (e.g. if the strategy vanished
-        // between the pre-check above and this second discovery). The
-        // pre-check rejects unknown ids; this closes the remaining race
-        // window before last_strategy_id is overwritten below.
+        // Never silently substitute another preset for an explicit id.
         if strategy_id.is_some() && target_strat.is_none() {
             #[cfg(target_os = "linux")]
             if stopped_previous_engine {
@@ -983,12 +964,6 @@ impl Supervisor {
             .as_ref()
             .map(|s| s.id.clone())
             .unwrap_or_else(|| "flowseal-alt".into());
-
-        // Remember last used strategy in settings (serialized vs. concurrent
-        // mutations — see platform::settings::update_settings, L-4).
-        let _ = crate::platform::settings::update_settings(|s| {
-            s.last_strategy_id = Some(active_id.clone());
-        });
 
         let use_winws1 = target_strat.as_ref().map_or(false, |s| s.engine == "winws");
         let mut target_exe = if use_winws1 {
@@ -1030,7 +1005,7 @@ impl Supervisor {
         // even accept, and a missing split binary is a normal pre-fork
         // state, not a start failure. Every branch is logged, so the
         // engine log alone explains which binary runs and why.
-        let split_settings = crate::platform::settings::load_settings();
+        let split_settings = crate::platform::settings::settings_snapshot();
         let split_mode_str = format!("{:?}", split_settings.app_split_mode).to_lowercase();
         let mut split_launch = AppSplitLaunchState {
             applied_mode: None,
@@ -1113,12 +1088,7 @@ impl Supervisor {
         {
             None
         } else {
-            Some(
-                Self::split_tunnel_mode_str(
-                    crate::platform::settings::load_settings().split_tunnel_mode,
-                )
-                .to_string(),
-            )
+            Some(Self::split_tunnel_mode_str(split_settings.split_tunnel_mode).to_string())
         };
         *self.split_tunnel_launch.write() = tunnel_applied;
 
@@ -1149,7 +1119,7 @@ impl Supervisor {
 
         // 3. Assemble command-line arguments (reset state on failure: the engine
         // is not Starting anymore, it failed to start)
-        let args = match self.build_arguments(&binaries, Some(&active_id), custom_args) {
+        let args = match self.build_arguments(&binaries, &active_id, custom_args, &strategies, &split_settings) {
             Ok(args) => args,
             Err(e) => {
                 self.log("error", &format!("Failed to build engine arguments: {}", e));
@@ -1342,7 +1312,7 @@ impl Supervisor {
         // while the UI reports "stopped".
         *self.active_child.lock() = Some(child);
         *self.active_pid.write() = Some(pid);
-        *self.active_strategy.write() = Some(active_id);
+        *self.active_strategy.write() = Some(active_id.clone());
         self.active_custom_args
             .store(is_custom_args, Ordering::SeqCst);
         *self.start_time.write() = Some(Instant::now());
@@ -1611,6 +1581,12 @@ impl Supervisor {
             }
         });
 
+        // Persist only a successfully spawned profile, after readers and monitor are live.
+        if !is_custom_args && split_settings.last_strategy_id.as_deref() != Some(active_id.as_str()) {
+            if let Err(error) = crate::platform::settings::update_settings(|s| s.last_strategy_id = Some(active_id)) {
+                self.log("warn", &format!("Could not remember selected strategy: {error}"));
+            }
+        }
         Ok(())
     }
 
@@ -1806,8 +1782,7 @@ impl Supervisor {
         QuicKillSwitch::Injected
     }
 
-    fn build_flowseal_args(preset_id: &str, bin_dir: &Path, lists_dir: &Path) -> Vec<String> {
-        let settings = crate::platform::settings::load_settings();
+    fn build_flowseal_args(preset_id: &str, bin_dir: &Path, lists_dir: &Path, settings: &AppSettings) -> Vec<String> {
         let auto = if settings.auto_hostlist_enabled {
             Some(auto_hostlist_path(lists_dir))
         } else {
@@ -2428,8 +2403,7 @@ impl Supervisor {
     /// tests can pin both states. bin_dir is passed through for the
     /// list-path resolver (relative "lists/..." when the files sit
     /// next to the engine, absolute lists_dir otherwise).
-    fn build_zapret2_ru_ultimate_args(bin_dir: &Path, lists_dir: &Path) -> Vec<String> {
-        let settings = crate::platform::settings::load_settings();
+    fn build_zapret2_ru_ultimate_args(bin_dir: &Path, lists_dir: &Path, settings: &AppSettings) -> Vec<String> {
         let auto = if settings.auto_hostlist_enabled {
             Some(auto_hostlist_path(lists_dir))
         } else {
@@ -2666,8 +2640,10 @@ impl Supervisor {
     fn build_arguments(
         &self,
         binaries: &ZapretBinaries,
-        strategy_id: Option<&str>,
+        strategy_id: &str,
         custom_args: Option<Vec<String>>,
+        strategies: &[LuaStrategy],
+        settings: &AppSettings,
     ) -> Result<Vec<String>, ProcessError> {
         // Auto-hostlist lifecycle (design §3/§4): every start path —
         // preset or one-off custom args — funnels through here, so
@@ -2688,14 +2664,9 @@ impl Supervisor {
             );
         }
 
-        let mut final_args = if let Some(args) = custom_args {
-            if !args.is_empty() {
-                args
-            } else {
-                self.resolve_strategy_args(binaries, strategy_id)?
-            }
-        } else {
-            self.resolve_strategy_args(binaries, strategy_id)?
+        let mut final_args = match custom_args {
+            Some(args) if !args.is_empty() => args,
+            _ => self.resolve_strategy_args(binaries, strategy_id, strategies, settings)?,
         };
 
         // Game-filter variables in caller-supplied arguments (issue #6):
@@ -2706,7 +2677,6 @@ impl Supervisor {
         // launch without re-import. Built-in presets never contain the
         // variables, so the check below is a no-op fast path for them.
         if final_args.iter().any(|a| a.contains("%GameFilter")) {
-            let settings = crate::platform::settings::load_settings();
             for arg in final_args.iter_mut() {
                 *arg = crate::platform::expand_game_filter_vars(
                     arg,
@@ -2724,7 +2694,7 @@ impl Supervisor {
         // diagnostics; a user-supplied --debug=N in custom args is respected
         // as-is and wins over the setting.
         if !final_args.iter().any(|a| a.starts_with("--debug")) {
-            let debug_flag = if crate::platform::settings::load_settings().engine_debug {
+            let debug_flag = if settings.engine_debug {
                 "--debug=1"
             } else {
                 "--debug=0"
@@ -2742,7 +2712,7 @@ impl Supervisor {
         // with "could not read <file>" and the bypass start fails. Idempotent
         // for already-correct argument lists (bare file names, `--dpi-desync=fake`,
         // `--dpi-desync=fake,multisplit`, `--dpi-desync-cutoff=...` pass through).
-        let mut final_args = Self::normalize_desync_blob_args(&final_args, &binaries.bin_dir);
+        Self::normalize_desync_blob_args(&mut final_args, &binaries.bin_dir);
 
         // QUIC→TCP mode: drop UDP/443 at the engine so browsers fall
         // back to TCP instead of hanging on broken QUIC. The injection
@@ -2750,7 +2720,7 @@ impl Supervisor {
         // profiles that never load zapret-antidpi.lua; see
         // inject_quic_kill_switch. Logged either way so the engine log
         // alone explains whether QUIC is dead.
-        if crate::platform::settings::load_settings().quic_to_tcp {
+        if settings.quic_to_tcp {
             match Self::inject_quic_kill_switch(&mut final_args) {
                 QuicKillSwitch::Injected => {
                     self.log(
@@ -2779,59 +2749,31 @@ impl Supervisor {
     /// engine binary directory (stripping a redundant `bin/` prefix) when the
     /// referenced file actually exists there. Everything else is passed
     /// through byte-for-byte.
-    fn normalize_desync_blob_args(args: &[String], bin_dir: &Path) -> Vec<String> {
-        let mut out: Vec<String> = Vec::with_capacity(args.len());
+    fn normalize_desync_blob_args(args: &mut [String], bin_dir: &Path) {
         for arg in args {
-            let mut tok = arg.clone();
-            if let Some(eq) = tok.find('=') {
-                let key = tok[..eq].to_string();
-                if key.starts_with("--dpi-desync") {
-                    let value = tok[eq + 1..].to_string();
-                    // Comma only: the list is rejoined with ',' below, so a
-                    // colon split would corrupt sub-options that legitimately
-                    // carry colons (host:port style values) whenever any
-                    // other sub-option in this argument changes.
-                    let subs: Vec<String> = value
-                        .split(',')
-                        .map(|s| s.to_string())
-                        .collect();
-                    let mut rebuilt: Vec<String> = Vec::with_capacity(subs.len());
-                    let mut changed = false;
-                    for sub in subs {
-                        let sub_str: &str = &sub;
-                        if let Some((name, file)) = sub_str.split_once('=') {
-                            let file_trimmed = file.trim();
-                            if !name.contains("fake") || file_trimmed.is_empty() {
-                                rebuilt.push(sub_str.to_string());
-                                continue;
-                            }
-                            let resolved = Self::resolve_engine_blob(file_trimmed, bin_dir);
-                            if resolved != file_trimmed {
-                                changed = true;
-                                rebuilt.push(format!("{}={}", name, resolved));
-                            } else {
-                                rebuilt.push(sub_str.to_string());
-                            }
-                        } else if sub_str.contains('/') {
-                            let resolved = Self::resolve_engine_blob(sub_str, bin_dir);
-                            if resolved != sub_str {
-                                changed = true;
-                                rebuilt.push(resolved);
-                            } else {
-                                rebuilt.push(sub_str.to_string());
-                            }
-                        } else {
-                            rebuilt.push(sub_str.to_string());
-                        }
-                    }
-                    if changed {
-                        tok = format!("{}={}", key, rebuilt.join(","));
-                    }
+            if !arg.starts_with("--dpi-desync") || !arg.contains(['/', '\\']) { continue; }
+            let Some((key, value)) = arg.split_once('=') else { continue };
+            // Split only on commas: colons can be part of an option value.
+            let mut rebuilt = String::with_capacity(arg.len());
+            rebuilt.push_str(key);
+            rebuilt.push('=');
+            for (i, sub) in value.split(',').enumerate() {
+                if i != 0 { rebuilt.push(','); }
+                let (prefix, file) = match sub.split_once('=') {
+                    Some((name, file)) if name.contains("fake") => (&sub[..name.len()+1], file.trim()),
+                    None if sub.contains('/') => ("", sub),
+                    _ => { rebuilt.push_str(sub); continue; }
+                };
+                let resolved = Self::resolve_engine_blob(file, bin_dir);
+                if resolved == file {
+                    rebuilt.push_str(sub);
+                } else {
+                    rebuilt.push_str(prefix);
+                    rebuilt.push_str(&resolved);
                 }
             }
-            out.push(tok);
+            if rebuilt != *arg { *arg = rebuilt; }
         }
-        out
     }
 
     /// Resolves a DPI fake-blob file reference against the engine binary
@@ -2865,16 +2807,14 @@ impl Supervisor {
     fn resolve_strategy_args(
         &self,
         binaries: &ZapretBinaries,
-        strategy_id: Option<&str>,
+        strat_id: &str,
+        strategies: &[LuaStrategy],
+        settings: &AppSettings,
     ) -> Result<Vec<String>, ProcessError> {
-        let strat_id = strategy_id.unwrap_or("flowseal-alt");
-
         let lists_dir = binaries
             .lists_dir
             .clone()
             .unwrap_or_else(|| binaries.bin_dir.join("../lists"));
-
-        Self::ensure_user_lists_exist(&lists_dir);
 
         // 1. If it's a Flowseal preset, build Flowseal arguments using resolved directories.
         // Known presets are exactly the five discovered in
@@ -2895,12 +2835,12 @@ impl Supervisor {
                     strat_id
                 )));
             }
-            return Ok(Self::build_flowseal_args(strat_id, &binaries.bin_dir, &lists_dir));
+            return Ok(Self::build_flowseal_args(strat_id, &binaries.bin_dir, &lists_dir, settings));
         }
 
         // 2. If it's the flagship zapret2 Ultimate Russia preset, build winws2 arguments
         if strat_id == "zapret2-ru-ultimate" {
-            return Ok(Self::build_zapret2_ru_ultimate_args(&binaries.bin_dir, &lists_dir));
+            return Ok(Self::build_zapret2_ru_ultimate_args(&binaries.bin_dir, &lists_dir, settings));
         }
 
         // 2b. Imported community strategies (kinlay0 collection,
@@ -2909,7 +2849,6 @@ impl Supervisor {
         // list resolution mirrors branch 4's l() exactly: the bundled
         // copy under bin/lists wins over the user lists directory.
         if let Some(imported) = crate::engine::imported_strategies::find(strat_id) {
-            let settings = crate::platform::settings::load_settings();
             let auto = if settings.auto_hostlist_enabled {
                 Some(auto_hostlist_path(&lists_dir))
             } else {
@@ -2925,8 +2864,7 @@ impl Supervisor {
             return Ok(Self::build_imported_args(imported, auto.as_deref(), &l));
         }
 
-        let strategies = discover_strategies().unwrap_or_default();
-        let target_strategy = strategies.iter().find(|s| s.id == strat_id).cloned();
+        let target_strategy = strategies.iter().find(|s| s.id == strat_id);
 
         // 3. If it's a custom profile with defined arguments, use them directly
         if let Some(ref strat) = target_strategy {
@@ -3032,7 +2970,6 @@ impl Supervisor {
             }
         };
 
-        let settings = crate::platform::settings::load_settings();
         let game_tcp = Self::sanitize_port_spec(&settings.game_filter_tcp);
         let game_udp = Self::sanitize_port_spec(&settings.game_filter_udp);
 
@@ -4059,6 +3996,7 @@ mod tests {
         let ultimate = Supervisor::build_zapret2_ru_ultimate_args(
             std::path::Path::new("bin"),
             std::path::Path::new("lists"),
+            &AppSettings::default(),
         );
         let rewritten = nftables::rewrite_args_for_nfqws2(ultimate);
         assert_eq!(rewritten.port_sets.tcp.join(","), "80,443,2053,2083,2087,2096,8443");
@@ -5015,7 +4953,8 @@ mod tests {
             "--dpi-desync=fake".to_string(),
             "--dpi-desync=any-protocol=1".to_string(),
         ];
-        let out = Supervisor::normalize_desync_blob_args(&args, &dir);
+        let mut out = args.clone();
+        Supervisor::normalize_desync_blob_args(&mut out, &dir);
         assert_eq!(
             out[1],
             "--dpi-desync=fake-quic=quic_initial_www_google_com.bin",
@@ -5046,7 +4985,8 @@ mod tests {
             "--dpi-desync=fake-tls=tls_clienthello_www_google_com.bin".to_string(),
             "--dpi-desync-cutoff=n4".to_string(),
         ];
-        let out = Supervisor::normalize_desync_blob_args(&args, &dir);
+        let mut out = args.clone();
+        Supervisor::normalize_desync_blob_args(&mut out, &dir);
         assert_eq!(out[1], "--dpi-desync=fake");
         assert_eq!(out[2], "--dpi-desync=fake,multisplit");
         assert_eq!(out[3], "--dpi-desync=fake-tls=tls_clienthello_www_google_com.bin");
@@ -5069,7 +5009,8 @@ mod tests {
             "--dpi-desync=any-protocol=127.0.0.1:443,fake-quic=bin/quic_initial_www_google_com.bin"
                 .to_string(),
         ];
-        let out = Supervisor::normalize_desync_blob_args(&args, &dir);
+        let mut out = args.clone();
+        Supervisor::normalize_desync_blob_args(&mut out, &dir);
         assert_eq!(
             out[1],
             "--dpi-desync=any-protocol=127.0.0.1:443,fake-quic=quic_initial_www_google_com.bin",
@@ -5498,7 +5439,8 @@ mod tests {
                     .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../bin"))
                     // Match no packets and avoid colliding with a running client's filter.
                     .creation_flags(0x08000000).args(["--dry-run", "--wf-raw-filter=false"]).args(&args).output().unwrap();
-                assert!(out.status.success(), "{} {}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+                assert!(out.status.success(), "Prism WS {mode:?} dry-run exited with {}\nstdout: {}\nstderr: {}",
+                    out.status, String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
             }
         }
     }

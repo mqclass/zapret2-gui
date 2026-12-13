@@ -158,7 +158,7 @@ async fn main() {
     // Restore the bridge when it was left enabled (best-effort).
     let tgproxy_auto = tgproxy.clone();
     tokio::spawn(async move {
-        let enabled = platform::settings::load_settings().tgproxy_enabled;
+        let enabled = platform::settings::settings_snapshot().tgproxy_enabled;
         if enabled {
             if let Err(e) = tgproxy_auto.start().await {
                 eprintln!("svc: failed to auto-start Telegram bridge: {e}");
