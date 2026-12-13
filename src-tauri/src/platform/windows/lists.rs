@@ -78,7 +78,10 @@ pub fn list_domain_files() -> Result<Vec<String>, String> {
 
 /// Reads all domain entries from a specific file.
 pub fn read_domains(filename: &str) -> Result<Vec<String>, String> {
-    let dir = get_lists_dir()?;
+    read_domains_in(&get_lists_dir()?, filename)
+}
+
+fn read_domains_in(dir: &Path, filename: &str) -> Result<Vec<String>, String> {
     let safe_name = Path::new(filename)
         .file_name()
         .ok_or_else(|| "Неверное имя файла".to_string())?;
@@ -144,16 +147,19 @@ fn sanitize_domain(raw: &str) -> Option<String> {
 
 /// Appends a new domain to a specific list while preserving comments, headers, and structure.
 pub fn add_domain_to_list(filename: &str, raw_domain: &str) -> Result<Vec<String>, String> {
+    add_domain_in(&get_lists_dir()?, filename, raw_domain)
+}
+
+fn add_domain_in(dir: &Path, filename: &str, raw_domain: &str) -> Result<Vec<String>, String> {
     let domain = sanitize_domain(raw_domain)
         .ok_or_else(|| "Некорректный домен (например, google.com или rutracker.org)".to_string())?;
 
-    let dir = get_lists_dir()?;
     let safe_name = Path::new(filename)
         .file_name()
         .ok_or_else(|| "Неверное имя файла".to_string())?;
     let file_path = dir.join(safe_name);
 
-    let existing_domains = read_domains(filename)?;
+    let existing_domains = read_domains_in(dir, filename)?;
     if existing_domains.iter().any(|d| d.eq_ignore_ascii_case(&domain)) {
         return Err(format!("Домен '{}' уже есть в списке", domain));
     }
@@ -172,13 +178,16 @@ pub fn add_domain_to_list(filename: &str, raw_domain: &str) -> Result<Vec<String
 
     atomic_write(&file_path, file_content.as_bytes()).map_err(|e| format!("Ошибка записи файла: {}", e))?;
 
-    read_domains(filename)
+    read_domains_in(dir, filename)
 }
 
 /// Removes a domain from a specific list while preserving comments and structure.
 pub fn remove_domain_from_list(filename: &str, raw_domain: &str) -> Result<Vec<String>, String> {
+    remove_domain_in(&get_lists_dir()?, filename, raw_domain)
+}
+
+fn remove_domain_in(dir: &Path, filename: &str, raw_domain: &str) -> Result<Vec<String>, String> {
     let domain = raw_domain.trim().to_lowercase();
-    let dir = get_lists_dir()?;
     let safe_name = Path::new(filename)
         .file_name()
         .ok_or_else(|| "Неверное имя файла".to_string())?;
@@ -208,7 +217,7 @@ pub fn remove_domain_from_list(filename: &str, raw_domain: &str) -> Result<Vec<S
     let updated_content = new_lines.join("\r\n") + "\r\n";
     atomic_write(&file_path, updated_content.as_bytes()).map_err(|e| format!("Ошибка записи файла: {}", e))?;
 
-    read_domains(filename)
+    read_domains_in(dir, filename)
 }
 
 /// Removes a domain from the auto-hostlist AND records it in
@@ -474,15 +483,16 @@ mod tests {
 
     #[test]
     fn test_add_and_remove_domain_preserves_comments_and_subdomains() {
-        let lists_dir = get_lists_dir().expect("lists dir must resolve");
+        let lists_dir = std::env::temp_dir().join(format!("zapret-lists-{}", rand::random::<u64>()));
+        fs::create_dir(&lists_dir).unwrap();
         let test_filename = "test_custom_comments_preservation.txt";
         let test_path = lists_dir.join(test_filename);
 
         let initial_content = "# Header description\r\n# Important TSPU rule\r\n^dns.google\r\nalpha.com\r\n";
-        let _ = fs::write(&test_path, initial_content);
+        fs::write(&test_path, initial_content).unwrap();
 
         // 1. Add new domain
-        let updated = add_domain_to_list(test_filename, "beta.com").expect("Add domain should succeed");
+        let updated = add_domain_in(&lists_dir, test_filename, "beta.com").unwrap();
         assert!(updated.contains(&"beta.com".to_string()));
 
         let disk_content = fs::read_to_string(&test_path).unwrap();
@@ -492,7 +502,7 @@ mod tests {
         assert!(disk_content.contains("beta.com"), "New domain must be appended");
 
         // 2. Remove domain with ^ matching
-        let remaining = remove_domain_from_list(test_filename, "dns.google").expect("Remove should succeed");
+        let remaining = remove_domain_in(&lists_dir, test_filename, "dns.google").unwrap();
         assert!(!remaining.contains(&"^dns.google".to_string()));
 
         let disk_content_after_remove = fs::read_to_string(&test_path).unwrap();
@@ -500,16 +510,16 @@ mod tests {
         assert!(disk_content_after_remove.contains("beta.com"), "Beta domain must remain");
 
         // Clean up
-        let _ = fs::remove_file(&test_path);
+        fs::remove_dir_all(lists_dir).unwrap();
     }
 
     #[test]
     fn test_google_and_general_list_separation() {
-        let lists_dir = get_lists_dir().expect("lists dir must resolve");
+        let lists_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../lists");
         let google_path = lists_dir.join("list-google.txt");
         let general_path = lists_dir.join("list-general.txt");
 
-        if google_path.exists() {
+        {
             let google_content = fs::read_to_string(&google_path).unwrap();
             assert!(!google_content.contains("tenor.com"), "list-google.txt must not contain tenor.com");
             assert!(!google_content.contains("giphy.com"), "list-google.txt must not contain giphy.com");
@@ -518,7 +528,7 @@ mod tests {
             assert!(google_content.contains("youtube.com"), "list-google.txt must contain youtube.com");
         }
 
-        if general_path.exists() {
+        {
             let general_content = fs::read_to_string(&general_path).unwrap();
             assert!(general_content.contains("tenor.com"), "list-general.txt must contain tenor.com");
             assert!(general_content.contains("giphy.com"), "list-general.txt must contain giphy.com");

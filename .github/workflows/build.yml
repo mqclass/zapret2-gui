@@ -61,6 +61,12 @@ jobs:
       - name: Build frontend
         run: npm run build
 
+      - name: Check Lua syntax and run Windows tests
+        run: |
+          node scripts/check-lua.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml
+
       - name: Setup runtime binaries
         shell: pwsh
         run: |
