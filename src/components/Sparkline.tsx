@@ -56,7 +56,7 @@ export const Sparkline: React.FC<SparklineProps> = React.memo(
 
     if (!path) {
       return (
-        <svg width={width} height={height} className={`sparkline ${className ?? ""}`}>
+          <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" className={`sparkline ${className ?? ""}`}>
           <line
             x1={0}
             y1={height / 2}
@@ -70,7 +70,7 @@ export const Sparkline: React.FC<SparklineProps> = React.memo(
       );
     }
     return (
-      <svg width={width} height={height} className={`sparkline ${className ?? ""}`}>
+      <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" className={`sparkline ${className ?? ""}`}>
         <path d={area} className="sparkline-area" />
         <path d={path} className="sparkline-path" />
       </svg>

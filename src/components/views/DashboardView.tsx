@@ -1,6 +1,8 @@
+import { TelegramView } from "./TelegramView";
 import React from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { motion, Variants } from "framer-motion";
+import { motion, AnimatePresence, Variants } from "framer-motion";
+import { AnimatedNumber } from "../AnimatedNumber";
 import {
   Zap,
   Globe2,
@@ -18,6 +20,7 @@ import {
   MessageCircle,
   Volume2,
   Send,
+  Power,
 } from "lucide-react";
 import {
   SupervisorStatus,
@@ -29,10 +32,10 @@ import {
 } from "../../types";
 import { useI18n } from "../../i18n";
 import { HeroOrb, OrbState } from "../HeroOrb";
+import { HorizonSun } from "../HorizonSun";
 import { Sparkline } from "../Sparkline";
 import { SpotlightCard } from "../SpotlightCard";
 import { TransportsSection } from "../TransportsSection";
-import { TelegramView } from "./TelegramView";
 import { GoalPicker } from "../GoalPicker";
 import { useAutoTune } from "../AutoTuneModal";
 import { AppSplitModal } from "../AppSplitModal";
@@ -94,11 +97,6 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
     onExpertModeChange,
   }) => {
     const { t } = useI18n();
-    const telegramToggle = (
-      <motion.div variants={itemVariants}>
-        <TelegramView variant="dashboard" />
-      </motion.div>
-    );
 
     // Rolling ping history for sparklines (real probe data, 40 samples).
     // Keyed by diagnostics.timestamp so re-renders without new probe data
@@ -116,9 +114,8 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
         ["tg", diagnostics.telegram?.latency_ms ?? null],
       ] as const) {
         const h = pingHist.current.data[key] ?? [];
-        h.push(v);
-        if (h.length > 40) h.shift();
-        pingHist.current.data[key] = h;
+        // Sparkline memoizes by reference. Publish a new series for each probe.
+        pingHist.current.data[key] = [...h.slice(-39), v];
       }
     }
     const ytHist = pingHist.current.data["yt"] ?? [];
@@ -239,7 +236,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
 
     const statusPill = (
       <span
-        className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold tracking-wide uppercase ${
+        className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 font-mono text-[10px] font-medium tracking-[0.14em] uppercase backdrop-blur-sm ${
           isRunning
             ? "hero-pill-running border-emerald-500/30 bg-emerald-500/10 text-emerald-400 shadow-[0_0_20px_rgba(52,211,153,0.22)]"
             : isTransitioning
@@ -368,80 +365,19 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
         ? activeStrat?.name ?? status.active_strategy ?? t.dashboard.defaultStrategy
         : selectedStrat?.name ?? selectedStrategyId;
 
-      const renderServiceCard = (
-        name: string,
-        metric: ProbeMetric | undefined,
-        icon: React.ReactNode,
-        tileClass: string,
-        history: (number | null)[]
-      ) => {
-        const st = metric?.status ?? "checking";
-        const word =
-          st === "operational"
-            ? t.dashboard.svcWorks
-            : st === "degraded"
-            ? t.dashboard.svcSlow
-            : st === "blocked"
-            ? t.dashboard.svcDown
-            : t.dashboard.svcChecking;
-        const dot =
-          st === "operational"
-            ? "bg-emerald-400"
-            : st === "degraded"
-            ? "bg-amber-400"
-            : st === "blocked"
-            ? "bg-rose-400"
-            : "bg-amber-400 animate-pulse";
-        // Current latency against a 400 ms scale, coloured like the
-        // status dot. Null latency (blocked/checking) hides the bar —
-        // the dot already says that.
-        const latencyPct =
-          metric?.latency_ms != null
-            ? Math.min(100, Math.max(4, (metric.latency_ms / 400) * 100))
-            : 0;
-        const barColor =
-          st === "operational"
-            ? "bg-emerald-400"
-            : st === "degraded"
-            ? "bg-amber-400"
-            : st === "blocked"
-            ? "bg-rose-400"
-            : "bg-amber-400";
-        return (
-          <SpotlightCard className="t-card p-2.5 relative overflow-hidden">
-            <div className="flex items-center gap-3">
-              <div
-                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-panel border ${tileClass}`}
-              >
-                {icon}
-              </div>
-              <div className="min-w-0">
-                {/* Name on its own line: «Голосовой чат» no longer loses
-                    its tail to the status dot beside it. */}
-                <div className="text-xs font-semibold text-ink truncate">{name}</div>
-                <div className="text-[11px] text-ink4 mt-0.5 flex items-center gap-1.5">
-                  <span className={`h-2 w-2 shrink-0 rounded-full ${dot}`} />
-                  <span className="truncate">
-                    {word}
-                    {metric?.latency_ms != null ? ` ${metric.latency_ms} ms` : ""}
-                  </span>
-                </div>
-              </div>
-            </div>
-            {/* Latency history (real probe data, same 40-sample buffer
-                as the expert view) + the current-latency bar below. */}
-            <div className="mt-2">
-              <Sparkline values={history} width={200} height={24} className="w-full h-auto" />
-            </div>
-            {latencyPct > 0 && (
-              <span
-                className={`absolute bottom-0 left-0 h-[3px] rounded-full ${barColor}`}
-                style={{ width: `${latencyPct}%` }}
-              />
-            )}
-          </SpotlightCard>
-        );
-      };
+      const services: { name: string; metric: ProbeMetric | undefined; hist: (number | null)[] }[] = [
+        { name: "YouTube", metric: diagnostics.youtube, hist: ytHist },
+        { name: "Discord", metric: diagnostics.discord, hist: dcHist },
+        { name: t.dashboard.svcVoice, metric: diagnostics.discord_voice, hist: voiceHist },
+        { name: "Telegram", metric: diagnostics.telegram, hist: tgHist },
+      ];
+
+      const goals = [
+        { key: "youtube", title: t.strategies.goalYoutube, presetId: "flowseal-alt" as string | null },
+        { key: "discord", title: t.strategies.goalDiscord, presetId: "flowseal-fake-tls-auto" },
+        { key: "all", title: t.strategies.goalAll, presetId: "flowseal-alt11" },
+        { key: "custom", title: t.strategies.goalCustom, presetId: null },
+      ];
 
       const appSplitText =
         appSplitSummary === null || appSplitSummary.mode === "disabled"
@@ -450,206 +386,274 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
           ? t.dashboard.appsOnly.replace("{n}", String(appSplitSummary.count))
           : t.dashboard.appsOutside.replace("{n}", String(appSplitSummary.count));
 
+      const statusWord = isRunning
+        ? t.dashboard.active
+        : isStarting
+        ? t.dashboard.connecting
+        : isStopping
+        ? t.dashboard.stopping
+        : t.dashboard.stopped;
+
       return (
         <motion.div
-          className="space-y-2.5 pb-3"
+          className="pb-2"
           initial="hidden"
           animate="show"
           variants={listVariants}
+          data-on={isRunning}
+          data-busy={isTransitioning}
         >
           {banners}
 
-          {/* Hero: orb + plain-language status */}
-          <motion.div
-            variants={itemVariants}
-            className="t-card relative overflow-hidden px-5 py-4"
-          >
-            <span
-              aria-hidden
-              className={`pointer-events-none absolute -right-16 -top-24 h-72 w-72 rounded-full blur-3xl transition-colors duration-1000 ${
-                isRunning ? "hero-glow-running bg-emerald-500/[0.13]" : "bg-accent/[0.09]"
-              }`}
-            />
-            <span
-              aria-hidden
-              className="pointer-events-none absolute inset-x-10 top-0 h-px bg-gradient-to-r from-transparent via-accent-line to-transparent"
-            />
-            <div className="relative flex items-center justify-between gap-6">
-              <div className="space-y-2 max-w-xl">
-                {statusPill}
-                <h1
-                  className={`text-3xl font-extrabold tracking-tight leading-none ${
-                    isRunning
-                      ? "hero-title-running bg-gradient-to-r from-emerald-300 via-emerald-400 to-teal-300 bg-clip-text text-transparent"
-                      : "text-ink"
+          {/* ── Hero: headline over a horizon; the sun is the switch ── */}
+          <motion.section variants={itemVariants} className="relative dawn-panel">
+            <div className="relative z-10 max-w-[30rem]">
+              <div className="flex items-center gap-2.5 font-mono text-[10px] uppercase tracking-[0.16em]">
+                <span
+                  className={`h-[6px] w-[6px] rounded-full transition-colors duration-700 ${
+                    isRunning ? "bg-sun2" : isTransitioning ? "bg-ink3 animate-pulse" : "bg-ink5"
                   }`}
-                >
-                  {heroHeadline}
-                </h1>
-                <p className="text-sm text-ink3 leading-relaxed">
-                  {isRunning ? t.dashboard.simpleOnText : heroTransitionText ?? t.dashboard.simpleOffText}
-                </p>
+                />
+                <span className={isRunning ? "text-sun2" : "text-ink4"}>{statusWord}</span>
                 {isRunning && status.uptime_secs > 0 && (
-                  <div className="text-xs text-ink4">
-                    {t.dashboard.uptime} {formatUptime(status.uptime_secs)}
-                  </div>
+                  <span className="text-ink5 normal-case tracking-normal">{formatUptime(status.uptime_secs)}</span>
                 )}
               </div>
-              <div className="flex items-center justify-center shrink-0">
-                <HeroOrb
-                  state={orbState}
-                  onToggle={isRunning ? onStop : onStart}
-                  disabled={isTransitioning}
-                  label={orbLabel}
-                  compact
-                />
+              <h1 className="relative mt-4 overflow-hidden pb-[0.12em] text-[44px] leading-[1] text-ink">
+                <AnimatePresence mode="popLayout" initial={false}>
+                  <motion.span
+                    key={heroHeadline}
+                    className="block"
+                    initial={{ y: "105%", opacity: 0 }}
+                    animate={{ y: "0%", opacity: 1 }}
+                    exit={{ y: "-105%", opacity: 0 }}
+                    transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] }}
+                  >
+                    {heroHeadline}
+                  </motion.span>
+                </AnimatePresence>
+              </h1>
+              <div className="relative mt-4 min-h-[4.8em] text-[13.5px] leading-[1.6] text-ink3">
+                <AnimatePresence mode="wait" initial={false}>
+                  <motion.p
+                    key={isRunning ? "on" : heroTransitionText ? "busy" : "off"}
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+                  >
+                    {isRunning ? t.dashboard.simpleOnText : heroTransitionText ?? t.dashboard.simpleOffText}
+                  </motion.p>
+                </AnimatePresence>
               </div>
             </div>
-          </motion.div>
 
-          {/* Wizard: what do you want to unblock? */}
-          <motion.div variants={itemVariants}>
-            <GoalPicker
-              strategies={strategies}
-              selectedStrategyId={selectedStrategyId}
-              disabled={isTransitioning}
-              onSelectStrategy={onSelectStrategy}
-              onStartStrategy={onStartStrategy}
-              onCustomGoal={() => setIsCustomGateOpen(true)}
-              compact
-            />
-          </motion.div>
-
-          {/* Service availability: four compact cards from the live probes */}
-          <motion.div variants={itemVariants}>
-            <div className="flex items-center justify-between mb-1.5 px-0.5">
-              <div className="flex items-center gap-2">
-                <Activity className="h-4 w-4 text-accent" />
-                <h2 className="text-[13px] font-bold text-ink">
-                  {t.dashboard.servicesTitle}
-                </h2>
+            {/* The horizon: a full-bleed line; the sun sits on it at the
+                right third and is drawn by HorizonSun (176px tall, the
+                line at y=120). The water strip below holds the
+                reflection and the strategy row. */}
+            <div className="relative -mx-8 -mt-8 h-[176px]">
+              <svg aria-hidden="true" viewBox="0 0 800 176" preserveAspectRatio="none" className="absolute inset-0 w-full h-full pointer-events-none">
+                <defs>
+                  <radialGradient id="sky-band" cx="74%" cy="100%" r="74%">
+                    <stop stopColor="rgb(var(--sun-2))" stopOpacity=".43" />
+                    <stop offset=".45" stopColor="rgb(var(--sun-3))" stopOpacity=".14" />
+                    <stop offset="1" stopColor="rgb(var(--sun-3))" stopOpacity="0" />
+                  </radialGradient>
+                </defs>
+                <rect width="800" height="120" fill="url(#sky-band)" />
+                <g fill="rgb(var(--sun-1))" opacity=".56">
+                  {[[55,50],[120,78],[191,28],[263,65],[358,46],[396,79],[465,28],[491,61],[688,49],[748,19],[775,63]].map(([x,y], i) => <circle key={x} cx={x} cy={y} r={i % 3 ? .8 : 1.3} />)}
+                </g>
+                <path d="M0 90 63 77 89 85 164 69 202 81 241 78 305 96 367 74 396 82 432 78 531 120H0Z M650 120 707 93 726 96 800 61V120Z" fill="rgb(var(--sun-2) / .14)" />
+                <path d="M0 72 41 83 71 82 149 104 233 92 263 96 316 87 355 93 383 92 479 120H0Z M690 120 755 94 778 95 800 88V120Z" fill="rgb(var(--c-app) / .78)" />
+                <path d="M0 96 36 91 122 110 174 106 217 113 258 109 291 114 354 110 419 120H0Z M739 120 800 104V120Z" fill="rgb(var(--c-app))" />
+              </svg>
+              <span
+                className="absolute inset-x-0 top-[120px] h-px transition-[background] duration-1000"
+                style={{
+                  background: isRunning
+                    ? "linear-gradient(90deg, rgb(var(--c-line) / 0.08), rgb(var(--sun-2) / 0.75) 74%, rgb(var(--c-line) / 0.08))"
+                    : "rgb(var(--c-line) / 0.14)",
+                }}
+              />
+              <div className="absolute top-0" style={{ left: "calc(74% - 150px)" }}>
+                <HorizonSun
+                  on={isRunning}
+                  busy={isTransitioning}
+                  disabled={isTransitioning}
+                  label={orbLabel}
+                  onToggle={isRunning ? onStop : onStart}
+                />
               </div>
+              <span
+                className="absolute top-[132px] font-mono text-[9.5px] uppercase tracking-[0.2em] text-ink4 pointer-events-none -translate-x-1/2 whitespace-nowrap transition-opacity duration-500"
+                style={{ left: "74%", opacity: isRunning ? 0 : 1 }}
+              >
+                {orbLabel}
+              </span>
+            </div>
+            <div className="relative -mt-5 flex w-fit max-w-[62%] items-center max-lg:mt-0 max-lg:max-w-full">
+              {/* Strategy: what runs, change it, or let the app pick */}
+              <div className="flex items-center gap-1 text-[12.5px] min-w-0">
+                <span className="text-ink5 mr-1.5">{t.dashboard.strategyLabel}</span>
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab("presets")}
+                  title={t.dashboard.changeStrategy}
+                  className="truncate max-w-[220px] text-ink underline decoration-ink5 underline-offset-[5px] hover:decoration-ink2 transition-colors cursor-pointer"
+                >
+                  {displayStratName}
+                </button>
+                <span className="text-ink5 mx-2">/</span>
+                <button
+                  type="button"
+                  onClick={startAutoTune}
+                  disabled={isAutoTuning || isTransitioning}
+                  className="inline-flex shrink-0 items-center gap-1.5 text-ink3 hover:text-ink transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-wait"
+                >
+                  {isAutoTuning ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3 text-sun2" />}
+                  {isAutoTuning ? t.diagnostics.autoTuneRunning : t.dashboard.autoTuneBtn}
+                </button>
+              </div>
+            </div>
+            {autoTuneError && <p className="mt-2 text-[11px] text-rose-400">{autoTuneError}</p>}
+          </motion.section>
+
+          {/* ── What to unblock ── */}
+          <motion.section variants={itemVariants} className="mt-7">
+            <h2 className="t-section-title">{t.strategies.goalTitle}</h2>
+            <div className="relative mt-3 grid grid-cols-4 border-t border-line">
+              {(() => {
+                const idx = goals.findIndex((g) => g.presetId !== null && selectedStrategyId === g.presetId);
+                return (
+                  <motion.span
+                    aria-hidden
+                    className="pointer-events-none absolute -top-px left-0 h-px w-1/4 bg-sun2"
+                    initial={false}
+                    animate={{ x: `${Math.max(idx, 0) * 100}%`, opacity: idx >= 0 ? 1 : 0 }}
+                    transition={{ type: "spring", stiffness: 420, damping: 38 }}
+                  />
+                );
+              })()}
+              {goals.map((g, i) => {
+                const isCurrent = g.presetId !== null && selectedStrategyId === g.presetId;
+                const missing = g.presetId !== null && !strategies.some((s) => s.id === g.presetId);
+                return (
+                  <button
+                    key={g.key}
+                    aria-pressed={g.presetId ? isCurrent : undefined}
+                    type="button"
+                    disabled={isTransitioning || missing}
+                    onClick={() => {
+                      if (g.presetId) {
+                        onSelectStrategy(g.presetId);
+                        onStartStrategy(g.presetId);
+                      } else {
+                        setIsCustomGateOpen(true);
+                      }
+                    }}
+                    className={`group relative flex items-center justify-between gap-2 py-3.5 pr-4 text-left text-[13px] transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${
+                      i > 0 ? "pl-4 border-l border-line" : ""
+                    } ${isCurrent ? "text-ink bg-gradient-to-b from-sun2/10 to-transparent" : "text-ink3 hover:text-ink hover:bg-white/[0.035]"}`}
+                  >
+                    <span className="truncate">{g.title}</span>
+                    <span
+                      className={`h-[7px] w-[7px] shrink-0 border transition-colors ${
+                        isCurrent ? "bg-sun2 border-sun2" : "border-ink5 group-hover:border-ink3"
+                      }`}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          </motion.section>
+
+          {/* ── Services ── */}
+          <motion.section variants={itemVariants} className="mt-7">
+            <div className="flex items-center justify-between">
+              <h2 className="t-section-title">{t.dashboard.servicesTitle}
+                <span className="ml-2 font-mono text-ink3 tracking-normal">{services.filter(s => s.metric?.status === "operational" || s.metric?.status === "degraded").length}/{services.length}</span>
+              </h2>
               <button
                 type="button"
                 onClick={onRefreshProbes}
                 disabled={isRefreshingProbes}
-                className="flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-control bg-raise/60 hover:bg-hovert border border-line text-ink3 hover:text-ink transition-all cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 text-[11.5px] text-ink4 hover:text-ink transition-colors cursor-pointer disabled:opacity-50"
               >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${isRefreshingProbes ? "animate-spin text-accent" : ""}`}
-                />
-                <span>{t.dashboard.checkBtn}</span>
+                <RefreshCw className={`h-3 w-3 ${isRefreshingProbes ? "animate-spin" : ""}`} />
+                {t.dashboard.checkBtn}
               </button>
             </div>
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-              {renderServiceCard(
-                "YouTube",
-                diagnostics.youtube,
-                <Tv className="h-4 w-4" />,
-                "bg-red-500/10 border-red-500/20 text-red-400",
-                ytHist
-              )}
-              {renderServiceCard(
-                "Discord",
-                diagnostics.discord,
-                <MessageCircle className="h-4 w-4" />,
-                "bg-indigo-500/10 border-indigo-500/20 text-indigo-300",
-                dcHist
-              )}
-              {renderServiceCard(
-                t.dashboard.svcVoice,
-                diagnostics.discord_voice,
-                <Volume2 className="h-4 w-4" />,
-                "bg-violet-500/10 border-violet-500/20 text-violet-300",
-                voiceHist
-              )}
-              {renderServiceCard(
-                "Telegram",
-                diagnostics.telegram,
-                <Send className="h-4 w-4" />,
-                "bg-sky-500/10 border-sky-500/20 text-sky-300",
-                tgHist
-              )}
+            <div className="mt-3 grid grid-cols-4 gap-2">
+              {services.map((s, i) => {
+                const st = s.metric?.status ?? "checking";
+                const word =
+                  st === "operational"
+                    ? t.dashboard.svcWorks
+                    : st === "degraded"
+                    ? t.dashboard.svcSlow
+                    : st === "blocked"
+                    ? t.dashboard.svcDown
+                    : t.dashboard.svcChecking;
+                const dot =
+                  st === "operational"
+                    ? "bg-emerald-400"
+                    : st === "degraded"
+                    ? "bg-amber-400"
+                    : st === "blocked"
+                    ? "bg-rose-400"
+                    : "bg-ink4 animate-pulse";
+                return (
+                  <div key={s.name} className="min-w-0 rounded-xl border border-line bg-card px-3 py-3 transition-colors hover:border-linestrong">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="flex items-center gap-1.5 min-w-0 text-[12px] text-ink2">
+                        {React.createElement([Tv, MessageCircle, Mic, Send][i], { size: 14, className: 'shrink-0 text-ink3', 'aria-hidden': true })}
+                        <span className="truncate" title={s.name}>{s.name}</span>
+                      </span>
+                      <span className={`h-[5px] w-[5px] shrink-0 rounded-full ${dot}`} title={word} />
+                    </div>
+                    <div className="mt-3 font-mono text-[26px] font-light leading-none text-ink tabular-nums">
+                      {s.metric?.latency_ms != null ? (
+                        <>
+                          <AnimatedNumber value={s.metric.latency_ms} />
+                          <span className="ml-1 text-[10px] text-ink5">ms</span>
+                        </>
+                      ) : (
+                        <span className="text-ink5">—</span>
+                      )}
+                    </div>
+                    <div className={`mt-1.5 text-[11px] ${st === "operational" ? "text-emerald-300" : st === "blocked" ? "text-rose-300" : st === "degraded" ? "text-amber-300" : "text-ink3"}`}>{word}</div>
+                    <div className="mt-2">
+                      <Sparkline values={s.hist} width={200} height={18} className="w-full h-auto" />
+                    </div>
+                  </div>
+                );
+              })}
             </div>
-          </motion.div>
+          </motion.section>
 
-          {/* One status card: strategy row, then watchdog + per-app
-              routing side by side (one row instead of two — the simple
-              view must fit 1050×760 without scrolling). */}
-          <motion.div variants={itemVariants} className="t-card p-3.5 space-y-2.5">
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-panel bg-accent-wash border border-accent-line text-accent">
-                <Zap className="h-4 w-4" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-[11px] text-ink4">{t.dashboard.strategyLabel}</div>
-                <div className="text-sm font-semibold text-ink truncate">
-                  {displayStratName}
-                </div>
-              </div>
-              {/* The one gradient CTA in the app (Gemini dawn port):
-                  autopick is the primary action for a plain user, so
-                  it gets the sunrise gradient. Dark text on gold. */}
+          {/* ── Footer notes ── */}
+          <motion.section
+            variants={itemVariants}
+            className="mt-4 flex items-center justify-between gap-6 text-[11.5px] text-ink4"
+          >
+            <span className="truncate">
+              {watchdogOn
+                ? `${t.dashboard.watchdogOnText} · ${t.dashboard.watchdogEvery.replace("{n}", String(watchdogIntervalMinutes))}`
+                : t.dashboard.watchdogOffText}
+            </span>
+            <span className="flex shrink-0 items-center gap-3">
+              <span>{appSplitText}</span>
               <button
                 type="button"
-                onClick={startAutoTune}
-                disabled={isAutoTuning || isTransitioning}
-                className="flex items-center gap-1.5 rounded-control bg-[linear-gradient(135deg,#fde68a_0%,#fbbf24_30%,#f97316_70%,#e2342a_100%)] px-4 py-1.5 text-xs font-semibold text-amber-950 shadow-[0_4px_18px_rgba(249,115,22,0.35)] hover:brightness-110 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-50"
+                onClick={() => setIsAppSplitOpen(true)}
+                className="text-ink2 underline decoration-ink5 underline-offset-4 hover:decoration-ink2 cursor-pointer"
               >
-                {isAutoTuning ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Sparkles className="h-3.5 w-3.5" />
-                )}
-                <span>
-                  {isAutoTuning ? t.diagnostics.autoTuneRunning : t.dashboard.autoTuneBtn}
-                </span>
+                {t.appSplit.configure}
               </button>
-              <button
-                type="button"
-                onClick={() => onNavigateTab("presets")}
-                className="rounded-control px-3 py-1 text-xs font-medium text-ink4 hover:text-ink hover:bg-hovert border border-line transition-all cursor-pointer"
-              >
-                {t.dashboard.changeStrategy}
-              </button>
-            </div>
-            {autoTuneError && (
-              <p className="text-[11px] text-rose-400">{autoTuneError}</p>
-            )}
-
-            <div className="border-t border-line" />
-
-            <div className="grid grid-cols-2 divide-x divide-line">
-              <div className="flex items-center gap-2.5 pr-3">
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-panel bg-raise/60 border border-line text-ink3">
-                  <Eye className="h-4 w-4" />
-                </div>
-                <p className="text-xs text-ink2 leading-snug">
-                  {watchdogOn
-                    ? `${t.dashboard.watchdogOnText} · ${t.dashboard.watchdogEvery.replace(
-                        "{n}",
-                        String(watchdogIntervalMinutes)
-                      )}`
-                    : t.dashboard.watchdogOffText}
-                </p>
-              </div>
-              <div className="flex items-center gap-2.5 pl-3">
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-panel bg-raise/60 border border-line text-ink3">
-                  <AppWindow className="h-4 w-4" />
-                </div>
-                <p className="flex-1 min-w-0 text-xs text-ink2 leading-snug">{appSplitText}</p>
-                <button
-                  type="button"
-                  onClick={() => setIsAppSplitOpen(true)}
-                  className="rounded-control px-2.5 py-1 text-xs font-medium text-ink4 hover:text-ink hover:bg-hovert border border-line transition-all cursor-pointer shrink-0"
-                >
-                  {t.appSplit.configure}
-                </button>
-              </div>
-            </div>
-          </motion.div>
-
-          {telegramToggle}
+            </span>
+          </motion.section>
 
           {autoTuneModal}
           <AppSplitModal
@@ -659,9 +663,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
               void refreshAppSplitSummary();
             }}
           />
-          {/* The expert dashboard has no wizard: going to Expert from
-              here also lands on the presets tab, where the custom
-              profile modal lives. */}
+          <motion.div className="mt-4" variants={itemVariants}><TelegramView variant="dashboard" /></motion.div>
           <CustomConfigGateModal
             isOpen={isCustomGateOpen}
             onClose={() => setIsCustomGateOpen(false)}
@@ -691,29 +693,20 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
         {/* Hero Control Card */}
         <motion.div
           variants={itemVariants}
+          data-on={isRunning}
           className="t-card relative overflow-hidden p-6 md:p-8"
         >
-          {/* ambient glow that warms up when the bypass is on */}
-          <span
-            aria-hidden
-            className={`pointer-events-none absolute -right-16 -top-24 h-72 w-72 rounded-full blur-3xl transition-colors duration-1000 ${
-              isRunning ? "hero-glow-running bg-emerald-500/[0.13]" : "bg-accent/[0.09]"
-            }`}
-          />
-          <span
-            aria-hidden
-            className="pointer-events-none absolute inset-x-10 top-0 h-px bg-gradient-to-r from-transparent via-accent-line to-transparent"
-          />
+          <span aria-hidden className="hero-sky">
+            <span className="hero-sky-base" />
+          </span>
           <div className="relative flex flex-col md:flex-row md:items-center justify-between gap-8">
             {/* Status and Active Info */}
             <div className="space-y-4 max-w-xl">
               {statusPill}
 
               <h1
-                className={`text-3xl md:text-[2.6rem] font-extrabold tracking-tight leading-none ${
-                  isRunning
-                    ? "hero-title-running bg-gradient-to-r from-emerald-300 via-emerald-400 to-teal-300 bg-clip-text text-transparent"
-                    : "text-ink"
+                className={`text-3xl md:text-[2.4rem] font-semibold tracking-[-0.035em] leading-[1.05] ${
+                  isRunning ? "hero-title-running bg-clip-text text-transparent" : "text-ink"
                 }`}
               >
                 {heroHeadline}
@@ -754,7 +747,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
 
           {/* Tunnel mode: status only — the controls live on the
               presets tab now (redesign stage 3). */}
-          <div className="mt-5 pt-4 border-t border-line flex items-center justify-between gap-3">
+          <div className="relative mt-5 pt-4 border-t border-line flex items-center justify-between gap-3">
             <div className="text-xs text-ink3 min-w-0">
               <span className="font-semibold text-ink">
                 {t.presetsTab.tunnelModeLine}:{" "}
@@ -789,7 +782,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
           {/* YouTube Probe Card */}
           <div className="t-card p-4 flex items-center justify-between hover-lift">
             <div className="flex items-center gap-3.5">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-panel bg-red-500/10 border border-red-500/20 text-red-400">
+              <div className="flex h-5 w-5 shrink-0 items-center justify-center text-ink4">
                 <Tv className="h-5 w-5" />
               </div>
               <div>
@@ -825,7 +818,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
           {/* Discord Voice & Gateway Probe Card */}
           <div className="t-card p-4 flex items-center justify-between hover-lift">
             <div className="flex items-center gap-3.5">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-panel bg-accent-wash border border-accent-line text-accent">
+              <div className="flex h-5 w-5 shrink-0 items-center justify-center text-ink4">
                 <Mic className="h-5 w-5" />
               </div>
               <div>
@@ -858,8 +851,6 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
             </div>
           </div>
         </motion.div>
-
-        {telegramToggle}
 
         {/* Camouflage transports (self-contained section) */}
         <motion.div variants={itemVariants}>
@@ -931,6 +922,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
             </p>
           </div>
         </motion.div>
+        <motion.div variants={itemVariants}><TelegramView variant="dashboard" /></motion.div>
       </motion.div>
     );
   }

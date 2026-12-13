@@ -164,6 +164,8 @@ export interface Translations {
     /** Simple view: one-line pointer above the strategy rows. */
     simpleHint: string;
     goalTitle: string;
+    findPreset: string;
+    clearSearch: string;
     goalSubtitle: string;
     goalYoutube: string;
     goalYoutubeDesc: string;
@@ -616,6 +618,28 @@ export interface Translations {
     expertOnHint: string;
     expertOff: string;
     expertOffHint: string;
+  };
+  theme: {
+    title: string;
+    desc: string;
+    pick: string;
+    dawn: string;
+    dawnDesc: string;
+    dusk: string;
+    duskDesc: string;
+    aurora: string;
+    auroraDesc: string;
+    ocean: string;
+    oceanDesc: string;
+    sakura: string;
+    sakuraDesc: string;
+    graphite: string;
+    graphiteDesc: string;
+    statusOn: string;
+    statusOff: string;
+    statusBusy: string;
+    uptime: string;
+    dismiss: string;
   };
   settingsTab: {
     systemSection: string;

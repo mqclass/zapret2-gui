@@ -36,9 +36,9 @@ export const GoalPicker: React.FC<GoalPickerProps> = React.memo(
     const { t } = useI18n();
 
     return (
-      <div className={`t-card ${compact ? "p-4" : "p-5"}`}>
-        <div className="mb-3">
-          <h2 className="text-sm font-semibold text-ink">{t.strategies.goalTitle}</h2>
+      <div className={`t-card ${compact ? "p-3.5" : "p-5"}`}>
+        <div className={compact ? "mb-2.5 px-0.5" : "mb-3"}>
+          <h2 className="t-section-title">{t.strategies.goalTitle}</h2>
           {/* Compact (dashboard hero, simple presets): the tiles are
               self-explanatory, the subtitle is vertical noise. */}
           {!compact && (
@@ -101,17 +101,19 @@ export const GoalPicker: React.FC<GoalPickerProps> = React.memo(
                   }
                 }}
                 onMouseMove={handleSpotlightMove}
-                className={`spotlight-card group flex flex-col ${
-                  compact ? "gap-1.5 p-3" : "gap-2 p-3.5"
+                className={`spotlight-card group flex ${
+                  compact ? "flex-row items-center gap-2.5 px-2.5 py-2.5" : "flex-col gap-2 p-3.5"
                 } rounded-panel border text-left transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 ${
                   isCurrent
-                    ? "border-accent-line bg-accent-wash shadow-glow"
+                    ? "border-accent-line bg-accent-wash"
                     : "border-line bg-cardin hover:border-linestrong hover:bg-raise"
                 }`}
               >
-                <g.icon className={`h-5 w-5 ${g.tint}`} />
+                <span className="flex items-center justify-between">
+                  <g.icon className="h-4 w-4 text-ink4 group-hover:text-ink2 transition-colors" strokeWidth={1.6} />
+                </span>
                 <div>
-                  <div className="text-xs font-semibold text-ink flex items-center gap-1.5">
+                  <div className="text-[12.5px] font-semibold text-ink flex items-center gap-1.5">
                     {g.title}
                     {isCurrent && (
                       <span className="t-badge t-badge-accent">

@@ -40,6 +40,8 @@ import {
   currentAccentFill,
   writeDraftAccent,
 } from "../../utils/accent";
+import { ThemePicker } from "../ThemePicker";
+import { useTheme } from "../../utils/theme";
 
 /** External links opened via the opener plugin (L-2). The capability allowlist
  *  restricts this to https://github.com/* — no webview navigation is enabled. */
@@ -154,6 +156,9 @@ engineDebug,
     updateInfo,
   }) => {
     const { language, setLanguage, t } = useI18n();
+    // Subscribed so the accent swatches re-evaluate the theme default
+    // (currentAccentFill) right after a theme switch.
+    useTheme();
     const [slate, setSlate] = React.useState(() => document.documentElement.dataset.design === "v2");
     const designSwitch = (
       <button type="button" role="switch" aria-checked={slate}
@@ -405,10 +410,11 @@ engineDebug,
       return (
         <div className="space-y-3 max-w-4xl">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <ThemePicker className="lg:col-span-2 stagger-item" />
             {/* Accent color — full width */}
             <div className="t-card p-3 space-y-2 lg:col-span-2 stagger-item" style={{ "--stagger-i": 0 } as React.CSSProperties}>
               <div className="flex items-center gap-3">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-panel bg-gradient-to-br from-accent-fill/20 to-accent-fill/5 border border-accent-line text-accent">
+                <div className="flex h-5 w-5 shrink-0 items-center justify-center text-ink4">
                   <Palette className="h-4 w-4" />
                 </div>
                 <h3 className="text-xs font-semibold text-ink">{t.settingsTab.accentTitle}</h3>
@@ -455,7 +461,7 @@ engineDebug,
                   value={customDraft ?? currentFill}
                   onChange={(e) => handleCustomColorChange(e.target.value)}
                   onBlur={() => flushCustomAccentSave()}
-                  className="h-6 w-9 shrink-0 cursor-pointer rounded-control border border-line bg-transparent p-0.5"
+                  className="accent-picker h-6 w-9 shrink-0 cursor-pointer rounded-control"
                 />
                 <span className="font-medium">{t.settingsTab.accentCustom}</span>
               </label>
@@ -467,7 +473,7 @@ engineDebug,
                 not fit a third of a half-width card and truncated. */}
             <div className="t-card p-3 flex flex-col stagger-item" style={{ "--stagger-i": 1 } as React.CSSProperties}>
               <div className="flex items-center gap-3">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-panel bg-gradient-to-br from-accent-fill/20 to-accent-fill/5 border border-accent-line text-accent">
+                <div className="flex h-5 w-5 shrink-0 items-center justify-center text-ink4">
                   <Globe className="h-4 w-4" />
                 </div>
                 <h3 className="text-xs font-semibold text-ink">{t.settingsTab.languageSection}</h3>
@@ -500,7 +506,7 @@ engineDebug,
             <div className="t-card p-3 space-y-2 stagger-item" style={{ "--stagger-i": 1 } as React.CSSProperties}>
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-panel bg-gradient-to-br from-accent-fill/20 to-accent-fill/5 border border-accent-line text-accent">
+                  <div className="flex h-5 w-5 shrink-0 items-center justify-center text-ink4">
                     <ShieldCheck className="h-4 w-4" />
                   </div>
                   <h3 className="text-xs font-semibold text-ink truncate">{t.settingsTab.watchdogTitle}</h3>
@@ -565,7 +571,7 @@ engineDebug,
             {/* Updates — full width */}
             <div className="t-card p-3 space-y-2 lg:col-span-2 stagger-item" style={{ "--stagger-i": 2 } as React.CSSProperties}>
               <div className="flex items-center gap-3">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-panel bg-gradient-to-br from-accent-fill/20 to-accent-fill/5 border border-accent-line text-accent">
+                <div className="flex h-5 w-5 shrink-0 items-center justify-center text-ink4">
                   <ArrowDownToLine className="h-4 w-4" />
                 </div>
                 <h3 className="text-xs font-semibold text-ink">{t.update.sectionTitle}</h3>
@@ -1255,6 +1261,8 @@ engineDebug,
           </div>
         </div>
 
+        <ThemePicker className="stagger-item" />
+
         {/* Accent Color Card */}
         <div className="t-card p-5 space-y-3 stagger-item" style={{ "--stagger-i": 2 } as React.CSSProperties}>
           <div className="border-b border-line pb-3">
@@ -1306,7 +1314,7 @@ engineDebug,
               value={customDraft ?? currentAccentFill(accentColor)}
               onChange={(e) => handleCustomColorChange(e.target.value)}
               onBlur={() => flushCustomAccentSave()}
-              className="h-7 w-10 shrink-0 cursor-pointer rounded-control border border-line bg-transparent p-0.5"
+              className="accent-picker h-7 w-10 shrink-0 cursor-pointer rounded-control"
             />
             <span className="font-medium">{t.settingsTab.accentCustom}</span>
           </label>
@@ -1316,7 +1324,7 @@ engineDebug,
         <div className="t-card p-5 space-y-3 stagger-item" style={{ "--stagger-i": 3 } as React.CSSProperties}>
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-panel bg-accent-wash border border-accent-line text-accent">
+              <div className="flex h-5 w-5 shrink-0 items-center justify-center text-ink4">
                 <AppWindow className="h-4 w-4" />
               </div>
               <div>

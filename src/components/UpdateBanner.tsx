@@ -24,7 +24,7 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
   return (
     <div className="flex items-center justify-between gap-3 rounded-panel border border-accent-line bg-accent-wash p-3">
       <div className="flex items-center gap-2.5 min-w-0">
-        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control border border-accent-line bg-card">
+        <div className="flex h-5 w-5 shrink-0 items-center justify-center text-ink4">
           <ArrowDownToLine className="h-4 w-4 text-accent" />
         </div>
         <div className="min-w-0">

@@ -114,8 +114,11 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
     const unlistenPromise = listen<SupervisorState>("tgproxy-state", () => {
       refresh();
     });
-    const timer = setInterval(refresh, 5000);
+    const poll = () => { if (!document.hidden) void refresh(); };
+    const timer = setInterval(poll, 5000);
+    document.addEventListener("visibilitychange", poll);
     return () => {
+      document.removeEventListener("visibilitychange", poll);
       clearInterval(timer);
       unlistenPromise.then((unlisten) => unlisten());
       if (copyTimer.current) window.clearTimeout(copyTimer.current);

@@ -34,7 +34,7 @@ export const CustomConfigGateModal: React.FC<CustomConfigGateModalProps> = ({
       <div className="m-auto w-full max-w-md rounded-card border border-line bg-card p-6 shadow-2xl modal-panel-enter">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-panel bg-amber-500/10 border border-amber-500/25 text-amber-400">
+            <div className="flex h-5 w-5 shrink-0 items-center justify-center text-amber-400">
               <Settings2 className="h-5 w-5" />
             </div>
             <h2 className="text-base font-bold text-ink">{t.strategies.customGateTitle}</h2>

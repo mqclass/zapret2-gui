@@ -517,59 +517,41 @@ impl Supervisor {
         }
     }
 
-    /// Spawns the dedicated Tokio micro-batching worker running every 150 ms.
+    // Idle workers sleep on the channel. The deadline starts at the first
+    // entry and never moves, even under a continuous stream of messages.
+    async fn read_log_batch(rx: &mut Receiver<LogEntry>, batch: &mut Vec<LogEntry>) -> bool {
+        batch.clear();
+        let Some(first) = rx.recv().await else { return false };
+        batch.push(first);
+        let deadline = tokio::time::sleep(Duration::from_millis(BATCH_FLUSH_INTERVAL_MS));
+        tokio::pin!(deadline);
+        while batch.len() < 100 {
+            tokio::select! {
+                biased;
+                _ = &mut deadline => break,
+                entry = rx.recv() => match entry {
+                    Some(entry) => batch.push(entry),
+                    None => break,
+                }
+            }
+        }
+        true
+    }
+
     fn spawn_micro_batching_worker(&self, mut log_rx: Receiver<LogEntry>) {
         let ring_buffer = self.ring_buffer.clone();
         let sink = self.sink.clone();
 
         tokio::spawn(async move {
-            let mut ticker = interval(Duration::from_millis(BATCH_FLUSH_INTERVAL_MS));
-            let mut pending_batch: Vec<LogEntry> = Vec::new();
-
-            loop {
-                tokio::select! {
-                    _ = ticker.tick() => {
-                        if !pending_batch.is_empty() {
-                            let batch_to_emit = std::mem::take(&mut pending_batch);
-
-                            // Append to in-memory Ring Buffer
-                            {
-                                let mut buffer = ring_buffer.lock();
-                                for entry in &batch_to_emit {
-                                    if buffer.len() >= MAX_LOG_CAPACITY {
-                                        buffer.pop_front();
-                                    }
-                                    buffer.push_back(entry.clone());
-                                }
-                            }
-
-                            // Emit batch to the installed sink
-                            sink.emit_log_batch(&batch_to_emit);
-                        }
-                    }
-                    entry = log_rx.recv() => {
-                        match entry {
-                            Some(entry) => {
-                                pending_batch.push(entry);
-                                // If batch is getting large, flush early to prevent memory spike
-                                if pending_batch.len() >= 100 {
-                                    let batch_to_emit = std::mem::take(&mut pending_batch);
-                                    {
-                                        let mut buffer = ring_buffer.lock();
-                                        for e in &batch_to_emit {
-                                            if buffer.len() >= MAX_LOG_CAPACITY {
-                                                buffer.pop_front();
-                                            }
-                                            buffer.push_back(e.clone());
-                                        }
-                                    }
-                                    sink.emit_log_batch(&batch_to_emit);
-                                }
-                            }
-                            None => break,
-                        }
-                    }
+            let mut batch = Vec::with_capacity(100);
+            while Self::read_log_batch(&mut log_rx, &mut batch).await {
+                {
+                    let mut buffer = ring_buffer.lock();
+                    let overflow = (buffer.len() + batch.len()).saturating_sub(MAX_LOG_CAPACITY);
+                    buffer.drain(..overflow);
+                    buffer.extend(batch.iter().cloned());
                 }
+                sink.emit_log_batch(&batch);
             }
         });
     }
@@ -3667,6 +3649,22 @@ impl Supervisor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn log_batches_preserve_order_and_flush_on_close() {
+        let (tx, mut rx) = channel(105);
+        for timestamp in 0..105 {
+            tx.try_send(LogEntry { timestamp, level: "info".into(), message: String::new() }).unwrap();
+        }
+        drop(tx);
+        let mut batch = Vec::new();
+        let mut received = Vec::new();
+        while Supervisor::read_log_batch(&mut rx, &mut batch).await {
+            assert!((1..=100).contains(&batch.len()));
+            received.extend(batch.iter().map(|e| e.timestamp));
+        }
+        assert_eq!(received, (0..105).collect::<Vec<_>>());
+    }
 
     #[test]
     fn test_windivert_in_use_line_classification() {

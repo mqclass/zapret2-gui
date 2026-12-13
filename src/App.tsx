@@ -12,12 +12,15 @@ import {
   ConflictItem,
   SplitTunnelMode,
   AppSettings,
+  ListSyncReport,
   UpdateInfo,
   UpdateProgress,
   UpdatePrefs,
   SidecarStatusView,
 } from "./types";
-import { Sidebar, NavTab } from "./components/Sidebar";
+import { Sidebar, NavTab, NAV_ORDER } from "./components/Sidebar";
+import { ThemeContext, ThemeId, applyTheme, readStoredTheme } from "./utils/theme";
+import { useUiScale, uiScaleStyle } from "./utils/uiScale";
 import { TopBar } from "./components/TopBar";
 import { CommandPalette } from "./components/CommandPalette";
 import { useAutoTune } from "./components/AutoTuneModal";
@@ -47,11 +50,32 @@ const DiagnosticsLogsView = React.lazy(() => import("./components/views/Diagnost
 const SettingsView = React.lazy(() => import("./components/views/SettingsView").then(m => ({ default: m.SettingsView })));
 
 const EXPERT_MODE_STORAGE_KEY = "zapret2.expert_mode";
+const LOG_LIMIT = 1000;
+function appendLogs(previous: LogEntry[], incoming: LogEntry[]) {
+  if (incoming.length >= LOG_LIMIT) return incoming.slice(-LOG_LIMIT);
+  return previous.slice(Math.max(0, previous.length + incoming.length - LOG_LIMIT)).concat(incoming);
+}
+
+const EASE_OUT = [0.22, 1, 0.36, 1] as const;
+const pageVariants = {
+  enter: (dir: number) => ({ opacity: 0, y: dir * 22 }),
+  center: { opacity: 1, y: 0, transition: { duration: 0.42, ease: EASE_OUT } },
+  exit: (dir: number) => ({ opacity: 0, y: dir * -10, transition: { duration: 0.14, ease: "easeIn" as const } }),
+};
 
 const AppContent: React.FC = () => {
   const { t } = useI18n();
 
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
+  // Page transitions slide the way the sidebar moves: down the list →
+  // the new page comes from below, up the list → from above.
+  const lastTabRef = useRef<NavTab>(activeTab);
+  const tabDirRef = useRef(1);
+  if (lastTabRef.current !== activeTab) {
+    tabDirRef.current = NAV_ORDER.indexOf(activeTab) >= NAV_ORDER.indexOf(lastTabRef.current) ? 1 : -1;
+    lastTabRef.current = activeTab;
+  }
+  const tabDir = tabDirRef.current;
   // Shell view mode (Простой вид / Эксперт). Stage 1 of the redesign:
   // the flag only lives in the shell and is handed to the views; what it
   // shows/hides inside each view lands in later stages. Persisted in
@@ -85,6 +109,14 @@ const AppContent: React.FC = () => {
       if ((e.ctrlKey || e.metaKey) && e.code === "KeyK") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+        return;
+      }
+      // Ctrl+1…5 jumps between the sidebar screens (shown in the
+      // nav tooltips). e.code again, so it works on any layout.
+      const m = /^Digit([1-5])$/.exec(e.code);
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && m) {
+        e.preventDefault();
+        setActiveTab(NAV_ORDER[Number(m[1]) - 1]);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -286,6 +318,28 @@ const AppContent: React.FC = () => {
     return run;
   }, []);
 
+  // ---- Theme ------------------------------------------------------------
+  // Picking a theme clears a custom accent override so the theme shows
+  // as designed; the accent picker in settings can re-tint it after.
+  const [theme, setThemeState] = useState<ThemeId>(() => readStoredTheme());
+  const accentColorRef = useRef(accentColor);
+  accentColorRef.current = accentColor;
+  const handleThemeChange = useCallback(
+    (id: ThemeId) => {
+      applyTheme(id, true);
+      setThemeState(id);
+      if (accentColorRef.current !== null) {
+        void handleAccentChange(null).catch(() => {});
+      }
+    },
+    [handleAccentChange]
+  );
+  const themeCtx = React.useMemo(
+    () => ({ theme, setTheme: handleThemeChange }),
+    [theme, handleThemeChange]
+  );
+  const uiScale = useUiScale();
+
   // ---- Self-update ----------------------------------------------------
 
   /**
@@ -428,9 +482,6 @@ const AppContent: React.FC = () => {
       } else if (/RELEASE_CHANGED/.test(raw)) {
         msg = t.update.releaseChanged;
       } else if (/NETWORK:/.test(raw)) {
-        // Backend prefixes every connectivity failure with NETWORK: (see
-        // updater.rs). Show a human sentence; the raw reqwest text stays
-        // in the console.error below for diagnostics.
         msg = t.update.networkFailed;
       } else {
         msg =
@@ -552,33 +603,23 @@ const AppContent: React.FC = () => {
   // Monotonic client-side ids for stable React keys (backend entries have none).
   const logSeqRef = useRef(0);
   const assignLogIds = useCallback((entries: LogEntry[]): LogEntry[] => {
-    return entries.map((e) =>
+    return entries.slice(-LOG_LIMIT).map((e) =>
       e.id != null ? e : { ...e, id: logSeqRef.current++ }
     );
   }, []);
 
-  // Flush pending log items to state every 200ms
-  useEffect(() => {
-    const timer = setInterval(() => {
-      if (pendingLogsRef.current.length > 0) {
-        const chunk = pendingLogsRef.current;
-        pendingLogsRef.current = [];
-        const withIds = assignLogIds(chunk);
-        setLogs((prev) => {
-          const next = [...prev, ...withIds];
-          if (next.length > 1000) {
-            return next.slice(next.length - 1000);
-          }
-          return next;
-        });
-      }
-    }, 200);
-
-    return () => clearInterval(timer);
-  }, [assignLogIds]);
-
   // Initial data loading and event subscriptions
   useEffect(() => {
+    let disposed = false;
+    let flushTimer: number | undefined;
+    const flush = () => {
+      window.clearTimeout(flushTimer);
+      flushTimer = undefined;
+      if (document.hidden || !pendingLogsRef.current.length) return;
+      const batch = assignLogIds(pendingLogsRef.current);
+      pendingLogsRef.current = [];
+      setLogs(prev => appendLogs(prev, batch));
+    };
     // 1. Initial full status query
     invoke<SystemStatusResponse>("get_system_status")
       .then((res) => {
@@ -685,13 +726,15 @@ setEngineDebug(cfg.engine_debug ?? false);
     // 3. Initial logs query
     invoke<LogEntry[]>("get_logs")
       .then((initialLogs) => {
-        setLogs(assignLogIds(initialLogs));
+        if (!disposed) setLogs(assignLogIds(initialLogs));
       })
       .catch((err) => console.error("Failed to fetch initial logs:", err));
 
     // 4. Listen for micro-batched logs from Rust supervisor and buffer them
     const unlistenLogsPromise = listen<LogEntry[]>("log-batch", (event) => {
-      pendingLogsRef.current.push(...event.payload);
+      if (disposed || !event.payload.length) return;
+      pendingLogsRef.current = appendLogs(pendingLogsRef.current, event.payload);
+      if (!document.hidden && flushTimer === undefined) flushTimer = window.setTimeout(flush, 200);
     });
 
     // 5. Listen for supervisor state transitions
@@ -715,9 +758,13 @@ setEngineDebug(cfg.engine_debug ?? false);
 
     // Lightweight heartbeat: supervisor state + elevation only (no process snapshot).
     // Conflict scanning is expensive (full process enumeration) — poll it rarely.
-    const heartbeat = setInterval(() => {
+    let polling = false;
+    const pollStatus = () => {
+      if (document.hidden || polling || disposed) return;
+      polling = true;
       invoke<SupervisorStatusResponse>("get_supervisor_status")
         .then((res) => {
+          if (disposed) return;
           setIsElevated(res.is_elevated);
           setAdminGateApplicable(res.admin_gate_applicable);
           setStatus((prev) => {
@@ -728,13 +775,25 @@ setEngineDebug(cfg.engine_debug ?? false);
             if (prev.state === "starting" && res.supervisor.state === "stopped") {
               return prev;
             }
-            return res.supervisor;
+            const next = res.supervisor;
+            const keys = Object.keys(next) as (keyof typeof next)[];
+            return keys.length === Object.keys(prev).length && keys.every(key => prev[key] === next[key]) ? prev : next;
           });
         })
-        .catch(() => {});
-    }, 2500);
+        .catch(() => {})
+        .finally(() => { polling = false; });
+    };
+    const heartbeat = setInterval(pollStatus, 2500);
+    const onVisibility = () => {
+      if (!document.hidden) {
+        flush();
+        pollStatus();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
 
     const conflictsTimer = setInterval(() => {
+      if (document.hidden) return;
       invoke<ConflictItem[]>("scan_conflicts")
         .then((res) => {
           setConflicts(res || []);
@@ -743,6 +802,10 @@ setEngineDebug(cfg.engine_debug ?? false);
     }, 60000);
 
     return () => {
+      disposed = true;
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.clearTimeout(flushTimer);
+      pendingLogsRef.current = [];
       clearInterval(heartbeat);
       clearInterval(conflictsTimer);
       unlistenLogsPromise.then((unlisten) => unlisten());
@@ -1068,7 +1131,7 @@ setEngineDebug(cfg.engine_debug ?? false);
           message: `Terminated ${count} orphaned winws2.exe process(es)`,
         };
         setSuccessAlert(`${t.alerts.strayTerminated} ${count}`);
-        setLogs((prev) => [...prev, entry]);
+        setLogs((prev) => appendLogs(prev, [entry]));
       }
     } catch (err: any) {
       console.error("Failed to kill stray processes:", err);
@@ -1126,9 +1189,11 @@ setEngineDebug(cfg.engine_debug ?? false);
   }, [selectedStrategyId, t.alerts.configDeleted]);
 
   return (
+    <ThemeContext.Provider value={themeCtx}>
     <div
       data-engine={status.state === "running" ? "on" : "off"}
-      className="app-bg flex h-screen w-screen overflow-hidden font-sans text-ink select-none gap-3 p-3"
+      style={uiScaleStyle(uiScale)}
+      className="app-bg flex h-screen w-screen overflow-hidden font-sans text-ink select-none"
     >
       {/* Sidebar Navigation — floating frosted panel */}
       <Sidebar
@@ -1139,10 +1204,11 @@ setEngineDebug(cfg.engine_debug ?? false);
         isElevated={isElevated}
         expertMode={expertMode}
         onExpertModeChange={handleExpertModeChange}
+        uptimeSecs={status.uptime_secs}
       />
 
       {/* Main Content Area — floating panel */}
-      <div className="panel-float glass-bar flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+      <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
         {/* Top Header Bar */}
         <div className="relative z-50">
           <TopBar
@@ -1160,14 +1226,15 @@ setEngineDebug(cfg.engine_debug ?? false);
         </div>
 
         {/* Scrollable View Area — crossfade/slide between tabs */}
-        <AnimatePresence mode="wait">
+        <AnimatePresence mode="wait" custom={tabDir}>
         <motion.main
           key={activeTab}
-          initial={{ opacity: 0, y: 14 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -8, transition: { duration: 0.13, ease: "easeIn" } }}
-          transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
-          className="relative z-10 flex-1 overflow-y-auto px-6 py-5 space-y-4"
+          custom={tabDir}
+          variants={pageVariants}
+          initial="enter"
+          animate="center"
+          exit="exit"
+          className={`${activeTab === "dashboard" ? "" : "page-enter "}relative z-10 flex-1 overflow-y-auto px-8 py-6 space-y-4`}
         >
           <ErrorBoundary key={activeTab} label={activeTab}>
           {/* Conflicting Software Warning Banner */}
@@ -1191,41 +1258,6 @@ setEngineDebug(cfg.engine_debug ?? false);
                 onDismiss={handleDismissUpdate}
               />
             )}
-
-          {/* Error Alert Banner */}
-          {errorAlert && (
-            <div className="flex items-start justify-between rounded-panel border border-rose-500/30 bg-rose-500/10 p-4 text-rose-300 backdrop-blur-md">
-              <div className="flex items-start gap-2.5">
-                <AlertCircle className="h-5 w-5 shrink-0 text-rose-400 mt-0.5" />
-                <div className="text-xs">
-                  <div className="font-semibold text-rose-200">{t.alerts.faultTitle}</div>
-                  <div className="mt-0.5 leading-relaxed">{errorAlert}</div>
-                </div>
-              </div>
-              <button
-                onClick={() => setErrorAlert(null)}
-                className="text-rose-400 hover:text-rose-200 transition-colors cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          )}
-
-          {/* Success Alert Banner */}
-          {successAlert && (
-            <div className="flex items-start justify-between rounded-panel border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-emerald-300 backdrop-blur-md">
-              <div className="flex items-center gap-2.5 text-xs">
-                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
-                <span className="font-medium">{successAlert}</span>
-              </div>
-              <button
-                onClick={() => setSuccessAlert(null)}
-                className="text-emerald-400 hover:text-emerald-200 transition-colors cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          )}
 
           <React.Suspense fallback={<div role="status" className="p-6 text-center text-ink3">…</div>}>
           {activeTab === "dashboard" && (
@@ -1356,37 +1388,113 @@ engineDebug={engineDebug}
         </AnimatePresence>
       </div>
 
-      {/* Admin gate: shown when the app runs without Administrator privileges */}
-      {showAdminGate && (
-        <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-amber-500/30 bg-card p-6 shadow-2xl">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/10">
-                <ShieldAlert className="h-5 w-5 text-amber-400" />
+      {/* Toasts: errors and confirmations float bottom-right instead of
+          pushing the page content down. Same state, same timeouts. */}
+      <div className="pointer-events-none fixed bottom-5 right-5 z-[150] flex flex-col items-end gap-2.5">
+        <AnimatePresence initial={false}>
+          {errorAlert && (
+            <motion.div
+              key="err"
+              layout
+              initial={{ opacity: 0, y: 16, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, x: 40, transition: { duration: 0.18 } }}
+              transition={{ type: "spring", stiffness: 420, damping: 32 }}
+              className="t-toast !border-rose-500/30"
+              role="alert"
+            >
+              <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-rose-500/15 text-rose-300">
+                <AlertCircle className="h-4 w-4" />
+              </span>
+              <div className="min-w-0 flex-1 text-xs">
+                <div className="font-semibold text-ink">{t.alerts.faultTitle}</div>
+                <div className="mt-0.5 leading-relaxed text-ink3 break-words select-text">{errorAlert}</div>
               </div>
-              <h2 className="text-base font-bold text-white">{t.adminGate.title}</h2>
+              <button
+                onClick={() => setErrorAlert(null)}
+                className="shrink-0 rounded-md p-1 text-ink4 hover:text-ink hover:bg-white/5 transition-colors cursor-pointer"
+                aria-label={t.theme.dismiss}
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </motion.div>
+          )}
+          {successAlert && (
+            <motion.div
+              key="ok"
+              layout
+              initial={{ opacity: 0, y: 16, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, x: 40, transition: { duration: 0.18 } }}
+              transition={{ type: "spring", stiffness: 420, damping: 32 }}
+              className="t-toast !border-emerald-500/25"
+              role="status"
+            >
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-300">
+                <CheckCircle2 className="h-4 w-4" />
+              </span>
+              <div className="min-w-0 flex-1 self-center text-xs font-medium leading-relaxed text-ink2">
+                {successAlert}
+              </div>
+              <button
+                onClick={() => setSuccessAlert(null)}
+                className="shrink-0 rounded-md p-1 text-ink4 hover:text-ink hover:bg-white/5 transition-colors cursor-pointer"
+                aria-label={t.theme.dismiss}
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+
+      {/* Admin gate: shown when the app runs without Administrator privileges */}
+      <AnimatePresence>
+      {showAdminGate && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          className="fixed inset-0 z-[200] flex items-center justify-center bg-black/70 p-4 backdrop-blur-md"
+        >
+          <motion.div
+            initial={{ opacity: 0, y: 16, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 8, scale: 0.98 }}
+            transition={{ type: "spring", stiffness: 380, damping: 30 }}
+            className="relative w-full max-w-md overflow-hidden rounded-[22px] border border-linestrong bg-raise p-7 shadow-pop"
+          >
+            <span
+              aria-hidden
+              className="pointer-events-none absolute -top-24 left-1/2 h-48 w-72 -translate-x-1/2 rounded-full blur-3xl"
+              style={{ background: "rgba(251,191,36,0.16)" }}
+            />
+            <div className="relative flex flex-col items-center text-center">
+              <div className="flex h-14 w-14 items-center justify-center rounded-full border border-amber-400/30 bg-amber-400/10">
+                <ShieldAlert className="h-6 w-6 text-amber-300" />
+              </div>
+              <h2 className="mt-4 font-display text-lg font-semibold text-ink">{t.adminGate.title}</h2>
+              <p className="mt-2.5 text-[13px] leading-relaxed text-ink3">{t.adminGate.message}</p>
             </div>
-            <p className="mt-3 text-sm leading-relaxed text-slate-300">
-              {t.adminGate.message}
-            </p>
-            <div className="mt-5 flex flex-col gap-2">
+            <div className="relative mt-6 flex flex-col gap-2">
               <button
                 onClick={handleRelaunchElevated}
-                className="flex h-10 items-center justify-center gap-2 rounded-xl bg-amber-500/90 px-4 text-sm font-semibold text-black transition-colors hover:bg-amber-400 cursor-pointer"
+                className="flex h-11 items-center justify-center gap-2 rounded-[12px] bg-gradient-to-b from-amber-300 to-amber-500 px-4 text-sm font-semibold text-black shadow-[0_8px_30px_-8px_rgba(251,191,36,0.6)] transition-all hover:brightness-110 active:scale-[0.98] cursor-pointer"
               >
                 <ShieldAlert className="h-4 w-4" />
                 {t.adminGate.relaunch}
               </button>
               <button
                 onClick={() => setShowAdminGate(false)}
-                className="flex h-9 items-center justify-center rounded-xl border border-white/10 bg-white/[0.03] px-4 text-sm font-medium text-slate-300 transition-colors hover:bg-white/[0.07] cursor-pointer"
+                className="flex h-10 items-center justify-center rounded-[12px] px-4 text-[13px] font-medium text-ink4 transition-colors hover:text-ink hover:bg-white/[0.05] cursor-pointer"
               >
                 {t.adminGate.continueAnyway}
               </button>
             </div>
-          </div>
-        </div>
+          </motion.div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       {/* Update confirmation / progress dialog */}
       {updateDialogOpen && updateInfo && (
@@ -1426,6 +1534,7 @@ engineDebug={engineDebug}
       />
       {paletteAutoTune.autoTuneModal}
     </div>
+    </ThemeContext.Provider>
   );
 };
 

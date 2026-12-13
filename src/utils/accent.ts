@@ -16,6 +16,8 @@
  * to the red rim instead).
  */
 
+import { currentThemeFill } from "./theme";
+
 export interface Rgb {
   r: number;
   g: number;
@@ -195,9 +197,9 @@ export function applyAccent(fillHex: string | null): boolean {
   return true;
 }
 
-/** The fill hex currently in effect: stored override or the built-in sunrise. */
+/** The fill hex currently in effect: stored override or the active theme's own accent. */
 export function currentAccentFill(stored: string | null | undefined): string {
-  return stored ?? DEFAULT_ACCENT_FILL;
+  return stored ?? (typeof document !== "undefined" ? currentThemeFill() : DEFAULT_ACCENT_FILL);
 }
 
 /**

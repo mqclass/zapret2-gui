@@ -38,6 +38,8 @@ export const AUTO_TUNE_CANDIDATES = [
   "tspu-max",
   "extsplit",
   "firstbyte",
+  "prism",
+  "orbit",
   "clone",
   "syndata",
   "ipfrag",

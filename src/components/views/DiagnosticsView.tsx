@@ -138,7 +138,7 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(
         {variant === "simple" ? (
           <div className="flex items-center justify-between gap-3 rounded-panel border border-warnline bg-warnwash p-3">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-panel bg-amber-500/10 border border-amber-500/25 text-amber-400">
+              <div className="flex h-5 w-5 shrink-0 items-center justify-center text-amber-400">
                 <Wrench className="h-4 w-4" />
               </div>
               <div className="min-w-0">
@@ -160,7 +160,7 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(
         ) : (
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-panel border border-warnline bg-warnwash p-4 stagger-item" style={{ "--stagger-i": 0 } as React.CSSProperties}>
             <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-panel bg-amber-500/10 border border-amber-500/25 text-amber-400">
+              <div className="flex h-5 w-5 shrink-0 items-center justify-center text-amber-400">
                 <Wrench className="h-4 w-4" />
               </div>
               <div>
@@ -190,7 +190,7 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(
         {/* Block classifier: why a site does not open (provider side) */}
         <div className="rounded-panel border border-line bg-card p-4 stagger-item" style={{ "--stagger-i": 1 } as React.CSSProperties}>
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-panel bg-accent/10 border border-accent/25 text-accent">
+            <div className="flex h-5 w-5 shrink-0 items-center justify-center text-ink4">
               <HelpCircle className="h-4 w-4" />
             </div>
             <div>

@@ -65,7 +65,7 @@ export const NetworkDoctorModal: React.FC<NetworkDoctorModalProps> = ({
         {/* Header */}
         <div className="flex items-start justify-between border-b border-raise p-5">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-panel bg-gradient-to-tr from-amber-500 to-rose-500 shadow-md shadow-amber-500/20">
+            <div className="flex h-5 w-5 shrink-0 items-center justify-center text-amber-400">
               <Wrench className="h-5 w-5 text-white" />
             </div>
             <div>
@@ -125,7 +125,7 @@ export const NetworkDoctorModal: React.FC<NetworkDoctorModalProps> = ({
             <button
               onClick={handleRunDoctor}
               disabled={isRunning}
-              className="flex items-center gap-2.5 rounded-panel bg-gradient-to-r from-amber-500 to-rose-600 px-6 py-3 font-semibold text-sm text-white shadow-lg shadow-amber-500/20 hover:from-amber-400 hover:to-rose-500 active:scale-95 transition-all cursor-pointer disabled:opacity-50"
+              className="flex items-center gap-2.5 rounded-panel bg-ink px-6 py-3 font-medium text-sm text-app hover:bg-accent-soft transition-all cursor-pointer disabled:opacity-50"
             >
               {isRunning ? (
                 <>

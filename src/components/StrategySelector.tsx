@@ -16,6 +16,8 @@ import {
   Layers,
   Cpu,
   Wrench,
+  Search,
+  X,
 } from "lucide-react";
 import { useI18n } from "../i18n";
 import { handleSpotlightMove } from "./SpotlightCard";
@@ -73,6 +75,16 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
     const isSimple = variant === "simple";
 
     const [activeTab, setActiveTab] = useState<TabType>("flowseal");
+    const [query, setQuery] = useState("");
+    const search = query.trim().toLowerCase();
+    const matches = React.useMemo(() => {
+      if (!search) return strategies;
+      const words = search.split(/\s+/);
+      return strategies.filter(s => {
+        const text = [s.name, s.id, s.description, s.filename, s.engine].join(" ").toLowerCase();
+        return words.every(word => text.includes(word));
+      });
+    }, [strategies, search]);
     const [isGuideOpen, setIsGuideOpen] = useState(false);
     const [isCustomModalOpen, setIsCustomModalOpen] = useState(false);
     const [isCustomGateOpen, setIsCustomGateOpen] = useState(false);
@@ -88,7 +100,8 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
       return strat.description || t.strategies.friendlyCustom;
     };
 
-    const filteredStrategies = strategies.filter((strat) => {
+    const filteredStrategies = matches.filter((strat) => {
+      if (search) return true;
       if (activeTab === "all") return true;
       if (activeTab === "flowseal") return strat.category === "flowseal" || strat.engine === "winws";
       if (activeTab === "zapret2") return strat.category === "zapret2" && strat.engine === "winws2";
@@ -128,21 +141,21 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
     const simpleGroups: { label: string; items: LuaStrategy[] }[] = [
       {
         label: t.presetsTab.familyFlowseal,
-        items: strategies.filter((s) => s.category === "flowseal"),
+        items: matches.filter((s) => s.category === "flowseal"),
       },
       {
         label: t.presetsTab.familyZapret2,
-        items: strategies.filter(
+        items: matches.filter(
           (s) => s.category === "zapret2" && !s.id.startsWith("kinlay0-")
         ),
       },
       {
         label: t.presetsTab.familyKinlay0,
-        items: strategies.filter((s) => s.id.startsWith("kinlay0-")),
+        items: matches.filter((s) => s.id.startsWith("kinlay0-")),
       },
       {
         label: t.strategies.tabCustom,
-        items: strategies.filter((s) => s.category === "custom"),
+        items: matches.filter((s) => s.category === "custom"),
       },
     ].filter((g) => g.items.length > 0);
 
@@ -155,19 +168,11 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
     // push the tab over the viewport.) The hidden remainder is one
     // click away in expert mode.
     const SIMPLE_PER_FAMILY = 3;
-    const visibleSimpleGroups = isSimple
+    const visibleSimpleGroups = isSimple && !search
       ? simpleGroups.map((g) => {
-          const shown = g.items.slice(0, SIMPLE_PER_FAMILY);
-          const mustShow = [...new Set([activeStrategyId, selectedStrategyId])].filter(
-            (id): id is string =>
-              id !== null && !shown.some((s) => s.id === id),
-          );
-          mustShow.forEach((id, k) => {
-            const extra = g.items.find((s) => s.id === id);
-            if (extra && k < shown.length) {
-              shown[shown.length - 1 - k] = extra;
-            }
-          });
+          const pinned = g.items.filter(s => s.id === activeStrategyId || s.id === selectedStrategyId);
+          const rest = g.items.filter(s => !pinned.includes(s)).slice(0, SIMPLE_PER_FAMILY - pinned.length);
+          const shown = g.items.filter(s => pinned.includes(s) || rest.includes(s));
           return { ...g, items: shown };
         })
       : simpleGroups;
@@ -352,13 +357,22 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
           </div>
         </div>
 
+        <div className="mb-3 flex items-center gap-2 rounded-control border border-line bg-cardin px-3 py-2 text-ink4 focus-within:border-accent-line">
+          <Search size={15} aria-hidden />
+          <input type="text" value={query} onChange={e => setQuery(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Escape') setQuery(''); }}
+            aria-label={t.strategies.findPreset} placeholder={t.strategies.findPreset}
+            className="min-w-0 flex-1 bg-transparent text-xs text-ink placeholder:text-ink4" />
+          {search && <span role="status" className="font-mono text-[10px]">{matches.length}/{strategies.length}</span>}
+          {query && <button type="button" onClick={() => setQuery('')} aria-label={t.strategies.clearSearch} className="cursor-pointer hover:text-ink"><X size={15} /></button>}
+        </div>
         {isSimple ? (
           <div className="space-y-3">
             {/* One orienting line instead of per-strategy descriptions
                 (rejected in stage 3): the auto-pick lives on the main
                 tab, so the hint points there. */}
             <p className="text-[11px] text-ink4 leading-snug px-1">
-              {t.strategies.simpleHint}
+              {matches.length ? t.strategies.simpleHint : t.strategies.noStrategiesInTab}
             </p>
             {/* No family headers here: "Flowseal" / "zapret2" / "Набор
                 kinlay0" mean nothing to an ordinary user, and the
@@ -386,7 +400,7 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
         ) : (
           <>
         {/* Category Tabs */}
-        <div className="flex items-center gap-1.5 border-b border-line pb-3 mb-4 overflow-x-auto text-xs">
+        {!search && <div className="flex items-center gap-1.5 border-b border-line pb-3 mb-4 overflow-x-auto text-xs">
           <button
             type="button"
             onClick={() => setActiveTab("flowseal")}
@@ -435,7 +449,7 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
             <Layers className="h-3.5 w-3.5 text-ink4" />
             <span>{t.strategies.tabAll}</span>
           </button>
-        </div>
+        </div>}
 
         {/* Strategies Cards Grid */}
         {filteredStrategies.length === 0 ? (
@@ -623,7 +637,7 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
                             onStartStrategy(strat.id);
                           }}
                           disabled={isTransitioning}
-                          className="flex items-center gap-1.5 rounded-panel bg-gradient-to-r from-accent-fill to-accent hover:from-accent-fill-hover hover:to-accent text-ink px-3 py-1.5 text-xs font-bold shadow-md shadow-accent-fill/20 transition-all active:scale-95 cursor-pointer disabled:opacity-50"
+                          className="flex items-center gap-1.5 rounded-panel bg-ink hover:bg-accent-soft text-app px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
                           title={t.strategies.cardSwitch}
                         >
                           {isStartingThis ? (

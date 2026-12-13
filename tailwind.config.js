@@ -39,6 +39,10 @@ export default {
         ink4: "rgb(var(--c-ink4) / <alpha-value>)",
         ink5: "rgb(var(--c-ink5) / <alpha-value>)",
         // Accent scale (theme-specific: calm blue on macOS, neon lime on Hyprland)
+        sun1: "rgb(var(--sun-1) / <alpha-value>)",
+        sun2: "rgb(var(--sun-2) / <alpha-value>)",
+        sun3: "rgb(var(--sun-3) / <alpha-value>)",
+        accent2: "rgb(var(--c-accent2) / <alpha-value>)",
         accent: {
           DEFAULT: "rgb(var(--c-accent) / <alpha-value>)",
           soft: "rgb(var(--c-accent-soft) / <alpha-value>)",
@@ -62,7 +66,8 @@ export default {
       },
       fontFamily: {
         sans: ["var(--font-sans)"],
-        mono: ['"JetBrains Mono"', '"Fira Code"', "Consolas", "monospace"],
+        display: ["var(--font-display)"],
+        mono: ["var(--font-mono)"],
       },
       borderRadius: {
         card: "var(--r-card)",

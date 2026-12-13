@@ -1,19 +1,7 @@
-import React, { useCallback } from "react";
-import {
-  Shield,
-  Zap,
-  Activity,
-  Globe2,
-  Settings,
-  Gamepad2,
-  Layers,
-  Compass,
-  Eye,
-  Code2,
-} from "lucide-react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { invoke } from "@tauri-apps/api/core";
-import logoUrl from "../assets/logo.png";
+import React from "react";
+import { motion } from "framer-motion";
+import { House, Layers, Globe2, Activity, Settings } from "lucide-react";
+import { handleTitleMouseDown } from "../utils/windowDrag";
 import { useI18n } from "../i18n";
 import { SupervisorState, SplitTunnelMode } from "../types";
 
@@ -24,6 +12,8 @@ export type NavTab =
   | "diagnostics"
   | "settings";
 
+export const NAV_ORDER: NavTab[] = ["dashboard", "presets", "dns", "diagnostics", "settings"];
+
 interface SidebarProps {
   activeTab: NavTab;
   onTabChange: (tab: NavTab) => void;
@@ -32,239 +22,151 @@ interface SidebarProps {
   isElevated: boolean;
   expertMode: boolean;
   onExpertModeChange: (expert: boolean) => void;
+  uptimeSecs?: number;
 }
 
+function formatClock(secs: number): string {
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}
+
+/**
+ * Sidebar: a quiet column of words. No icons, no tiles, no cards:
+ * the active screen is the bright word with a thin sun-colored mark.
+ * The status at the bottom answers the only question that matters.
+ */
 export const Sidebar: React.FC<SidebarProps> = React.memo(
-  ({
-    activeTab,
-    onTabChange,
-    state,
-    splitTunnelMode,
-    expertMode,
-    onExpertModeChange,
-  }) => {
+  ({ activeTab, onTabChange, state, splitTunnelMode, expertMode, onExpertModeChange, uptimeSecs = 0 }) => {
     const { t } = useI18n();
-
     const isRunning = state === "running";
-    const isStarting = state === "starting";
-    const isStopping = state === "stopping";
+    const isBusy = state === "starting" || state === "stopping";
 
-    const navItems: {
-      id: NavTab;
-      label: string;
-      sub: string;
-      icon: React.ReactNode;
-    }[] = [
-      {
-        id: "dashboard",
-        label: t.nav.dashboard,
-        sub: t.nav.dashboardSub,
-        icon: <Shield className="h-4 w-4" />,
-      },
-      {
-        id: "presets",
-        label: t.nav.presets,
-        sub: t.nav.presetsSub,
-        icon: <Zap className="h-4 w-4" />,
-      },
-      {
-        id: "dns",
-        label: t.nav.dns,
-        sub: t.nav.dnsSub,
-        icon: <Globe2 className="h-4 w-4" />,
-      },
-      {
-        id: "diagnostics",
-        label: t.nav.diagnostics,
-        sub: t.nav.diagnosticsSub,
-        icon: <Activity className="h-4 w-4" />,
-      },
-      {
-        id: "settings",
-        label: t.nav.settings,
-        sub: t.nav.settingsSub,
-        icon: <Settings className="h-4 w-4" />,
-      },
+    const navItems: { id: NavTab; label: string; icon: typeof House }[] = [
+      { id: "dashboard", label: t.nav.dashboard, icon: House },
+      { id: "presets", label: t.nav.presets, icon: Layers },
+      { id: "dns", label: t.nav.dns, icon: Globe2 },
+      { id: "diagnostics", label: t.nav.diagnostics, icon: Activity },
+      { id: "settings", label: t.nav.settings, icon: Settings },
     ];
 
-    const handleHeaderMouseDown = useCallback((e: React.MouseEvent) => {
-      if (
-        e.button === 0 &&
-        !(e.target as HTMLElement).closest("button, input, select, a")
-      ) {
-        getCurrentWindow()
-          .startDragging()
-          .catch(() => {
-            invoke("window_start_dragging").catch(() => {});
-          });
-      }
-    }, []);
+    const modeText =
+      splitTunnelMode === "game_mode"
+        ? t.sidebar.modeGame
+        : splitTunnelMode === "strict"
+        ? t.sidebar.modeStrict
+        : t.sidebar.modeFull;
 
     return (
-      <aside className="glass-sidebar w-60 shrink-0 flex flex-col justify-between select-none">
-        {/* Top Brand Header (Draggable) */}
+      <aside className="w-[212px] shrink-0 flex flex-col border-r border-line bg-sidebar/60 select-none">
+        {/* Wordmark (drag handle), aligned with the top bar height */}
         <div
-          data-tauri-drag-region
-          onMouseDown={handleHeaderMouseDown}
-          className="p-4 border-b t-divider cursor-default"
+          onMouseDown={handleTitleMouseDown}
+          className="h-[56px] shrink-0 flex items-center px-6 cursor-default"
         >
-          <div data-tauri-drag-region className="flex items-center gap-3">
-            <div className="relative h-9 w-9 shrink-0">
-              {/* Project logo (the bird from the app icon), full-bleed
-                  like the icon itself. The clip lives on this inner box
-                  only: the status dot below overhangs the corner by 2px
-                  and must not be cut by it. */}
-              <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-panel border border-line">
-                <img
-                  src={logoUrl}
-                  alt="zapret2"
-                  draggable={false}
-                  data-tauri-drag-region
-                  className="h-full w-full object-cover"
-                />
-              </div>
-              {/* Status dot */}
-              <span
-                className={`absolute -bottom-0.5 -right-0.5 flex h-2.5 w-2.5 items-center justify-center rounded-full border-2 border-sidebar ${
-                  isRunning
-                    ? "bg-emerald-500 shadow-[0_0_8px_rgba(52,211,153,0.9)]"
-                    : isStarting || isStopping
-                    ? "bg-amber-500 animate-pulse"
-                    : "bg-ink5"
-                }`}
-              />
-            </div>
-            <div data-tauri-drag-region>
-              <div data-tauri-drag-region className="flex items-center gap-1.5">
-                <span data-tauri-drag-region className="text-sm font-bold tracking-tight text-ink">zapret2</span>
-                <span className="rounded-chip bg-accent-wash border border-accent-line px-1 py-0.5 text-[9px] font-mono font-semibold text-accent">
-                  {t.header.version}
-                </span>
-              </div>
-            </div>
-          </div>
+          <span className="font-brand text-[15px] font-medium tracking-[-0.04em] text-ink">
+            zapret
+            <span className="text-sun2">2</span>
+          </span>
         </div>
 
-        {/* View Mode Switch (Простой вид / Эксперт) */}
-        <div className="px-3 pt-3">
-          <div className="t-modeswitch" role="group" aria-label={t.nav.simpleView}>
-            <button
-              type="button"
-              onClick={() => onExpertModeChange(false)}
-              className={`t-modeswitch-btn ${!expertMode ? "t-modeswitch-btn-active" : ""}`}
-            >
-              <Eye className="h-3.5 w-3.5" />
-              <span>{t.nav.simpleView}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onExpertModeChange(true)}
-              className={`t-modeswitch-btn ${expertMode ? "t-modeswitch-btn-active" : ""}`}
-            >
-              <Code2 className="h-3.5 w-3.5" />
-              <span>{t.nav.expertView}</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Navigation List */}
-        <nav className="flex-1 p-2.5 space-y-1 overflow-y-auto">
-          {navItems.map((item) => {
-            const isActive = activeTab === item.id;
+        <nav className="flex-1 px-3 pt-4 space-y-1 overflow-y-auto no-scrollbar">
+          {navItems.map(({ id, label, icon: Icon }, i) => {
+            const isActive = activeTab === id;
             return (
               <button
-                key={item.id}
+                key={id}
                 aria-current={isActive ? "page" : undefined}
-                onClick={() => onTabChange(item.id)}
-                className={`t-navitem t-navitem-lg ${isActive ? "t-navitem-active" : ""}`}
+                onClick={() => onTabChange(id)}
+                title={`Ctrl+${i + 1}`}
+                className={`group relative flex w-full items-center justify-between rounded-[5px] px-3 py-[9px] text-left text-[13px] transition-colors duration-200 cursor-pointer ${
+                  isActive ? "text-ink bg-sun2/10" : "text-ink3 hover:text-ink hover:bg-white/[0.04]"
+                }`}
               >
-                <span className="relative flex items-center gap-2.5 min-w-0">
-                  <span className="t-navitem-tile">{item.icon}</span>
-                  <span className="flex flex-col items-start min-w-0">
-                    <span className="text-[13px] font-semibold leading-tight whitespace-nowrap">
-                      {item.label}
-                    </span>
-                    <span className="nav-description text-[10.5px] font-normal text-ink4 truncate mt-0.5">
-                      {item.sub}
-                    </span>
-                  </span>
+                {isActive && (
+                  <motion.span
+                    layoutId="nav-mark"
+                    className="absolute left-0 top-1/2 -mt-[7px] h-[14px] w-[2px] bg-sun2"
+                    transition={{ type: "spring", stiffness: 500, damping: 38 }}
+                  />
+                )}
+                <span
+                  className={`flex items-center gap-2.5 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    isActive ? "font-medium" : "group-hover:translate-x-[3px]"
+                  }`}
+                >
+                  <Icon aria-hidden size={16} strokeWidth={1.7} className={`shrink-0 ${isActive ? "text-sun2" : "text-ink4"}`} />
+                  {label}
                 </span>
-                {item.id === "dashboard" && (
+                {id === "dashboard" && (
                   <span
-                    className={`relative shrink-0 inline-flex rounded-full border px-1.5 py-0.5 text-[9.5px] font-bold ${
-                      isRunning
-                        ? "border-emerald-400/30 bg-emerald-500/20 text-emerald-300"
-                        : "border-amber-400/30 bg-amber-500/20 text-amber-300"
-                    } ${isStarting || isStopping ? "animate-pulse" : ""}`}
-                  >
-                    {/* While the engine is starting/stopping the badge
-                        shows an ellipsis, not OFF: OFF would claim the
-                        bypass is down when it is only mid-transition. */}
-                    {isRunning ? "ON" : isStarting || isStopping ? "…" : "OFF"}
-                  </span>
+                    className={`h-[5px] w-[5px] rounded-full ${
+                      isRunning ? "bg-sun2" : isBusy ? "bg-ink3 animate-pulse" : "bg-transparent"
+                    }`}
+                  />
                 )}
               </button>
             );
           })}
         </nav>
 
-        {/* Bottom Status Card */}
-        <div className="p-3 border-t t-divider space-y-1.5">
-          {/* Active Mode Pill */}
-          <div className="t-card-in flex items-center justify-between px-2.5 py-1.5 text-[11px]">
-            <span className="text-ink4 font-medium">{t.sidebar.modeLabel}</span>
-            <div className="flex items-center gap-1 font-semibold text-ink2">
-              {splitTunnelMode === "game_mode" ? (
+        <div className="px-6 pb-5 pt-4 border-t border-line space-y-4">
+          {/* Status */}
+          <button
+            type="button"
+            onClick={() => onTabChange("dashboard")}
+            className="block w-full text-left cursor-pointer group"
+          >
+            <div className="flex items-center gap-2">
+              <span className="relative flex h-[6px] w-[6px]">
+                {isRunning && (
+                  <span className="absolute inset-0 rounded-full bg-sun2 opacity-60 animate-[status-ping_2.4s_cubic-bezier(0,0,0.2,1)_infinite]" />
+                )}
+                <span
+                  className={`relative h-[6px] w-[6px] rounded-full transition-colors duration-700 ${
+                    isRunning ? "bg-sun2" : isBusy ? "bg-ink3 animate-pulse" : "bg-ink5"
+                  }`}
+                />
+              </span>
+              <span className="text-[12px] text-ink2 group-hover:text-ink transition-colors">
+                {isRunning ? t.theme.statusOn : isBusy ? t.theme.statusBusy : t.theme.statusOff}
+              </span>
+            </div>
+            <div className="mt-1.5 pl-[14px] flex items-center gap-2 font-mono text-[9.5px] uppercase tracking-[0.1em] text-ink5">
+              <span>{modeText}</span>
+              {isRunning && uptimeSecs > 0 && (
                 <>
-                  <Gamepad2 className="h-3 w-3 text-purple-400" />
-                  <span>{t.sidebar.modeGame}</span>
-                </>
-              ) : splitTunnelMode === "strict" ? (
-                <>
-                  <Compass className="h-3 w-3 text-emerald-400" />
-                  <span>{t.sidebar.modeStrict}</span>
-                </>
-              ) : (
-                <>
-                  <Layers className="h-3 w-3 text-accent" />
-                  <span>{t.sidebar.modeFull}</span>
+                  <span>·</span>
+                  <span className="text-ink4 normal-case">{formatClock(uptimeSecs)}</span>
                 </>
               )}
             </div>
-          </div>
+          </button>
 
-          {/* Engine Status Pill */}
-          <div className="t-card-in flex items-center justify-between px-2.5 py-1.5 text-[11px]">
-            <span className="text-ink4 font-medium">{t.sidebar.serviceLabel}</span>
-            <div className="flex items-center gap-1.5">
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  isRunning
-                    ? "bg-emerald-400"
-                    : isStarting || isStopping
-                    ? "bg-amber-400 animate-pulse"
-                    : "bg-ink5"
+          {/* Expert switch */}
+          <button
+            type="button"
+            onClick={() => onExpertModeChange(!expertMode)}
+            className="flex w-full items-center justify-between text-[12px] text-ink4 hover:text-ink2 transition-colors cursor-pointer"
+            aria-pressed={expertMode}
+          >
+            <span>{t.nav.expertView}</span>
+            <span
+              className={`relative h-[14px] w-[24px] rounded-full border transition-colors ${
+                expertMode ? "border-ink2 bg-ink2" : "border-ink5"
+              }`}
+            >
+              <motion.span
+                layout
+                transition={{ type: "spring", stiffness: 700, damping: 40 }}
+                className={`absolute top-[2px] h-[8px] w-[8px] rounded-full ${
+                  expertMode ? "right-[2px] bg-app" : "left-[2px] bg-ink4"
                 }`}
               />
-              <span
-                className={`font-semibold ${
-                  isRunning
-                    ? "text-emerald-400"
-                    : isStarting || isStopping
-                    ? "text-amber-400"
-                    : "text-ink4"
-                }`}
-              >
-                {isRunning
-                  ? t.sidebar.active
-                  : isStarting
-                  ? t.sidebar.starting
-                  : isStopping
-                  ? t.sidebar.stopping
-                  : t.sidebar.inactive}
-              </span>
-            </div>
-          </div>
+            </span>
+          </button>
         </div>
       </aside>
     );

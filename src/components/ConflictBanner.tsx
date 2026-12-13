@@ -1,5 +1,5 @@
 import React from "react";
-import { Wrench, RefreshCw, ShieldAlert } from "lucide-react";
+import { AlertTriangle, Wrench, RefreshCw, ShieldAlert } from "lucide-react";
 import { ConflictItem } from "../types";
 import { useI18n } from "../i18n";
 
@@ -18,10 +18,10 @@ export const ConflictBanner: React.FC<ConflictBannerProps> = React.memo(
     }
 
     return (
-      <div className="rounded-panel border border-amber-500/40 bg-gradient-to-r from-amber-500/15 via-rose-500/10 to-amber-500/15 p-4 text-amber-200 shadow-lg shadow-amber-500/5 backdrop-blur-md">
+      <div className="rounded-panel border border-amber-500/40 bg-amber-500/[0.06] p-4 text-amber-200">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-control bg-amber-500/20 text-amber-300">
+            <div className="flex h-5 w-5 shrink-0 items-center justify-center text-amber-400">
               <ShieldAlert className="h-5 w-5" />
             </div>
             <div>

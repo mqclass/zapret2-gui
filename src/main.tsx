@@ -1,12 +1,18 @@
 import React, { lazy, Suspense } from "react";
 import ReactDOM from "react-dom/client";
 import { MotionConfig } from "framer-motion";
+import "@fontsource-variable/unbounded";
+import "@fontsource-variable/geologica";
+import "@fontsource-variable/martian-mono/standard.css";
+import { applyTheme, readStoredTheme } from "./utils/theme";
 import "./index.css";
 import "./slate.css";
 import { applyAccent, readStoredAccent } from "./utils/accent";
 
-// Single theme: always "sun" (sunrise). No theme switching.
-document.documentElement.dataset.theme = "sun";
+if (import.meta.env.DEV && !('__TAURI_INTERNALS__' in window) && location.search.includes('preview=1')) {
+  await import('./preview');
+}
+applyTheme(readStoredTheme());
 
 // Apply the last saved accent synchronously, before the first render,
 // so non-sunrise users never see a sunrise frame while settings load
