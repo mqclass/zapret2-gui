@@ -1,4 +1,6 @@
 import React from "react";
+import { useI18n } from '../../i18n';
+import { ExpertNav } from '../ExpertNav';
 import { LogEntry } from "../../types";
 import { DnsSpeedView } from "./DnsSpeedView";
 import { TelegramView } from "./TelegramView";
@@ -21,6 +23,7 @@ interface DnsViewProps {
  */
 export const DnsView: React.FC<DnsViewProps> = React.memo(
   ({ expertMode = false, logs, onExpertModeChange }) => {
+    const { t } = useI18n();
     if (!expertMode) {
       return (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pb-3">
@@ -38,9 +41,10 @@ export const DnsView: React.FC<DnsViewProps> = React.memo(
     }
 
     return (
-      <div className="space-y-6 pb-6">
-        <DnsSpeedView variant="full" />
-        <TelegramView variant="full" logs={logs} />
+      <div className="expert-page">
+        <ExpertNav links={[["expert-dns", "DNS"], ["expert-youtube", "YouTube"], ["expert-speed", t.speedtest.title], ["expert-telegram", "Telegram"]]}/>
+        <section id="expert-dns" tabIndex={-1}><DnsSpeedView variant="full" /></section>
+        <section id="expert-telegram" tabIndex={-1}><TelegramView variant="full" logs={logs} /></section>
       </div>
     );
   }

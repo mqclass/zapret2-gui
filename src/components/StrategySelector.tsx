@@ -17,6 +17,8 @@ import {
   Cpu,
   Wrench,
   Search,
+  LayoutGrid,
+  List,
   X,
 } from "lucide-react";
 import { useI18n } from "../i18n";
@@ -55,6 +57,8 @@ interface StrategySelectorProps {
 
 type TabType = "all" | "flowseal" | "zapret2" | "custom";
 
+const viewKey = 'zapret2.expert.presetView';
+
 export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
   ({
     strategies,
@@ -75,6 +79,9 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
     const isSimple = variant === "simple";
 
     const [activeTab, setActiveTab] = useState<TabType>("flowseal");
+    const [rows, setRows] = useState(() => {
+      try { return localStorage.getItem(viewKey) === 'rows'; } catch { return false; }
+    });
     const [query, setQuery] = useState("");
     const search = query.trim().toLowerCase();
     const matches = React.useMemo(() => {
@@ -182,7 +189,7 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
         visibleSimpleGroups.reduce((n, g) => n + g.items.length, 0)
       : 0;
 
-    const renderSimpleRow = (strat: LuaStrategy) => {
+    const renderRow = (strat: LuaStrategy) => {
       const isSelected = selectedStrategyId === strat.id;
       const isActive = supervisorState === "running" && activeStrategyId === strat.id;
       const isTransitioning =
@@ -196,9 +203,9 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
       return (
         <div
           key={strat.id}
-          onClick={() => onSelectStrategy(strat.id)}
-          onDoubleClick={() => {
-            if (isTransitioning) return;
+          onClick={() => { if (!disabled) onSelectStrategy(strat.id); }}
+          onDoubleClick={(e) => {
+            if (disabled || isTransitioning || (e.target as Element).closest('button:not([aria-pressed])')) return;
             if (isActive) {
               onStopStrategy();
             } else {
@@ -229,12 +236,14 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
               "Д…"). Names already carry the meaning (family headers +
               descriptive names); the full text is in the expert cards
               and in the hover tooltip below. */}
-          <div
-            className="min-w-0 flex-1 truncate"
+          <button type="button" disabled={disabled} aria-pressed={isSelected}
+            className="min-w-0 flex-1 cursor-pointer truncate text-left"
             title={`${strat.name} — ${getFriendlyDescription(strat)}`}
           >
             <span className="text-xs font-semibold text-ink">{strat.name}</span>
-          </div>
+            {!isSimple && <span className="block truncate text-[11px] text-ink3">{getFriendlyDescription(strat)}</span>}
+          </button>
+          {!isSimple && <span className="font-mono text-[10px] text-ink4">{strat.engine}</span>}
           {/* The active badge lives OUTSIDE the truncating name box:
               inside it, a very long custom-config name pushed the
               badge past the edge and clipped it. */}
@@ -255,10 +264,15 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
               opens the expert modal, so it stays an expert action. */}
           {isCustom && (
             <span className="flex items-center gap-0.5 shrink-0">
+              {!isSimple && <button type="button" disabled={disabled || isTransitioning}
+                className="cursor-pointer rounded-control p-1 text-ink4 hover:text-ink"
+                onClick={e => handleEditCustom(strat, e)} title={t.strategies.editCustom}>
+                <Pencil size={14}/>
+              </button>}
               <button
                 type="button"
                 onClick={(e) => handleDeleteCustom(strat.id, e)}
-                disabled={isTransitioning}
+                disabled={disabled || isTransitioning}
                 className="p-1 rounded-control text-ink4 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
                 title={t.strategies.deleteCustom}
               >
@@ -273,7 +287,7 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
                 e.stopPropagation();
                 onStopStrategy();
               }}
-              disabled={isTransitioning}
+              disabled={disabled || isTransitioning}
               className="shrink-0 rounded-panel bg-rose-500/15 border border-rose-500/35 hover:bg-rose-500/25 text-rose-300 px-2.5 py-0.5 text-[11px] font-bold transition-all cursor-pointer disabled:opacity-50"
             >
               {isStoppingThis ? t.controls.stopping : t.strategies.cardStop}
@@ -285,7 +299,7 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
                 e.stopPropagation();
                 onStartStrategy(strat.id);
               }}
-              disabled={isTransitioning}
+              disabled={disabled || isTransitioning}
               className="shrink-0 rounded-panel bg-accent-fill hover:bg-accent text-ink px-2.5 py-0.5 text-[11px] font-bold transition-all cursor-pointer disabled:opacity-50"
             >
               {isStartingThis ? t.controls.starting : t.strategies.cardSwitch}
@@ -297,7 +311,7 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
                 e.stopPropagation();
                 onStartStrategy(strat.id);
               }}
-              disabled={isTransitioning}
+              disabled={disabled || isTransitioning}
               className={`shrink-0 rounded-panel px-2.5 py-0.5 text-[11px] font-bold transition-all cursor-pointer disabled:opacity-50 ${
                 isSelected
                   ? "bg-accent-fill hover:bg-accent text-ink"
@@ -321,7 +335,7 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
           onSelectStrategy={onSelectStrategy}
           onStartStrategy={onStartStrategy}
           onCustomGoal={handleCreateCustom}
-          compact={isSimple}
+          compact
         />
       <div className="t-card p-3">
         {/* Header with Title and Modals Triggers */}
@@ -366,6 +380,18 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
             className="min-w-0 flex-1 bg-transparent text-xs text-ink placeholder:text-ink4" />
           {search && <span role="status" className="font-mono text-[10px]">{matches.length}/{strategies.length}</span>}
           {query && <button type="button" onClick={() => setQuery('')} aria-label={t.strategies.clearSearch} className="cursor-pointer hover:text-ink"><X size={15} /></button>}
+          {!isSimple && <div className="flex gap-1 border-l border-line pl-2">
+            {(['grid', 'rows'] as const).map(view => {
+              const Icon = view === 'rows' ? List : LayoutGrid;
+              return <button key={view} type="button" aria-pressed={rows === (view === 'rows')}
+                aria-label={t.expert[view]} title={t.expert[view]}
+                className="cursor-pointer rounded-md p-1.5 hover:text-ink aria-pressed:bg-accent-wash aria-pressed:text-accent-soft"
+                onClick={() => {
+                  setRows(view === 'rows');
+                  try { localStorage.setItem(viewKey, view); } catch { /* session only */ }
+                }}><Icon size={15}/></button>;
+            })}
+          </div>}
         </div>
         {isSimple ? (
           <div className="space-y-3">
@@ -381,7 +407,7 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
             {visibleSimpleGroups.map((g) => (
               <div key={g.label}>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
-                  {g.items.map((strat) => renderSimpleRow(strat))}
+                  {g.items.map(renderRow)}
                 </div>
               </div>
             ))}
@@ -457,8 +483,10 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
           <div className="py-8 text-center text-xs text-ink5">
             {emptyMessage}
           </div>
+        ) : rows ? (
+          <div className="space-y-1.5">{filteredStrategies.map(renderRow)}</div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,230px),1fr))] gap-2.5">
             {filteredStrategies.map((strat, idx) => {
               const isSelected = selectedStrategyId === strat.id;
               const isActive = supervisorState === "running" && activeStrategyId === strat.id;
@@ -483,9 +511,9 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
               return (
                 <div
                   key={strat.id}
-                  onClick={() => onSelectStrategy(strat.id)}
-                  onDoubleClick={() => {
-                    if (isTransitioning) return;
+                  onClick={() => { if (!disabled) onSelectStrategy(strat.id); }}
+                  onDoubleClick={(e) => {
+                    if (disabled || isTransitioning || (e.target as Element).closest('button')) return;
                     if (isActive) {
                       onStopStrategy();
                     } else {
@@ -586,7 +614,7 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
                           <button
                             type="button"
                             onClick={(e) => handleEditCustom(strat, e)}
-                            disabled={isTransitioning}
+                            disabled={disabled || isTransitioning}
                             className="p-1.5 rounded-control text-ink4 hover:text-violet-300 hover:bg-raise transition-colors cursor-pointer"
                             title={t.strategies.editCustom}
                           >
@@ -595,7 +623,7 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
                           <button
                             type="button"
                             onClick={(e) => handleDeleteCustom(strat.id, e)}
-                            disabled={isTransitioning}
+                            disabled={disabled || isTransitioning}
                             className="p-1.5 rounded-control text-ink4 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
                             title={t.strategies.deleteCustom}
                           >
@@ -614,7 +642,7 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
                             e.stopPropagation();
                             onStopStrategy();
                           }}
-                          disabled={isTransitioning}
+                          disabled={disabled || isTransitioning}
                           className="flex items-center gap-1.5 rounded-panel bg-rose-500/15 border border-rose-500/35 hover:bg-rose-500/25 text-rose-300 px-3 py-1.5 text-xs font-bold transition-all active:scale-95 cursor-pointer disabled:opacity-50"
                           title={t.controls.stop}
                         >
@@ -637,7 +665,7 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
                             e.stopPropagation();
                             onStartStrategy(strat.id);
                           }}
-                          disabled={isTransitioning}
+                          disabled={disabled || isTransitioning}
                           className="flex items-center gap-1.5 rounded-panel bg-ink hover:bg-accent-soft text-app px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
                           title={t.strategies.cardSwitch}
                         >
@@ -660,7 +688,7 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
                             e.stopPropagation();
                             onStartStrategy(strat.id);
                           }}
-                          disabled={isTransitioning}
+                          disabled={disabled || isTransitioning}
                           className={`flex items-center gap-1.5 rounded-panel px-3 py-1.5 text-xs font-bold transition-all active:scale-95 cursor-pointer disabled:opacity-50 ${
                             isSelected
                               ? "bg-accent-fill hover:bg-accent text-ink shadow-md shadow-orange-600/25"

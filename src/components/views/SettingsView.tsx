@@ -41,6 +41,7 @@ import {
   writeDraftAccent,
 } from "../../utils/accent";
 import { ThemePicker } from "../ThemePicker";
+import { ExpertNav } from '../ExpertNav';
 import { useTheme } from "../../utils/theme";
 
 /** External links opened via the opener plugin (L-2). The capability allowlist
@@ -664,9 +665,11 @@ engineDebug,
     }
 
     return (
-      <div className="space-y-4 pb-4 max-w-4xl">
+      <div className="expert-page expert-settings">
+        <ExpertNav links={[["expert-system", t.expert.system], ["expert-watchdog", t.expert.watchdog],
+          ["expert-updates", t.expert.updates], ["expert-theme", t.expert.appearance], ["expert-apps", t.expert.apps]]}/>
         {/* System & Engine Section */}
-        <div className="t-card p-5 space-y-4 stagger-item" style={{ "--stagger-i": 0 } as React.CSSProperties}>
+        <div id="expert-system" tabIndex={-1} className="t-card p-5 space-y-4 stagger-item" style={{ "--stagger-i": 0 } as React.CSSProperties}>
           <div className="border-b border-line pb-3">
             <h3 className="t-section-title">
               <Shield className="h-4 w-4 text-accent" />
@@ -675,7 +678,7 @@ engineDebug,
             </h3>
           </div>
 
-          <div className="space-y-2.5">
+          <div className="expert-options space-y-2.5">
             {/* Autostart Card */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-panel border border-line bg-cardin p-3.5">
               <div className="space-y-1">
@@ -896,7 +899,7 @@ engineDebug,
             </div>
 
             {/* Strategy Watchdog Card */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-panel border border-line bg-cardin p-3.5">
+            <div id="expert-watchdog" tabIndex={-1} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-panel border border-line bg-cardin p-3.5">
               <div className="space-y-1">
                 <div className="flex items-center gap-2">
                   <ShieldCheck className="h-4 w-4 text-accent" />
@@ -1117,7 +1120,7 @@ engineDebug,
             </div>
 
             {/* Application Updates Subsection */}
-            <div className="flex items-center gap-2 pt-2">
+            <div id="expert-updates" tabIndex={-1} className="flex items-center gap-2 pt-2">
               <ArrowDownToLine className="h-4 w-4 text-accent" />
               <span className="text-xs font-semibold text-ink">{t.update.sectionTitle}</span>
             </div>
@@ -1231,7 +1234,7 @@ engineDebug,
         </div>
 
         {/* Language Selection Card */}
-        <div className="t-card p-5 space-y-3 stagger-item" style={{ "--stagger-i": 2 } as React.CSSProperties}>
+        <div id="expert-theme" tabIndex={-1} className="t-card p-5 space-y-3 stagger-item" style={{ "--stagger-i": 2 } as React.CSSProperties}>
           <div className="border-b border-line pb-3">
             <h3 className="t-section-title">
               <Globe className="h-4 w-4 text-accent" />
@@ -1321,7 +1324,7 @@ engineDebug,
         </div>
 
         {/* Per-app split tunneling */}
-        <div className="t-card p-5 space-y-3 stagger-item" style={{ "--stagger-i": 3 } as React.CSSProperties}>
+        <div id="expert-apps" tabIndex={-1} className="t-card p-5 space-y-3 stagger-item" style={{ "--stagger-i": 3 } as React.CSSProperties}>
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               <div className="flex h-5 w-5 shrink-0 items-center justify-center text-ink4">

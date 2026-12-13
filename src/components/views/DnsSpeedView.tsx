@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { AssetCheckResult, DnsStatus, SpeedtestResult, SmartHostsStatus, YoutubeCheckResult } from "../../types";
 import { useI18n } from "../../i18n";
+import { formatErrorMessage } from '../../utils/error';
 import { DnsSplitModal } from "../DnsSplitModal";
 
 interface DnsSpeedViewProps {
@@ -95,7 +96,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
       setHostsStatus(res);
     } catch (err: any) {
       console.error("Failed to load smart hosts status:", err);
-      setHostsError(typeof err === "string" ? err : JSON.stringify(err));
+      setHostsError(formatErrorMessage(err));
     }
   };
 
@@ -111,7 +112,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
       setHostsStatus(res);
       flashHostsMessage(hostsStatus?.enabled ? t.smartHosts.successDisabled : t.smartHosts.successEnabled);
     } catch (err: any) {
-      setHostsError(typeof err === "string" ? err : JSON.stringify(err));
+      setHostsError(formatErrorMessage(err));
     } finally {
       setHostsBusy(false);
       setHostsBusyOp(null);
@@ -128,7 +129,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
       setHostsStatus(res);
       flashHostsMessage(t.smartHosts.successRefreshed);
     } catch (err: any) {
-      setHostsError(typeof err === "string" ? err : JSON.stringify(err));
+      setHostsError(formatErrorMessage(err));
     } finally {
       setHostsBusy(false);
       setHostsBusyOp(null);
@@ -150,7 +151,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
         flashHostsMessage(t.smartHosts.sourcesSavedHint);
       }
     } catch (err: any) {
-      setHostsError(typeof err === "string" ? err : JSON.stringify(err));
+      setHostsError(formatErrorMessage(err));
     } finally {
       setHostsBusy(false);
       setHostsBusyOp(null);
@@ -170,7 +171,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
         flashHostsMessage(t.smartHosts.sourcesSavedHint);
       }
     } catch (err: any) {
-      setHostsError(typeof err === "string" ? err : JSON.stringify(err));
+      setHostsError(formatErrorMessage(err));
     } finally {
       setHostsBusy(false);
       setHostsBusyOp(null);
@@ -206,7 +207,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
         flashHostsMessage(t.smartHosts.sourcesSavedHint);
       }
     } catch (err: any) {
-      setHostsError(typeof err === "string" ? err : JSON.stringify(err));
+      setHostsError(formatErrorMessage(err));
     } finally {
       setHostsBusy(false);
     }
@@ -221,7 +222,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
       // The apply inside the check may have moved the lane counters.
       await loadSmartHosts();
     } catch (err: any) {
-      setYtError(typeof err === "string" ? err : JSON.stringify(err));
+      setYtError(formatErrorMessage(err));
     } finally {
       setYtBusy(false);
     }
@@ -244,7 +245,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
         flashHostsMessage(t.smartHosts.sourcesSavedHint);
       }
     } catch (err: any) {
-      setHostsError(typeof err === "string" ? err : JSON.stringify(err));
+      setHostsError(formatErrorMessage(err));
     } finally {
       setHostsBusy(false);
     }
@@ -259,7 +260,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
       // The apply inside the check may have moved the repair counters.
       await loadSmartHosts();
     } catch (err: any) {
-      setAssetError(typeof err === "string" ? err : JSON.stringify(err));
+      setAssetError(formatErrorMessage(err));
     } finally {
       setAssetBusy(false);
     }
@@ -281,7 +282,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
       }
     } catch (err: any) {
       console.error("Failed to load DNS status:", err);
-      setDnsError(typeof err === "string" ? err : JSON.stringify(err));
+      setDnsError(formatErrorMessage(err));
     } finally {
       setIsLoadingDns(false);
     }
@@ -306,7 +307,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
       return true;
     } catch (err: any) {
       console.error("Failed to set system DNS:", err);
-      setDnsError(typeof err === "string" ? err : JSON.stringify(err));
+      setDnsError(formatErrorMessage(err));
       return false;
     } finally {
       setApplyingDnsId(null);
@@ -344,7 +345,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
       setTimeout(() => setDnsMessage(null), 4000);
     } catch (err: any) {
       console.error("Failed to add custom DNS:", err);
-      setDnsError(typeof err === "string" ? err : JSON.stringify(err));
+      setDnsError(formatErrorMessage(err));
     } finally {
       setIsAddingCustom(false);
     }
@@ -360,7 +361,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
       setDnsStatus(updated);
     } catch (err: any) {
       console.error("Failed to remove custom DNS:", err);
-      setDnsError(typeof err === "string" ? err : JSON.stringify(err));
+      setDnsError(formatErrorMessage(err));
     }
   };
 
@@ -374,7 +375,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
       setSpeedResult(res);
     } catch (err: any) {
       console.error("YouTube speedtest failed:", err);
-      setSpeedError(typeof err === "string" ? err : JSON.stringify(err));
+      setSpeedError(formatErrorMessage(err));
     } finally {
       setIsSpeedRunning(false);
     }
@@ -1341,7 +1342,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
       </div>
 
       {/* YouTube throttle */}
-      <div className="t-card p-5 space-y-4 stagger-item" style={{ "--stagger-i": 3 } as React.CSSProperties}>
+      <div id="expert-youtube" tabIndex={-1} className="t-card p-5 space-y-4 stagger-item" style={{ "--stagger-i": 3 } as React.CSSProperties}>
           <div className="flex items-center justify-between gap-2 border-b border-line pb-3">
             <div className="flex items-center gap-3 min-w-0">
               <div className="flex h-9 w-9 min-w-[36px] max-w-[36px] aspect-square shrink-0 items-center justify-center rounded-panel bg-gradient-to-br from-red-500/20 to-red-600/5 border border-red-500/25 text-red-400 shadow-sm shadow-red-500/5">
@@ -1565,7 +1566,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
       </div>
 
       {/* YouTube 4K Stream Speedtest Section */}
-      <div className="t-card p-5 space-y-4 stagger-item" style={{ "--stagger-i": 1 } as React.CSSProperties}>
+      <div id="expert-speed" tabIndex={-1} className="t-card p-5 space-y-4 stagger-item" style={{ "--stagger-i": 1 } as React.CSSProperties}>
         <div className="flex items-center justify-between border-b border-line pb-3">
           <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 min-w-[36px] max-w-[36px] aspect-square shrink-0 items-center justify-center rounded-panel bg-gradient-to-br from-red-500/20 to-red-600/5 border border-red-500/25 text-red-400 shadow-sm shadow-red-500/5">

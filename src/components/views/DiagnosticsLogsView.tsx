@@ -1,4 +1,6 @@
 import React from "react";
+import { useI18n } from '../../i18n';
+import { ExpertNav } from '../ExpertNav';
 import { DiagnosticsReport, LogEntry, LuaStrategy } from "../../types";
 import { NavTab } from "../Sidebar";
 import { DiagnosticsView } from "./DiagnosticsView";
@@ -48,6 +50,7 @@ export const DiagnosticsLogsView: React.FC<DiagnosticsLogsViewProps> = React.mem
     strategies,
     onExpertModeChange,
   }) => {
+    const { t } = useI18n();
     if (!expertMode) {
       return (
         <div className="space-y-3 pb-3">
@@ -73,7 +76,9 @@ export const DiagnosticsLogsView: React.FC<DiagnosticsLogsViewProps> = React.mem
     }
 
     return (
-      <div className="space-y-6">
+      <div className="expert-page">
+        <ExpertNav links={[["expert-diagnostics", t.diagnostics.cardTitle], ["expert-logs", t.logs.title]]}/>
+        <section id="expert-diagnostics" tabIndex={-1}>
         <DiagnosticsView
           variant="full"
           diagnostics={diagnostics}
@@ -82,6 +87,8 @@ export const DiagnosticsLogsView: React.FC<DiagnosticsLogsViewProps> = React.mem
           onSelectAndStartStrategy={onSelectAndStartStrategy}
           onNavigateTab={onNavigateTab}
         />
+        </section>
+        <section id="expert-logs" tabIndex={-1}>
         <LogsView
           variant="full"
           logs={logs}
@@ -89,6 +96,7 @@ export const DiagnosticsLogsView: React.FC<DiagnosticsLogsViewProps> = React.mem
           onRefreshLogs={onRefreshLogs}
           isRefreshing={isRefreshingLogs}
         />
+        </section>
       </div>
     );
   }

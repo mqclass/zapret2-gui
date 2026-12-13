@@ -812,6 +812,26 @@ export interface Translations {
     modeGame: string;
 
   };
+  expert: {
+    system: string;
+    updates: string;
+    appearance: string;
+    apps: string;
+    customize: string;
+    blocks: string;
+    compact: string;
+    up: string;
+    down: string;
+    reset: string;
+    shortcuts: string;
+    engine: string;
+    watchdog: string;
+    noData: string;
+    charts: string;
+    grid: string;
+    rows: string;
+    storageError: string;
+  };
   dashboard: {
     active: string;
     stopped: string;

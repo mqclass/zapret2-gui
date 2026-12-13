@@ -366,6 +366,47 @@
   }
 
   /* ══ Cards: a hairline frame, nothing else ═════════════ */
+  .expert-page {
+    --r-card: 13px;
+    --r-panel: 9px;
+    --r-control: 7px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding-bottom: 12px;
+  }
+  .expert-page [id^="expert-"] { scroll-margin-top: 82px; outline: none; }
+  .expert-page .t-section-title svg { color: rgb(var(--sun-2)); }
+  .expert-nav {
+    position: sticky;
+    top: -24px;
+    z-index: 15;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 10px 0;
+    border-bottom: 1px solid rgb(var(--c-line) / var(--line-alpha));
+    overflow-x: auto;
+    background: rgb(var(--c-app) / .97);
+  }
+  .expert-nav button {
+    cursor: pointer;
+    padding: 8px 10px;
+    border-radius: 7px;
+    color: rgb(var(--c-ink3));
+    font-size: 12px;
+    transition: background .15s, color .15s;
+  }
+  .expert-nav button:hover { color: rgb(var(--c-ink)); background: rgb(var(--c-ink) / .04); }
+  .expert-nav button[aria-current] { color: rgb(var(--sun-1)); background: rgb(var(--sun-2) / .12); }
+  .expert-settings .expert-options > .rounded-panel {
+    border: none;
+    border-bottom: 1px solid rgb(var(--c-line) / var(--line-alpha));
+    border-radius: 0;
+    background: transparent;
+    padding-inline: 0;
+    margin-top: 0;
+  }
   .t-card {
     position: relative;
     background: rgb(var(--c-card) / 0.55);
@@ -950,6 +991,7 @@ main {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  main { scroll-behavior: auto; }
   .page-enter > * > * { animation: none; }
   html.theme-anim * { transition: none !important; }
   .sun-ring,

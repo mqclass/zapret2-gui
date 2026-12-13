@@ -7,6 +7,7 @@ import { StrategySelector } from "../StrategySelector";
 import { Controls } from "../Controls";
 import { ListsView } from "./ListsView";
 import { TunnelModeSection } from "../TunnelModeSection";
+import { ExpertNav } from '../ExpertNav';
 
 interface PresetsViewProps {
   /** Shell view mode (redesign): false = Простой вид, true = Эксперт. */
@@ -160,6 +161,7 @@ export const PresetsView: React.FC<PresetsViewProps> = React.memo(
     onToggleAutoHostlist,
     onExpertModeChange,
   }) => {
+    const { t } = useI18n();
     const activeStratObj = strategies.find((s) => s.id === activeStrategyId);
     const selectedStratObj = strategies.find((s) => s.id === selectedStrategyId);
     const activeStratName = activeStratObj?.name || activeStrategyId;
@@ -195,7 +197,9 @@ export const PresetsView: React.FC<PresetsViewProps> = React.memo(
     }
 
     return (
-      <div className="space-y-6 pb-6">
+      <div className="expert-page">
+        <ExpertNav links={[["expert-presets", t.dashboard.hubPresets], ["expert-controls", t.controls.advanced], ["expert-mode", t.presetsTab.tunnelModeLine], ["expert-lists", t.presetsTab.listsTitle]]}/>
+        <section id="expert-presets" tabIndex={-1}>
         <StrategySelector
           variant="full"
           strategies={strategies}
@@ -210,7 +214,8 @@ export const PresetsView: React.FC<PresetsViewProps> = React.memo(
           disabled={disabled}
         />
 
-        {/* Custom Arguments & Quick Action Controls */}
+        </section>
+        <section id="expert-controls" tabIndex={-1}>
         <Controls
           state={supervisorState}
           activeStrategyName={activeStratName}
@@ -221,7 +226,8 @@ export const PresetsView: React.FC<PresetsViewProps> = React.memo(
           disabled={disabled}
         />
 
-        {/* Lua tunnel modes (FULL / STRICT / GAME) */}
+        </section>
+        <section id="expert-mode" tabIndex={-1}>
         <TunnelModeSection
           currentMode={splitTunnelMode}
           appliedMode={appliedMode}
@@ -232,8 +238,8 @@ export const PresetsView: React.FC<PresetsViewProps> = React.memo(
           disabled={disabled}
         />
 
-        {/* Domain lists: full editor */}
-        <ListsView expertMode={expertMode} />
+        </section>
+        <section id="expert-lists" tabIndex={-1}><ListsView expertMode={expertMode} /></section>
       </div>
     );
   }

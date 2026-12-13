@@ -1,6 +1,6 @@
 import React from "react";
 import { motion } from "framer-motion";
-import { House, Layers, Globe2, Activity, Settings } from "lucide-react";
+import { House, Layers, Globe2, Activity, Settings, SlidersHorizontal } from "lucide-react";
 import { handleTitleMouseDown } from "../utils/windowDrag";
 import { useI18n } from "../i18n";
 import { SupervisorState, SplitTunnelMode } from "../types";
@@ -33,11 +33,6 @@ function formatClock(secs: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
 }
 
-/**
- * Sidebar: a quiet column of words. No icons, no tiles, no cards:
- * the active screen is the bright word with a thin sun-colored mark.
- * The status at the bottom answers the only question that matters.
- */
 export const Sidebar: React.FC<SidebarProps> = React.memo(
   ({ activeTab, onTabChange, state, splitTunnelMode, expertMode, onExpertModeChange, uptimeSecs = 0 }) => {
     const { t } = useI18n();
@@ -149,13 +144,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
           <button
             type="button"
             onClick={() => onExpertModeChange(!expertMode)}
-            className="flex w-full items-center justify-between text-[12px] text-ink4 hover:text-ink2 transition-colors cursor-pointer"
+            className="flex w-full items-center justify-between text-[12px] text-ink3 hover:text-ink transition-colors cursor-pointer aria-pressed:text-sun2"
             aria-pressed={expertMode}
           >
-            <span>{t.nav.expertView}</span>
+            <span className="flex items-center gap-2"><SlidersHorizontal size={14} aria-hidden/>{t.nav.expertView}</span>
             <span
               className={`relative h-[14px] w-[24px] rounded-full border transition-colors ${
-                expertMode ? "border-ink2 bg-ink2" : "border-ink5"
+                expertMode ? "border-sun2 bg-sun2" : "border-ink5"
               }`}
             >
               <motion.span

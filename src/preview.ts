@@ -2,6 +2,7 @@
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import { emit } from '@tauri-apps/api/event';
 import { readStoredAccent } from './utils/accent';
+import type { DnsStatus, SmartHostsStatus } from './types';
 
 document.title = 'zapret2 • Демо';
 mockWindows('main');
@@ -19,6 +20,18 @@ let active: string | null = null;
 let started = 0;
 let mode = 'full';
 let telegram = false;
+const dns: DnsStatus = {
+  adapter_name: 'Демо', current_dns: [], active_provider_id: 'system', dns_scope: 'full',
+  available_providers: [
+    { id: 'system', name: 'DHCP', primary: '', secondary: '', description: 'Демо' },
+    { id: 'cloudflare', name: 'Cloudflare', primary: '1.1.1.1', secondary: '1.0.0.1', description: 'Демо' },
+  ],
+};
+const hosts: SmartHostsStatus = {
+  enabled: false, sources: [], include_adblock: false, last_update: null, entry_count: 0,
+  last_error: null, section_present: false, backup_present: false, youtube_throttle_enabled: false,
+  youtube_blocked_count: 0, youtube_asset_healing_enabled: false, youtube_asset_fixed_count: 0,
+};
 const epoch = () => Math.floor(Date.now() / 1000);
 const logs = [{ timestamp: epoch(), level: 'info', message: 'Демо • Сеть и настройки Windows не изменяются' }];
 function probes() {
@@ -54,6 +67,19 @@ mockIPC(async (command, payload) => {
     case 'get_logs': return logs.slice();
     case 'clear_logs': logs.length = 0; return;
     case 'list_strategies': return strategies;
+    case 'list_domain_files': case 'read_domain_list': return [];
+    case 'get_app_split_config': return { mode: 'disabled', apps: [] };
+    case 'get_smart_hosts_status': return hosts;
+    case 'get_dns_status': return dns;
+    case 'set_system_dns': {
+      const provider = dns.available_providers.find(p => p.id === args?.providerId);
+      if (!provider) throw new Error('Недоступно в демо');
+      dns.active_provider_id = provider.id;
+      dns.dns_scope = args?.scope === 'split' ? 'split' : 'full';
+      dns.split_dns_active = dns.dns_scope === 'split' && provider.id !== 'system';
+      dns.current_dns = [provider.primary, provider.secondary].filter(Boolean);
+      return { ...dns };
+    }
     case 'refresh_probes': await new Promise(resolve => setTimeout(resolve, 400)); return probes();
     case 'get_probe_metrics': return probes();
     case 'set_split_tunnel_mode': mode = String(args?.mode); return { split_tunnel_mode: mode };
@@ -66,6 +92,7 @@ mockIPC(async (command, payload) => {
     case 'stop_tgproxy': telegram = false; return;
     case 'get_tgproxy_status': return { state: telegram ? 'running' : 'stopped', host: 'localhost', port: 0, secret: '', tg_link: '', uptime_secs: 0 };
     default:
+      if (command.startsWith('set_smart_hosts_') || command.startsWith('set_youtube_')) throw new Error('Недоступно в демо');
       if (command.startsWith('set_')) return args?.enabled ?? args?.enable ?? args?.minutes ?? args?.mode;
       throw new Error('Недоступно в демо');
   }

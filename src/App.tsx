@@ -29,6 +29,7 @@ import { UpdateBanner } from "./components/UpdateBanner";
 import { UpdateDialog, UpdatePhase } from "./components/UpdateDialog";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { DashboardView } from "./components/views/DashboardView";
+import { ExpertJump, type ExpertDestination } from './components/ExpertNav';
 import { AlertCircle, CheckCircle2, ShieldAlert, X } from "lucide-react";
 import { I18nProvider, useI18n } from "./i18n";
 import { formatErrorMessage } from "./utils/error";
@@ -67,6 +68,12 @@ const AppContent: React.FC = () => {
   const { t } = useI18n();
 
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
+  const pendingJump = useRef<ExpertDestination | null>(null);
+  const openSection = useCallback((tab: NavTab, target: ExpertDestination) => {
+    pendingJump.current = target;
+    setActiveTab(tab);
+  }, []);
+  const expertJump = React.useMemo(() => ({ open: openSection, pending: pendingJump }), [openSection]);
   // Page transitions slide the way the sidebar moves: down the list →
   // the new page comes from below, up the list → from above.
   const lastTabRef = useRef<NavTab>(activeTab);
@@ -1234,7 +1241,7 @@ setEngineDebug(cfg.engine_debug ?? false);
           initial="enter"
           animate="center"
           exit="exit"
-          className={`${activeTab === "dashboard" ? "" : "page-enter "}relative z-10 flex-1 overflow-y-auto px-8 py-6 space-y-4`}
+          className={`${activeTab === "dashboard" || expertMode ? "" : "page-enter "}relative z-10 flex-1 overflow-y-auto px-8 py-6 space-y-4`}
         >
           <ErrorBoundary key={activeTab} label={activeTab}>
           {/* Conflicting Software Warning Banner */}
@@ -1260,9 +1267,11 @@ setEngineDebug(cfg.engine_debug ?? false);
             )}
 
           <React.Suspense fallback={<div role="status" className="p-6 text-center text-ink3">…</div>}>
+          <ExpertJump.Provider value={expertJump}>
           {activeTab === "dashboard" && (
             <DashboardView
               expertMode={expertMode}
+              logs={expertMode ? logs : undefined}
               status={status}
               diagnostics={diagnostics}
               strategies={strategies}
@@ -1382,6 +1391,7 @@ engineDebug={engineDebug}
               updateInfo={updateInfo}
             />
           )}
+          </ExpertJump.Provider>
           </React.Suspense>
           </ErrorBoundary>
         </motion.main>
