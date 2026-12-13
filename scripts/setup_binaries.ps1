@@ -37,9 +37,9 @@ $RequiredFiles = @("winws2.exe", "winws.exe", "WinDivert.dll", "WinDivert64.sys"
 # ==============================================================================
 $UpstreamPins = @{
     "zapret2" = @{
-        Label  = "bol-van/zapret2 v1.0.8"
-        Url    = "https://github.com/bol-van/zapret2/releases/download/v1.0.8/zapret2-v1.0.8.zip"
-        Sha256 = "f2b84934a72536ec0ab4fdf71881a7d596ba67aef3f241dc8c9bc6260e534dd2"
+        Label  = "bol-van/zapret2 v1.0.9"
+        Url    = "https://github.com/bol-van/zapret2/releases/download/v1.0.9/zapret2-v1.0.9.zip"
+        Sha256 = "e0c9bcc6044e285717bab15a2d32f9cb2ea1c266f51bcea03277d6509e47789f"
     }
     "flowseal" = @{
         Label  = "Flowseal/zapret-discord-youtube 1.10.4"
@@ -112,8 +112,8 @@ $NeedsZapret2 = (-not (Test-Path (Join-Path $BinDir "winws2.exe"))) -or
 if ($NeedsZapret2) {
     $Pin = $UpstreamPins["zapret2"]
     Write-Host ("==> Downloading {0} from GitHub..." -f $Pin.Label) -ForegroundColor Cyan
-    $Z2Zip = Join-Path $env:TEMP "zapret2-v1.0.8.zip"
-    $Z2Dir = Join-Path $env:TEMP "zapret2-v1.0.8-extracted"
+    $Z2Zip = Join-Path $env:TEMP "zapret2-v1.0.9.zip"
+    $Z2Dir = Join-Path $env:TEMP "zapret2-v1.0.9-extracted"
 
     Invoke-WebRequest -Uri $Pin.Url -OutFile $Z2Zip
     Test-PinnedHash -Path $Z2Zip -ExpectedSha256 $Pin.Sha256 -Label $Pin.Label
@@ -152,7 +152,10 @@ if ($NeedsFlowseal) {
     $FoundBin = Get-ChildItem -Path $FsDir -Recurse -Directory -Filter "bin" | Select-Object -First 1
     if ($FoundBin) {
         Get-ChildItem -Path $FoundBin.FullName | ForEach-Object {
-            Copy-Item -Path $_.FullName -Destination $BinDir -Force
+            # Keep the verified runtime and driver from the zapret2 bundle.
+            if ($_.Name -eq 'winws.exe' -or $_.Extension -eq '.bin') {
+                Copy-Item -Path $_.FullName -Destination $BinDir -Force
+            }
         }
     }
 

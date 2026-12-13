@@ -70,11 +70,11 @@ check(quick ? 'Repository' : 'Rust', () => {
   return lines.join('\n');
 });
 if (!quick) {
-  const engine = join(root, 'bin', 'winws2-asinvoker.exe');
+  const engine = process.env.ZAPRET_TEST_ENGINE || join(root, 'bin', 'winws2-asinvoker.exe');
   if (existsSync(engine)) {
     check('Engine dry-run', () => run(engine, ['--dry-run', '--wf-tcp-out=443',
       '--lua-init=@zapret-lib.lua', '--filter-tcp=443', '--hostlist=lists/list-google.txt'],
-    { cwd: join(root, 'bin'), timeout: 30000 }));
+    { cwd: join(root, 'bin'), timeout: 30000, env: { ...process.env, __COMPAT_LAYER: 'RunAsInvoker' } }));
   } else {
     results.push({ name: 'Engine dry-run', status: 'SKIP', detail: 'Missing bin/winws2-asinvoker.exe' });
     write('SKIP Engine dry-run (missing bin/winws2-asinvoker.exe)');
