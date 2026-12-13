@@ -29,14 +29,30 @@ export function WarpCard() {
       running.current = false;
     }
   };
-  useEffect(() => { void update('status'); }, []);
+  useEffect(() => {
+    const refresh = () => { if (!document.hidden) void update('status'); };
+    refresh();
+    document.addEventListener('visibilitychange', refresh);
+    return () => document.removeEventListener('visibilitychange', refresh);
+  }, []);
+  // The daemon may still be negotiating after the initial CLI command.
+  const retries = useRef(0);
+  useEffect(() => {
+    if (busy || status !== 'pending' || document.hidden || retries.current >= 5) return;
+    const timer = window.setTimeout(() => {
+      if (document.hidden) return;
+      retries.current++;
+      void update('status');
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [busy, status]);
   const off = status === 'disconnected';
   return <div className="t-card p-5 space-y-3">
     <div className="flex items-center gap-3">
       <div className="rounded-xl p-2 bg-accent-wash border border-accent-line"><ServiceIcon id="cloudflare" size={22}/></div>
       <h3 className="text-sm font-semibold text-ink">Cloudflare WARP</h3>
       <span className="rounded-chip bg-accent-wash px-2 py-1 text-[10px] font-mono text-accent">BETA</span>
-      <button type="button" aria-label={t.dns.refreshCurrentTitle} disabled={busy} className="p-2 ml-auto text-ink3 hover:text-accent" onClick={() => update('status')}><RefreshCw size={16} className={busy ? 'animate-spin' : ''}/></button>
+      <button type="button" aria-label={`WARP · ${t.appSplit.refresh}`} disabled={busy} className="p-2 ml-auto text-ink3 hover:text-accent" onClick={() => { retries.current = 0; void update('status'); }}><RefreshCw size={16} className={busy ? 'animate-spin' : ''}/></button>
     </div>
     <p className="text-[11px] text-ink4">{t.warp.description}</p>
     <div className="flex flex-wrap gap-3 items-center justify-between p-3 rounded-panel bg-cardin border border-line">

@@ -520,7 +520,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
               // backend catalog); user customs get none.
               const hint =
                 p.id === "system"
-                  ? t.dns.hintSystem
+                  ? dnsScope === 'split' ? null : t.dns.hintSystem
                   : p.id === "cloudflare"
                   ? t.dns.hintCloudflare
                   : p.id === "comss"
@@ -543,7 +543,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
                       already shows the same "active" state (check +
                       label), so a badge here only repeated it. */}
                   <div className="flex items-center gap-2 min-w-0">
-                  <span className="text-xs font-semibold text-ink truncate" title={p.name}>
+                    <span className="text-xs font-semibold text-ink truncate" title={p.id === 'system' && dnsScope === 'split' ? t.dns.currentDnsLabel : p.name}>
                       {p.id === 'system' && dnsScope === 'split' ? t.dns.currentDnsLabel : displayName}
                       {hint && (
                         <span className="font-normal text-ink4"> · {hint}</span>
@@ -1046,7 +1046,8 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
           className="flex w-full items-center gap-3 text-left rounded-panel border border-accent-line bg-accent-wash p-3 hover:bg-hovert transition-colors">
           <Server className="text-accent shrink-0" size={18}/>
           <span className="flex-1 min-w-0"><strong className="block text-xs text-ink">{t.dns.serversTitle}</strong>
-            <span className="block truncate text-[11px] text-ink3 mt-1">{current?.name ?? dnsStatus?.current_dns.join(' · ') ?? t.expert.noData}</span>
+            <span className="block truncate text-[11px] text-ink3 mt-1">{dnsScope === 'split' && !dnsStatus?.split_dns_active
+              ? t.dns.currentDnsLabel : current?.name ?? dnsStatus?.current_dns.join(' · ') ?? t.expert.noData}</span>
           </span>
           <span className="font-mono text-xs text-accent">{dnsStatus?.available_providers.length ?? 0}</span>
           <ChevronRight className="text-accent shrink-0" size={16}/>

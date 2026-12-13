@@ -92,6 +92,8 @@ export function PresetCategories({ panels }: { panels: Record<Id, ReactNode> }) 
         </div>
       </div>
     </dialog>
-    {visited.map(id => <section key={id} id={id} aria-label={names[id]} hidden={current !== id}>{panels[id]}</section>)}
+    {visited.map(id => <section key={id} id={id} aria-label={names[id]} hidden={current !== id}>
+      {(id !== 'expert-warp' || current === id) && panels[id]}
+    </section>)}
   </div>;
 }
