@@ -1,11 +1,6 @@
 import React, { useState, useCallback } from "react";
+import { ServiceIcon } from './ServiceIcon';
 import {
-  Youtube,
-  MessageSquare,
-  Volume2,
-  Send,
-  Twitter,
-  Globe,
   Activity,
   AlertCircle,
   RefreshCw,
@@ -260,25 +255,25 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
             {renderServiceMiniCard(
               "YouTube",
               report.youtube,
-              <Youtube className="h-4 w-4 text-red-400" />,
+              <ServiceIcon id="youtube" />,
               "bg-red-500/10 border-red-500/20 text-red-400"
             )}
             {renderServiceMiniCard(
               "Discord",
               report.discord,
-              <MessageSquare className="h-4 w-4 text-indigo-400" />,
+              <ServiceIcon id="discord" />,
               "bg-indigo-500/10 border-indigo-500/20 text-indigo-300"
             )}
             {renderServiceMiniCard(
               t.dashboard.svcVoice,
               report.discord_voice,
-              <Volume2 className="h-4 w-4 text-violet-400" />,
+              <ServiceIcon id="discord_voice" />,
               "bg-violet-500/10 border-violet-500/20 text-violet-300"
             )}
             {renderServiceMiniCard(
               "Telegram",
               report.telegram,
-              <Send className="h-4 w-4 text-sky-400" />,
+              <ServiceIcon id="telegram" />,
               "bg-sky-500/10 border-sky-500/20 text-sky-300"
             )}
           </div>
@@ -330,7 +325,7 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
             t.diagnostics.youtubeTitle,
             t.diagnostics.youtubeSubtitle,
             report.youtube,
-            <Youtube className="h-4 w-4 text-red-400" />,
+            <ServiceIcon id="youtube" />,
             "bg-red-500/15",
             0
           )}
@@ -338,7 +333,7 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
             t.diagnostics.discordTitle,
             t.diagnostics.discordSubtitle,
             report.discord,
-            <MessageSquare className="h-4 w-4 text-indigo-400" />,
+            <ServiceIcon id="discord" />,
             "bg-indigo-500/15",
             1
           )}
@@ -346,7 +341,7 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
             t.diagnostics.discordVoiceTitle,
             t.diagnostics.discordVoiceSubtitle,
             report.discord_voice,
-            <Volume2 className="h-4 w-4 text-violet-400" />,
+            <ServiceIcon id="discord_voice" />,
             "bg-violet-500/15",
             2
           )}
@@ -354,7 +349,7 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
             t.diagnostics.telegramTitle,
             t.diagnostics.telegramSubtitle,
             report.telegram,
-            <Send className="h-4 w-4 text-sky-400" />,
+            <ServiceIcon id="telegram" />,
             "bg-sky-500/15",
             3
           )}
@@ -362,7 +357,7 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
             t.diagnostics.twitterTitle,
             t.diagnostics.twitterSubtitle,
             report.twitter,
-            <Twitter className="h-4 w-4 text-accent" />,
+            <ServiceIcon id="twitter" />,
             "bg-accent-wash",
             4
           )}
@@ -370,7 +365,7 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
             t.diagnostics.cloudflareTitle,
             t.diagnostics.cloudflareSubtitle,
             report.cloudflare,
-            <Globe className="h-4 w-4 text-amber-400" />,
+            <ServiceIcon id="cloudflare" />,
             "bg-amber-500/15",
             5
           )}

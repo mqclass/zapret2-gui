@@ -435,13 +435,13 @@ export const uk: Translations = {
     applying: "Застосування налаштувань...",
     activeBadge: "АКТИВНИЙ",
     dohBadge: "DoH / DoT",
-    successApplied: "DNS успішно оновлено на адаптері",
+    successApplied: "Налаштування DNS застосовано",
     closeBtn: "Закрити",
     scopeLabel: "Режим дії DNS:",
     scopeFullTitle: "Уся система Windows",
     scopeFullDesc: "DNS застосовується на мережевому адаптері для всіх додатків ПК",
     scopeSplitTitle: "Вибірковий Split-DNS (NRPT)",
-    scopeSplitDesc: "Безпечний режим: DNS змінюється лише для YouTube, Discord, соцмереж та заблокованих сайтів. Локальна мережа та банки йдуть через звичайний DNS провайдера",
+    scopeSplitDesc: "Вибраний DNS використовується для доменів зі списку. Решта запитів іде через поточний DNS адаптера.",
     splitActiveBadge: "SPLIT-DNS",
     simpleHint:
       "DNS — це довідник адрес сайтів. Якщо сайти не відкриваються, спробуйте інший",
@@ -817,7 +817,15 @@ export const uk: Translations = {
     modeGame: "Ігровий",
 
   },
+  warp: {
+    description: 'Керує офіційним клієнтом на всьому пристрої. Спочатку завершіть налаштування в Cloudflare та виберіть режим WARP. Зупинка zapret2 не вимикає тунель.',
+    missing: 'Клієнт Cloudflare не знайдено. Після встановлення оновіть стан.', install: 'Завантажити клієнт',
+    connect: 'Підключити', disconnect: 'Відключити', pending: 'Перевіряю підключення…', disconnected: 'Відключено',
+    connected: 'Тунель підтверджено Cloudflare', dnsonly: 'Клієнт підключено, але тестовий запит пройшов поза WARP. Перевірте режим і винятки.',
+    unverified: 'Клієнт підключено. Перевірити тунель не вдалося.', unknown: 'Перевірте стан у застосунку Cloudflare.',
+  },
   expert: {
+    categories: 'Налаштувати категорії',
     system: "Система",
     updates: "Оновлення",
     appearance: "Оформлення",

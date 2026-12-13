@@ -7,7 +7,9 @@ import { StrategySelector } from "../StrategySelector";
 import { Controls } from "../Controls";
 import { ListsView } from "./ListsView";
 import { TunnelModeSection } from "../TunnelModeSection";
-import { ExpertNav } from '../ExpertNav';
+import { ExpertJump } from '../ExpertNav';
+import { PresetCategories } from '../PresetCategories';
+import { WarpCard } from '../WarpCard';
 
 interface PresetsViewProps {
   /** Shell view mode (redesign): false = Простой вид, true = Эксперт. */
@@ -161,7 +163,7 @@ export const PresetsView: React.FC<PresetsViewProps> = React.memo(
     onToggleAutoHostlist,
     onExpertModeChange,
   }) => {
-    const { t } = useI18n();
+    const jump = React.useContext(ExpertJump);
     const activeStratObj = strategies.find((s) => s.id === activeStrategyId);
     const selectedStratObj = strategies.find((s) => s.id === selectedStrategyId);
     const activeStratName = activeStratObj?.name || activeStrategyId;
@@ -182,14 +184,14 @@ export const PresetsView: React.FC<PresetsViewProps> = React.memo(
             onSaveCustomProfile={onSaveCustomProfile}
             onDeleteCustomProfile={onDeleteCustomProfile}
             disabled={disabled}
-            onShowAllStrategies={() => onExpertModeChange(true)}
-            onShowExpert={() => onExpertModeChange(true)}
+            onShowAllStrategies={() => { jump.pending.current = 'expert-presets'; onExpertModeChange(true); }}
+            onShowExpert={() => { jump.pending.current = 'expert-presets'; onExpertModeChange(true); }}
           />
           <HostlistSummary
             autoHostlistOn={autoHostlistOn}
             supervisorState={supervisorState}
             onToggleAutoHostlist={onToggleAutoHostlist}
-            onEditLists={() => onExpertModeChange(true)}
+            onEditLists={() => { jump.pending.current = 'expert-lists'; onExpertModeChange(true); }}
             disabled={disabled}
           />
         </div>
@@ -197,9 +199,8 @@ export const PresetsView: React.FC<PresetsViewProps> = React.memo(
     }
 
     return (
-      <div className="expert-page">
-        <ExpertNav links={[["expert-presets", t.dashboard.hubPresets], ["expert-controls", t.controls.advanced], ["expert-mode", t.presetsTab.tunnelModeLine], ["expert-lists", t.presetsTab.listsTitle]]}/>
-        <section id="expert-presets" tabIndex={-1}>
+      <PresetCategories panels={{
+        'expert-presets':
         <StrategySelector
           variant="full"
           strategies={strategies}
@@ -212,10 +213,8 @@ export const PresetsView: React.FC<PresetsViewProps> = React.memo(
           onSaveCustomProfile={onSaveCustomProfile}
           onDeleteCustomProfile={onDeleteCustomProfile}
           disabled={disabled}
-        />
-
-        </section>
-        <section id="expert-controls" tabIndex={-1}>
+        />,
+        'expert-controls':
         <Controls
           state={supervisorState}
           activeStrategyName={activeStratName}
@@ -224,10 +223,8 @@ export const PresetsView: React.FC<PresetsViewProps> = React.memo(
           onStop={onStopStrategy}
           onSwitchToSelected={() => onStartStrategy(selectedStrategyId)}
           disabled={disabled}
-        />
-
-        </section>
-        <section id="expert-mode" tabIndex={-1}>
+        />,
+        'expert-mode':
         <TunnelModeSection
           currentMode={splitTunnelMode}
           appliedMode={appliedMode}
@@ -236,11 +233,10 @@ export const PresetsView: React.FC<PresetsViewProps> = React.memo(
           activeCustomArgs={activeCustomArgs}
           onModeChange={onModeChange}
           disabled={disabled}
-        />
-
-        </section>
-        <section id="expert-lists" tabIndex={-1}><ListsView expertMode={expertMode} /></section>
-      </div>
+        />,
+        'expert-lists': <ListsView expertMode={expertMode} />,
+        'expert-warp': <WarpCard />,
+      }}/>
     );
   }
 );

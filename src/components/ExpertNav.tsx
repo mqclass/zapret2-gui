@@ -2,7 +2,7 @@ import React, { useLayoutEffect, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 import type { NavTab } from './Sidebar';
 
-export type ExpertDestination = 'expert-logs' | 'expert-watchdog' | 'expert-mode';
+export type ExpertDestination = 'expert-logs' | 'expert-watchdog' | 'expert-mode' | 'expert-lists' | 'expert-presets';
 export const ExpertJump = React.createContext<{
   open: (tab: NavTab, target: ExpertDestination) => void;
   pending: React.MutableRefObject<ExpertDestination | null>;

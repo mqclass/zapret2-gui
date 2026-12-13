@@ -813,7 +813,9 @@ export interface Translations {
     modeGame: string;
 
   };
+  warp: Record<'description' | 'missing' | 'install' | 'connect' | 'disconnect' | 'pending' | 'disconnected' | 'connected' | 'dnsonly' | 'unverified' | 'unknown', string>;
   expert: {
+    categories: string;
     system: string;
     updates: string;
     appearance: string;

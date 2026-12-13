@@ -11,6 +11,7 @@ const strategies = [
   ['flowseal-fake-tls-auto', 'Flowseal Fake TLS Auto', 'Discord'],
   ['flowseal-alt11', 'Flowseal ALT11', 'YouTube + Discord'],
   ['wssize', 'YouTube WS', 'Googlevideo'],
+  ['prism-ws', 'zapret2 Prism + YouTube WS', 'Prism для сайтов и WS для googlevideo.com'],
   ['clone', 'TLS Clone', 'TLS'],
   ['prism', 'zapret2 Prism', 'Разделение запроса без дополнительных TCP-фейков'],
   ['orbit', 'zapret2 Orbit', 'Обратный порядок сегментов'],
@@ -21,10 +22,13 @@ let started = 0;
 let mode = 'full';
 let telegram = false;
 const dns: DnsStatus = {
-  adapter_name: 'Демо', current_dns: [], active_provider_id: 'system', dns_scope: 'full',
+  adapter_name: 'Демо', current_dns: ['192.0.2.1'], active_servers: ['192.0.2.1'], active_provider_id: 'system', dns_scope: 'full',
   available_providers: [
     { id: 'system', name: 'DHCP', primary: '', secondary: '', description: 'Демо' },
     { id: 'cloudflare', name: 'Cloudflare', primary: '1.1.1.1', secondary: '1.0.0.1', description: 'Демо' },
+    { id: 'comss', name: 'Comss.one', primary: '92.223.109.31', secondary: '91.217.137.37', description: 'Демо' },
+    { id: 'google', name: 'Google', primary: '8.8.8.8', secondary: '8.8.4.4', description: 'Демо' },
+    { id: 'quad9', name: 'Quad9', primary: '9.9.9.9', secondary: '149.112.112.112', description: 'Демо' },
   ],
 };
 const hosts: SmartHostsStatus = {
@@ -70,14 +74,26 @@ mockIPC(async (command, payload) => {
     case 'list_domain_files': case 'read_domain_list': return [];
     case 'get_app_split_config': return { mode: 'disabled', apps: [] };
     case 'get_smart_hosts_status': return hosts;
-    case 'get_dns_status': return dns;
+    case 'warp_client': return 'missing';
+    case 'get_dns_status': return { ...dns };
+    case 'add_custom_dns': {
+      dns.available_providers.push({ id: `custom:${Date.now()}`, name: String(args?.name), primary: String(args?.primary), secondary: String(args?.secondary || ''), description: 'Демо' });
+      return { ...dns };
+    }
+    case 'remove_custom_dns': {
+      dns.available_providers = dns.available_providers.filter(p => p.id !== `custom:${args?.id}`);
+      return { ...dns };
+    }
     case 'set_system_dns': {
       const provider = dns.available_providers.find(p => p.id === args?.providerId);
       if (!provider) throw new Error('Недоступно в демо');
       dns.active_provider_id = provider.id;
       dns.dns_scope = args?.scope === 'split' ? 'split' : 'full';
       dns.split_dns_active = dns.dns_scope === 'split' && provider.id !== 'system';
-      dns.current_dns = [provider.primary, provider.secondary].filter(Boolean);
+      const servers = [provider.primary, provider.secondary].filter(Boolean);
+      dns.split_dns_servers = dns.split_dns_active ? servers : [];
+      if (dns.dns_scope === 'full') dns.active_servers = servers.length ? servers : ['192.0.2.1'];
+      dns.current_dns = dns.split_dns_active ? servers : dns.active_servers ?? [];
       return { ...dns };
     }
     case 'refresh_probes': await new Promise(resolve => setTimeout(resolve, 400)); return probes();

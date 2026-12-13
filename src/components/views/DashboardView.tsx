@@ -1,18 +1,15 @@
 import { TelegramView } from "./TelegramView";
+import { ServiceIcon } from '../ServiceIcon';
 import React from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { motion, AnimatePresence, Variants } from "framer-motion";
 import { AnimatedNumber } from "../AnimatedNumber";
 import {
-  Tv,
   Wrench,
-  Mic,
   AlertTriangle,
   Loader2,
   RefreshCw,
   Sparkles,
-  MessageCircle,
-  Send,
 } from "lucide-react";
 import {
   SupervisorStatus,
@@ -568,7 +565,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
                   <div key={s.name} className="min-w-0 rounded-xl border border-line bg-card px-3 py-3 transition-colors hover:border-linestrong">
                     <div className="flex items-center justify-between gap-1">
                       <span className="flex items-center gap-1.5 min-w-0 text-[12px] text-ink2">
-                        {React.createElement([Tv, MessageCircle, Mic, Send][i], { size: 14, className: 'shrink-0 text-ink3', 'aria-hidden': true })}
+                        <ServiceIcon id={(['youtube','discord','discord_voice','telegram'] as const)[i]}/>
                         <span className="truncate" title={s.name}>{s.name}</span>
                       </span>
                       <span className={`h-[5px] w-[5px] shrink-0 rounded-full ${dot}`} title={word} />

@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import {
-  Activity, ArrowUpRight, ChevronDown, Cloud, Cpu, FlaskConical, Globe2, Layers,
-  MessageCircle, Mic, Radio, RefreshCw, Send, Terminal, Tv, Waypoints, X,
+  Activity, ArrowUpRight, ChevronDown, Cpu, FlaskConical, Globe2, Layers,
+  Radio, RefreshCw, Terminal, Waypoints,
 } from 'lucide-react';
+import { ServiceIcon } from '../ServiceIcon';
 import { useI18n } from '../../i18n';
 import type { DiagnosticsReport, LogEntry, LuaStrategy, SplitTunnelMode, SupervisorStatus } from '../../types';
 import { LayoutEditor, readLayout, serviceNames, targets, type Section, type Target, type Layout } from '../ExpertLayout';
@@ -33,7 +34,6 @@ interface ExpertProps {
   refreshing: boolean;
 }
 
-const icons = { youtube: Tv, discord: MessageCircle, discord_voice: Mic, telegram: Send, twitter: X, cloudflare: Cloud };
 const colors = { operational: 'text-emerald-300', degraded: 'text-amber-300', blocked: 'text-rose-300', checking: 'text-ink3' };
 
 function Services({ diagnostics, history, onRefresh, refreshing, layout }:
@@ -56,13 +56,12 @@ function Services({ diagnostics, history, onRefresh, refreshing, layout }:
     </div>
     <div className="expert-services" data-count={shown.length}>
       {shown.map(id => {
-        const Icon = icons[id];
         const probe = diagnostics[id];
         const state = probe?.status ?? 'checking';
         return <button key={id} type="button" className="expert-probe" aria-expanded={active === id}
           onClick={() => setExpanded(active === id ? null : id)}>
           <span className="flex min-w-0 items-center gap-2 text-xs text-ink2">
-            <Icon size={14} className="shrink-0 text-ink3"/><span className="truncate">{names[id]}</span>
+            <ServiceIcon id={id}/><span className="truncate">{names[id]}</span>
             <ChevronDown size={13} className={`ml-auto shrink-0 text-ink4 transition-transform ${active === id ? 'rotate-180' : ''}`}/>
           </span>
           <span className="expert-reading font-mono font-light leading-none">

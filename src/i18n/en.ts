@@ -435,13 +435,13 @@ export const en: Translations = {
     applying: "Applying DNS configuration...",
     activeBadge: "ACTIVE",
     dohBadge: "DoH / DoT",
-    successApplied: "DNS configured on network adapter successfully",
+    successApplied: "DNS settings applied",
     closeBtn: "Close",
     scopeLabel: "DNS Scope Mode:",
     scopeFullTitle: "Entire Windows System",
     scopeFullDesc: "DNS applied on the active network adapter for all PC applications",
     scopeSplitTitle: "Selective Split-DNS (NRPT)",
-    scopeSplitDesc: "Safe mode: DNS redirected only for YouTube, Discord, social media, and blocked domains. Local network and banks use default ISP DNS",
+    scopeSplitDesc: "Use the selected DNS for listed domains. Other queries use the adapter's current DNS.",
     splitActiveBadge: "SPLIT-DNS",
     simpleHint:
       "DNS is the address book of websites. If sites won't open, try another one",
@@ -817,7 +817,15 @@ export const en: Translations = {
     modeGame: "Gaming",
 
   },
+  warp: {
+    description: 'Controls the official client system-wide. Complete setup in Cloudflare and select WARP mode first. Stopping zapret2 leaves WARP connected.',
+    missing: 'Cloudflare client not found. Refresh after installing.', install: 'Download client',
+    connect: 'Connect', disconnect: 'Disconnect', pending: 'Checking connection…', disconnected: 'Disconnected',
+    connected: 'Tunnel verified by Cloudflare', dnsonly: 'Client connected, but the test request went outside WARP. Check mode and exclusions.',
+    unverified: 'Client connected. Tunnel verification failed.', unknown: 'Check the Cloudflare app for details.',
+  },
   expert: {
+    categories: 'Customize categories',
     system: "System",
     updates: "Updates",
     appearance: "Appearance",

@@ -19,6 +19,8 @@ import {
   Clock,
   Gauge,
   Server,
+  ChevronRight,
+  X,
   ImageOff,
 } from "lucide-react";
 import { AssetCheckResult, DnsStatus, SpeedtestResult, SmartHostsStatus, YoutubeCheckResult } from "../../types";
@@ -51,6 +53,9 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
   const [customPrimary, setCustomPrimary] = useState("");
   const [customSecondary, setCustomSecondary] = useState("");
   const [isAddingCustom, setIsAddingCustom] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const resolverDialog = React.useRef<HTMLDialogElement>(null);
+  const dnsBusy = isLoadingDns || applyingDnsId !== null || isAddingCustom || removing;
   const [isDnsSplitOpen, setIsDnsSplitOpen] = useState(false);
 
   // Speedtest State
@@ -63,7 +68,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
   const [hostsBusy, setHostsBusy] = useState<boolean>(false);
   const [hostsBusyOp, setHostsBusyOp] = useState<"toggle" | "refresh" | "sources" | null>(null);
   const [hostsError, setHostsError] = useState<string | null>(null);
-  const hostsTimers = React.useRef<number[]>([]);
+  const messageTimer = React.useRef<number | undefined>(undefined);
 
   const hostsLastErrorText = (raw: string): string => {
     if (/Не удалось скачать|error sending request|dns\.geohide\.ru/i.test(raw)) {
@@ -74,15 +79,14 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
 
   useEffect(() => {
     return () => {
-      hostsTimers.current.forEach((id) => window.clearTimeout(id));
-      hostsTimers.current = [];
+      window.clearTimeout(messageTimer.current);
     };
   }, []);
 
   const flashHostsMessage = (msg: string) => {
     setDnsMessage(msg);
-    const id = window.setTimeout(() => setDnsMessage(null), 4000);
-    hostsTimers.current.push(id);
+    window.clearTimeout(messageTimer.current);
+    messageTimer.current = window.setTimeout(() => setDnsMessage(null), 4000);
   };
 
   useEffect(() => {
@@ -302,8 +306,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
       if (updated.dns_scope) {
         setDnsScope(updated.dns_scope);
       }
-      setDnsMessage(t.dns.successApplied);
-      setTimeout(() => setDnsMessage(null), 4000);
+      flashHostsMessage(t.dns.successApplied);
       return true;
     } catch (err: any) {
       console.error("Failed to set system DNS:", err);
@@ -318,7 +321,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
     const prevScope = dnsScope;
     setDnsScope(newScope);
     const currentId = dnsStatus?.active_provider_id || dnsStatus?.current_provider;
-    if (currentId && currentId !== "system" && currentId !== "dhcp") {
+    if (currentId && currentId !== "system" && currentId !== "dhcp" && currentId !== 'external') {
       // Roll back the optimistic scope switch if the apply fails.
       const ok = await handleApplyDns(currentId, newScope);
       if (!ok) {
@@ -341,8 +344,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
       setCustomName("");
       setCustomPrimary("");
       setCustomSecondary("");
-      setDnsMessage(t.dns.successApplied);
-      setTimeout(() => setDnsMessage(null), 4000);
+      flashHostsMessage(t.dns.serversSubtitle);
     } catch (err: any) {
       console.error("Failed to add custom DNS:", err);
       setDnsError(formatErrorMessage(err));
@@ -352,6 +354,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
   };
 
   const handleRemoveCustomDns = async (providerId: string) => {
+    setRemoving(true);
     // providerId is "custom:<id>"; strip the prefix for the backend.
     const id = providerId.startsWith("custom:") ? providerId.slice(7) : providerId;
     setDnsError(null);
@@ -362,6 +365,8 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
     } catch (err: any) {
       console.error("Failed to remove custom DNS:", err);
       setDnsError(formatErrorMessage(err));
+    } finally {
+      setRemoving(false);
     }
   };
 
@@ -462,7 +467,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
             <button
               type="button"
               onClick={loadDns}
-              disabled={isLoadingDns}
+              disabled={dnsBusy}
               className="p-1.5 rounded-control border border-line bg-raise text-ink4 hover:text-ink hover:bg-hovert transition-all cursor-pointer disabled:opacity-50 shrink-0"
               title={t.dns.refreshCurrentTitle}
             >
@@ -538,8 +543,8 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
                       already shows the same "active" state (check +
                       label), so a badge here only repeated it. */}
                   <div className="flex items-center gap-2 min-w-0">
-                    <span className="text-xs font-semibold text-ink truncate" title={p.name}>
-                      {displayName}
+                  <span className="text-xs font-semibold text-ink truncate" title={p.name}>
+                      {p.id === 'system' && dnsScope === 'split' ? t.dns.currentDnsLabel : displayName}
                       {hint && (
                         <span className="font-normal text-ink4"> · {hint}</span>
                       )}
@@ -548,7 +553,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
                   <button
                     type="button"
                     onClick={() => handleApplyDns(p.id)}
-                    disabled={isCurrent || isApplying}
+                    disabled={isCurrent || dnsBusy}
                     className={`flex items-center gap-1.5 rounded-control px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer disabled:cursor-not-allowed shrink-0 ${
                       isCurrent
                         ? splitActive
@@ -918,13 +923,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
     );
   }
 
-  // items-start on the grid: the cards have very different heights, and
-  // the grid default (stretch) turned the short ones into giant empty
-  // voids. Each card takes its natural height. The smart-hosts and
-  // YouTube-throttle panels are top-level grid items (not nested inside
-  // the DNS card), and the DNS servers list is its own full-width item:
-  // nesting the list inside the DNS card stretched row 1 to the height
-  // of the whole list and left the right column empty below Smart hosts.
+  const current = dnsStatus?.available_providers.find(p => p.id === dnsStatus.active_provider_id);
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pb-4 items-start">
       {/* DNS Manager Section */}
@@ -942,7 +941,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
           <button
             type="button"
             onClick={loadDns}
-            disabled={isLoadingDns}
+            disabled={dnsBusy}
             className="p-1.5 rounded-control border border-line bg-raise text-ink4 hover:text-ink hover:bg-hovert transition-all cursor-pointer disabled:opacity-50 shrink-0"
             title={t.dns.refreshCurrentTitle}
           >
@@ -991,6 +990,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
             <button
               type="button"
               onClick={() => handleScopeChange("full")}
+              disabled={dnsBusy || dnsScope === 'full'}
               className={`flex flex-col text-left p-2.5 rounded-control border transition-all cursor-pointer ${
                 dnsScope === "full"
                   ? "border-accent-line bg-accent-wash text-ink ring-1 ring-accent-line shadow-sm"
@@ -1003,6 +1003,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
             <button
               type="button"
               onClick={() => handleScopeChange("split")}
+              disabled={dnsBusy || dnsScope === 'split'}
               className={`flex flex-col text-left p-2.5 rounded-control border transition-all cursor-pointer ${
                 dnsScope === "split"
                   ? "border-accent-line bg-accent-wash text-ink ring-1 ring-accent-line shadow-sm"
@@ -1018,16 +1019,17 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
         </div>
 
         {/* Educational Scope & Synergy Card */}
-        <div className="rounded-panel border border-accent-line bg-accent/[0.05] p-3.5 space-y-2 text-xs">
-          <div className="flex items-center gap-2 text-accent-soft font-medium">
+        <details className="group rounded-panel border border-accent-line bg-accent/[0.05] p-3.5 space-y-2 text-xs">
+          <summary className="flex cursor-pointer items-center gap-2 text-accent-soft font-medium">
             <ShieldCheck className="h-4 w-4 text-accent shrink-0" />
             <span>{t.dns.scopeBannerTitle}</span>
-          </div>
+            <ChevronRight size={14} className="ml-auto shrink-0 group-open:rotate-90"/>
+          </summary>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-ink3">
             <div className="rounded-control bg-cardin border border-line p-2 space-y-1">
-              <span className="font-semibold text-ink2 block">{t.dns.scopeBannerScope}</span>
-              <p className="text-ink4 leading-relaxed">{t.dns.scopeBannerScopeDesc}</p>
+              <span className="font-semibold text-ink2 block">{dnsScope === 'split' ? t.dns.scopeSplitTitle : t.dns.scopeBannerScope}</span>
+              <p className="text-ink4 leading-relaxed">{dnsScope === 'split' ? t.dns.scopeSplitDesc : t.dns.scopeBannerScopeDesc}</p>
             </div>
             <div className="rounded-control bg-cardin border border-line p-2 space-y-1">
               <span className="font-semibold text-ink2 block">{t.dns.scopeBannerSynergy}</span>
@@ -1038,9 +1040,17 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
           <p className="text-[10px] text-accent-soft italic pt-0.5">
             💡 {t.dns.scopeBannerHint}
           </p>
-        </div>
+        </details>
 
-        {/* Current DNS Status Card */}
+        <button type="button" aria-haspopup="dialog" onClick={() => resolverDialog.current?.showModal()}
+          className="flex w-full items-center gap-3 text-left rounded-panel border border-accent-line bg-accent-wash p-3 hover:bg-hovert transition-colors">
+          <Server className="text-accent shrink-0" size={18}/>
+          <span className="flex-1 min-w-0"><strong className="block text-xs text-ink">{t.dns.serversTitle}</strong>
+            <span className="block truncate text-[11px] text-ink3 mt-1">{current?.name ?? dnsStatus?.current_dns.join(' · ') ?? t.expert.noData}</span>
+          </span>
+          <span className="font-mono text-xs text-accent">{dnsStatus?.available_providers.length ?? 0}</span>
+          <ChevronRight className="text-accent shrink-0" size={16}/>
+        </button>
         {dnsStatus && (
           <div className="rounded-panel border border-line bg-cardin p-3 space-y-1.5">
             <div className="flex items-center justify-between text-xs">
@@ -1054,15 +1064,12 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
               <span className={`font-mono text-[11px] font-semibold ${
                 dnsStatus.split_dns_active ? "text-emerald-400" : "text-accent"
               }`}>
-                {dnsStatus.split_dns_active
-                  ? `Split NRPT: ${dnsStatus.split_dns_servers?.join(", ") || dnsStatus.current_dns.join(", ")}`
-                  : dnsStatus.current_dns && dnsStatus.current_dns.length > 0
-                  ? dnsStatus.current_dns.join(", ")
-                  : dnsStatus.active_servers && dnsStatus.active_servers.length > 0
-                  ? dnsStatus.active_servers.join(", ")
-                  : t.dns.dhcpAuto}
+                {dnsStatus.active_servers?.join(' · ') || (!dnsStatus.split_dns_active && dnsStatus.current_dns.join(' · ')) || t.expert.noData}
               </span>
             </div>
+            {dnsStatus.split_dns_active && <div className="flex justify-between gap-3 text-xs text-ink4">Split DNS (NRPT)
+              <span className="font-mono text-emerald-400">{dnsStatus.split_dns_servers?.join(' · ') || t.expert.noData}</span>
+            </div>}
           </div>
         )}
 
@@ -1194,25 +1201,35 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
           </div>
         </div>
 
-      {/* DNS servers, full width: the providers list + custom form used
-          to live inside the DNS Manager card, which stretched row 1 to
-          the height of the whole list and left the right column empty
-          below Smart hosts. */}
-      <div className="t-card p-5 space-y-4 stagger-item lg:col-span-2" style={{ "--stagger-i": 4 } as React.CSSProperties}>
+      <dialog ref={resolverDialog} aria-labelledby="resolver-title"
+        className="m-auto w-[min(830px,94vw)] max-h-[90vh] rounded-2xl border border-line bg-card text-ink shadow-2xl backdrop:bg-black/60"
+        onClick={e => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>
+        <div className="p-5 space-y-4">
         <div className="flex items-center gap-3 border-b border-line pb-3">
           <div className="flex h-9 w-9 min-w-[36px] max-w-[36px] aspect-square shrink-0 items-center justify-center rounded-panel bg-gradient-to-br from-accent-fill/20 to-accent-fill/5 border border-accent-line text-accent shadow-sm shadow-accent-fill/5">
             <Server className="h-4 w-4 shrink-0" />
           </div>
           <div>
-            <h3 className="text-xs font-semibold text-ink">{t.dns.serversTitle}</h3>
-            <p className="text-[11px] text-ink4">{t.dns.serversSubtitle}</p>
+            <h3 id="resolver-title" className="text-sm font-semibold text-ink">{t.dns.serversTitle}</h3>
+            <p className="text-[11px] text-ink4">{dnsStatus?.adapter_name} · {dnsScope === 'split' ? t.dns.scopeSplitTitle : t.dns.scopeFullTitle}</p>
           </div>
+          <button type="button" aria-label={t.dns.refreshCurrentTitle} className="ml-auto p-2 text-ink3 hover:text-accent" disabled={dnsBusy} onClick={loadDns}><RefreshCw size={16} className={isLoadingDns ? 'animate-spin' : ''}/></button>
+          <button type="button" aria-label={t.dns.closeBtn} className="p-2 text-ink3 hover:text-ink" onClick={() => resolverDialog.current?.close()}><X size={18}/></button>
+        </div>
+        <div className="text-xs space-y-1.5" aria-live="polite">
+          <div className="flex justify-between gap-2 text-ink3">IPv4 · {t.dns.currentDnsLabel}<span className="text-accent font-mono">{dnsStatus?.active_servers?.join(' · ') || t.expert.noData}</span></div>
+          {dnsStatus?.split_dns_active && <div className="flex justify-between gap-2 text-ink3">Split DNS · NRPT<span className="text-accent font-mono">{dnsStatus.split_dns_servers?.join(' · ')}</span></div>}
+          {dnsError && <p role="alert" className="text-rose-400">{dnsError}</p>}
+          {dnsMessage && <p className="text-emerald-400">{dnsMessage}</p>}
         </div>
 
         {/* DNS Providers List */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           {dnsStatus?.available_providers?.map((p) => {
-            const isCurrent = (dnsStatus.active_provider_id || dnsStatus.current_provider) === p.id;
+            const splitDefault = dnsScope === 'split' && p.id === 'system';
+            const isCurrent = splitDefault ? !dnsStatus.split_dns_active :
+              (dnsStatus.active_provider_id || dnsStatus.current_provider) === p.id &&
+              (dnsScope === 'split' ? dnsStatus.split_dns_active : dnsStatus.dns_scope !== 'split');
             const isApplying = applyingDnsId === p.id;
 
             return (
@@ -1224,9 +1241,9 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
                     : "border-line bg-cardin hover:border-line hover:bg-raise"
                 }`}
               >
-                <div className="space-y-0.5">
+                <div className="min-w-0 space-y-0.5 pr-2 break-words">
                   <div className="flex items-center gap-2">
-                    <span className="text-xs font-semibold text-ink">{p.name}</span>
+                    <span className="text-xs font-semibold text-ink">{splitDefault ? t.dns.currentDnsLabel : p.name}</span>
                     {/* No "active" badge here either: the button on the
                         right already shows the same state (check +
                         label) — same dedup as the simple rows above. */}
@@ -1237,10 +1254,10 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
                     )}
                   </div>
                   <p className="text-[11px] text-ink4 font-mono">
-                    {p.primary ? `${p.primary} / ${p.secondary}` : t.dns.dhcpProvider}
+                    {splitDefault ? dnsStatus.active_servers?.join(' · ') || t.expert.noData : p.id === 'system' ? t.dns.dhcpProvider : [p.primary, p.secondary].filter(ip => ip && ip !== '-').join(' · ')}
                   </p>
                   <p className="text-[10px] text-ink5 leading-tight">
-                    {p.description}
+                    {splitDefault ? t.dns.adapterLabel : p.description}
                   </p>
                 </div>
 
@@ -1249,6 +1266,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
                     <button
                       type="button"
                       onClick={() => handleRemoveCustomDns(p.id)}
+                      disabled={dnsBusy || isCurrent}
                       title={t.dns.customDeleteTitle}
                       className="flex items-center justify-center rounded-control p-1.5 text-ink5 hover:text-rose-400 hover:bg-rose-500/10 border border-transparent hover:border-rose-500/30 transition-all cursor-pointer"
                     >
@@ -1258,7 +1276,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
                   <button
                     type="button"
                     onClick={() => handleApplyDns(p.id)}
-                    disabled={isCurrent || isApplying}
+                    disabled={isCurrent || dnsBusy}
                     className={`flex items-center gap-1.5 rounded-control px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer disabled:cursor-not-allowed shrink-0 ${
                       isCurrent
                         ? dnsStatus.split_dns_active
@@ -1328,7 +1346,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
           <button
             type="button"
             onClick={handleAddCustomDns}
-            disabled={isAddingCustom || !customName.trim() || !customPrimary.trim()}
+            disabled={dnsBusy || !customName.trim() || !customPrimary.trim()}
             className="flex items-center gap-1.5 rounded-control px-3 py-1.5 text-xs font-semibold bg-hovert hover:bg-accent-fill hover:text-accent-contrast text-ink3 border border-line transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
           >
             {isAddingCustom ? (
@@ -1339,7 +1357,8 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
             <span>{t.dns.customAddBtn}</span>
           </button>
         </div>
-      </div>
+        </div>
+      </dialog>
 
       {/* YouTube throttle */}
       <div id="expert-youtube" tabIndex={-1} className="t-card p-5 space-y-4 stagger-item" style={{ "--stagger-i": 3 } as React.CSSProperties}>
