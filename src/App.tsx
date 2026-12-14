@@ -26,11 +26,10 @@ import { ThemeContext, ThemeId, applyTheme, readStoredTheme } from "./utils/them
 import { useUiScale, uiScaleStyle } from "./utils/uiScale";
 import { acceptReport, defaultTargets, initialProbes, targets, type Target } from './utils/probeHistory';
 import { TopBar } from "./components/TopBar";
-import { CommandPalette } from "./components/CommandPalette";
 import { useAutoTune } from "./components/AutoTuneModal";
 import { ConflictBanner } from "./components/ConflictBanner";
 import { UpdateBanner } from "./components/UpdateBanner";
-import { UpdateDialog, UpdatePhase } from "./components/UpdateDialog";
+import type { UpdatePhase } from "./components/UpdateDialog";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { DashboardView } from "./components/views/DashboardView";
 import { FeedbackEngine } from './components/ServiceFeedback';
@@ -54,6 +53,8 @@ import { EngineLogContext, useEngineLogs } from './utils/useEngineLogs';
 import { isProbeCycleRunning, onProbeCycleEnd } from "./utils/watchdog";
 import { save } from "@tauri-apps/plugin-dialog";
 
+const CommandPalette = React.lazy(() => import('./components/CommandPalette').then(m => ({ default: m.CommandPalette })));
+const UpdateDialog = React.lazy(() => import('./components/UpdateDialog').then(m => ({ default: m.UpdateDialog })));
 const PresetsView = React.lazy(() => import("./components/views/PresetsView").then(m => ({ default: m.PresetsView })));
 const DnsView = React.lazy(() => import("./components/views/DnsView").then(m => ({ default: m.DnsView })));
 const DiagnosticsLogsView = React.lazy(() => import("./components/views/DiagnosticsLogsView").then(m => ({ default: m.DiagnosticsLogsView })));
@@ -1605,6 +1606,7 @@ engineDebug={engineDebug}
       </AnimatePresence>
 
       {/* Update confirmation / progress dialog */}
+      <React.Suspense fallback={null}>
       {updateDialogOpen && updateInfo && (
         <UpdateDialog
           info={updateInfo}
@@ -1617,10 +1619,12 @@ engineDebug={engineDebug}
           onCancelDownload={handleCancelUpdateDownload}
         />
       )}
+      </React.Suspense>
 
       {/* Command palette (Ctrl/Cmd+K) + its auto-tune modal */}
+      {isPaletteOpen && <React.Suspense fallback={null}>
       <CommandPalette
-        open={isPaletteOpen}
+        open
         onClose={handleClosePalette}
         isRunning={status.state === "running"}
         isTransitioning={
@@ -1640,6 +1644,7 @@ engineDebug={engineDebug}
         onNavigateTab={setActiveTab}
         onStartStrategy={handleStartStrategy}
       />
+      </React.Suspense>}
       {paletteAutoTune.autoTuneModal}
     </div>
     </UptimeContext.Provider>

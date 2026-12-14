@@ -32,7 +32,6 @@ import {
   WindivertDriverStatus,
   WindivertRepairResult,
 } from "../../types";
-import { AppSplitModal } from "../AppSplitModal";
 import {
   ACCENT_PRESETS,
   applyAccent,
@@ -44,6 +43,8 @@ import {
 import { ThemePicker } from "../ThemePicker";
 import { ExpertNav } from '../ExpertNav';
 import { useTheme } from "../../utils/theme";
+
+const AppSplitModal = React.lazy(() => import('../AppSplitModal').then(m => ({ default: m.AppSplitModal })));
 
 /** External links opened via the opener plugin (L-2). The capability allowlist
  *  restricts this to https://github.com/* — no webview navigation is enabled. */
@@ -1325,7 +1326,9 @@ engineDebug,
             </button>
           </div>
         </div>
-        <AppSplitModal isOpen={isAppSplitOpen} onClose={() => setIsAppSplitOpen(false)} />
+        {isAppSplitOpen && <React.Suspense fallback={null}>
+          <AppSplitModal isOpen onClose={() => setIsAppSplitOpen(false)} />
+        </React.Suspense>}
 
         {/* Security & Warning Against Fakes */}
         <div className="rounded-card border border-warnline bg-warnwash p-4 space-y-2 stagger-item" style={{ "--stagger-i": 3 } as React.CSSProperties}>

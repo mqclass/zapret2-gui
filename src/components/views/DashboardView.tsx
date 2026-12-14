@@ -23,11 +23,11 @@ import { HorizonScene } from '../HorizonScene';
 import { EngineUptime } from '../EngineUptime';
 import './dashboard.css';
 import { useAutoTune } from "../AutoTuneModal";
-import { AppSplitModal } from "../AppSplitModal";
-import { CustomConfigGateModal } from "../CustomConfigGateModal";
 import { NavTab } from "../Sidebar";
 
 const ExpertDashboard = React.lazy(() => import('./ExpertDashboard'));
+const AppSplitModal = React.lazy(() => import('../AppSplitModal').then(m => ({ default: m.AppSplitModal })));
+const CustomConfigGateModal = React.lazy(() => import('../CustomConfigGateModal').then(m => ({ default: m.CustomConfigGateModal })));
 
 interface DashboardViewProps {
   expertLayout?: Layout;
@@ -396,16 +396,19 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
           </section>
 
           {autoTuneModal}
+          {isAppSplitOpen && <React.Suspense fallback={null}>
           <AppSplitModal
-            isOpen={isAppSplitOpen}
+            isOpen
             onClose={() => {
               setIsAppSplitOpen(false);
               void refreshAppSplitSummary();
             }}
           />
+          </React.Suspense>}
           <TelegramView variant="dashboard" onOpen={openTelegram} />
+          {isCustomGateOpen && <React.Suspense fallback={null}>
           <CustomConfigGateModal
-            isOpen={isCustomGateOpen}
+            isOpen
             onClose={() => setIsCustomGateOpen(false)}
             onGoExpert={() => {
               setIsCustomGateOpen(false);
@@ -413,6 +416,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
               onNavigateTab("presets");
             }}
           />
+          </React.Suspense>}
         </div>
       );
     }

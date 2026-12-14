@@ -193,6 +193,7 @@ mockIPC(async (command, payload) => {
     case 'list_strategies': return strategies;
     case 'list_domain_files': case 'read_domain_list': return [];
     case 'get_app_split_config': return { mode: 'disabled', apps: [] };
+    case 'list_running_apps': return [{ name: 'Demo', path: 'C:\\Demo\\demo.exe', pid: 1 }];
     case 'get_smart_hosts_status': return hosts;
     case 'warp_client': return 'missing';
     case 'get_dns_status': return { ...dns };
