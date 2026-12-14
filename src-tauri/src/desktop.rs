@@ -83,6 +83,7 @@ async fn main() {
             let diagnostics = Arc::new(engine::DiagnosticsService::new());
             let metrics = diagnostics.clone();
             app.listen("state-changed", move |_| metrics.invalidate());
+            let (restored, recovery) = tokio::sync::oneshot::channel();
             app.manage(AppState {
                 exit_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 start_gate: Arc::new(tokio::sync::RwLock::new(0)),
@@ -100,7 +101,7 @@ async fn main() {
                 )),
                 classifier_lock: Arc::new(tokio::sync::Mutex::new(())),
                 classifier_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                classifier_restored: Arc::new(parking_lot::Mutex::new(None)),
+                classifier_restored: parking_lot::Mutex::new(Some(recovery)),
             });
             // The main window is built here, not from tauri.conf.json:
             // on Windows the WebView2 data folder must follow the
@@ -173,7 +174,6 @@ async fn main() {
                 let app_state = handle.state::<crate::commands::AppState>();
                 let backend = app_state.backend.clone();
                 let tgproxy_backend = app_state.tgproxy.clone();
-                let restored = app_state.classifier_restored.clone();
                 let exit_started = app_state.exit_started.clone();
                 let start_gate = app_state.start_gate.clone();
                 let handle_clone = handle.clone();

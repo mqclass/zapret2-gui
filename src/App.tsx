@@ -6,6 +6,7 @@ import {
   SupervisorStatus,
   EngineViewStatus,
   EngineSnapshot,
+  ClassifierSession,
   DiagnosticsReport,
   LuaStrategy,
   SystemStatusResponse,
@@ -150,6 +151,18 @@ const AppContent: React.FC = () => {
   const [{ diagnostics, history }, setDiagnostics] = React.useReducer(acceptReport, initialProbes);
 
   const [strategies, setStrategies] = useState<LuaStrategy[]>([]);
+  // Recovery runs once per process and may finish after the user leaves
+  // Diagnostics. Keep the result here across tab, view and language changes.
+  const recoveryRequested = useRef(false);
+  const [recovery, setRecovery] = useState<Pick<ClassifierSession, 'strategy_id'> | null>(null);
+  useEffect(() => {
+    if (activeTab !== 'diagnostics' || recoveryRequested.current) return;
+    recoveryRequested.current = true;
+    invoke<ClassifierSession | null>('take_classifier_restored').then(session => {
+      if (session?.was_engine_running) setRecovery({ strategy_id: session.strategy_id });
+    }).catch(() => { recoveryRequested.current = false; });
+  }, [activeTab]);
+  const dismissRecovery = useCallback(() => setRecovery(null), []);
   const [selectedStrategyId, setSelectedStrategyId] = useState<string>("flowseal-alt");
   const [conflicts, setConflicts] = useState<ConflictItem[]>([]);
   const [isResolvingConflicts, setIsResolvingConflicts] = useState<boolean>(false);
@@ -1388,6 +1401,8 @@ const AppContent: React.FC = () => {
 
           {activeTab === "diagnostics" && (
             <DiagnosticsLogsView
+              recovery={recovery}
+              onDismissRecovery={dismissRecovery}
               expertMode={expertMode}
               diagnostics={diagnostics}
               onRefreshProbes={handleRefreshProbes}

@@ -178,6 +178,7 @@ mockIPC(async (command, payload) => {
       return;
     }
     case 'get_logs': return logs.slice();
+    case 'take_classifier_restored': return null;
     case 'clear_logs': {
       const through = logSequence;
       logs.length = 0;

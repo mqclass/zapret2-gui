@@ -1,12 +1,15 @@
 import React from "react";
+import { X } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { ExpertNav } from '../ExpertNav';
-import { DiagnosticsReport, LogEntry, LuaStrategy } from "../../types";
+import { ClassifierSession, DiagnosticsReport, LogEntry, LuaStrategy } from "../../types";
 import { NavTab } from "../Sidebar";
 import { DiagnosticsView } from "./DiagnosticsView";
 import { LogsView } from "./LogsView";
 
 interface DiagnosticsLogsViewProps {
+  recovery: Pick<ClassifierSession, 'strategy_id'> | null;
+  onDismissRecovery: () => void;
   /** Shell view mode (redesign): false = Простой вид, true = Эксперт. */
   expertMode?: boolean;
   diagnostics: DiagnosticsReport;
@@ -48,12 +51,28 @@ export const DiagnosticsLogsView: React.FC<DiagnosticsLogsViewProps> = React.mem
     onRefreshLogs,
     isRefreshingLogs,
     strategies,
+    recovery,
+    onDismissRecovery,
     onExpertModeChange,
   }) => {
     const { t } = useI18n();
+    const id = recovery?.strategy_id;
+    const notice = recovery && (
+      <div role="status" className="flex items-start justify-between gap-3 rounded-panel border border-line bg-card p-4">
+        <p className="text-[11px] leading-relaxed text-ink2">
+          {id ? t.classifier.restoredNotice.replace('{strategy}', () => strategies?.find(s => s.id === id)?.name ?? id)
+            : t.classifier.restoredNoticeCustom}
+        </p>
+        <button type="button" aria-label={t.theme.dismiss} onClick={onDismissRecovery}
+          className="rounded-control p-1 text-ink4 hover:text-ink hover:bg-raise transition-colors cursor-pointer shrink-0">
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    );
     if (!expertMode) {
       return (
         <div className="space-y-3 pb-3">
+          {notice}
           <DiagnosticsView
             variant="simple"
             diagnostics={diagnostics}
@@ -79,6 +98,7 @@ export const DiagnosticsLogsView: React.FC<DiagnosticsLogsViewProps> = React.mem
       <div className="expert-page">
         <ExpertNav links={[["expert-diagnostics", t.diagnostics.cardTitle], ["expert-logs", t.logs.title]]}/>
         <section id="expert-diagnostics" tabIndex={-1}>
+        {notice}
         <DiagnosticsView
           variant="full"
           diagnostics={diagnostics}

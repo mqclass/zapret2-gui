@@ -65,8 +65,7 @@ pub struct AppState {
     /// dead-man restore record the frontend turns into a notice (§4.3).
     pub classifier_lock: Arc<tokio::sync::Mutex<()>>,
     pub classifier_cancel: Arc<std::sync::atomic::AtomicBool>,
-    pub classifier_restored:
-        Arc<parking_lot::Mutex<Option<crate::engine::block_classifier::ClassifierSession>>>,
+    pub classifier_restored: parking_lot::Mutex<Option<tokio::sync::oneshot::Receiver<ClassifierSession>>>,
 }
 
 fn ensure_exit_flag_clear(exit_started: &AtomicBool) -> Result<(), String> {
@@ -2186,7 +2185,13 @@ pub async fn cancel_classify_target(state: State<'_, AppState>) -> Result<(), St
 pub async fn take_classifier_restored(
     state: State<'_, AppState>,
 ) -> Result<Option<ClassifierSession>, String> {
-    Ok(state.classifier_restored.lock().take())
+    // The first read can precede service attachment. Wait without holding a
+    // lock. Dropping the sender on any early return means there is no notice.
+    let recovery = state.classifier_restored.lock().take();
+    Ok(match recovery {
+        Some(receiver) => receiver.await.ok(),
+        None => None,
+    })
 }
 
 /// Dead-man recovery at app start (§4.3), spawned from main's setup
@@ -2200,9 +2205,9 @@ pub async fn take_classifier_restored(
 /// frontend must not announce a restore that did not happen.
 pub async fn restore_classifier_session_at_startup(
     backend: Arc<parking_lot::RwLock<crate::svc_client::SupervisorBackend>>,
-    restored: Arc<parking_lot::Mutex<Option<ClassifierSession>>>,
+    restored: tokio::sync::oneshot::Sender<ClassifierSession>,
 ) {
-    let session = match crate::platform::settings::load_settings().classifier_session {
+    let session = match crate::platform::settings::settings_snapshot().classifier_session.clone() {
         Some(s) => s,
         None => return,
     };
@@ -2221,8 +2226,8 @@ pub async fn restore_classifier_session_at_startup(
             _ => return,
         }
     }
-    if clear_classifier_session().is_ok() {
-        *restored.lock() = Some(session);
+    if clear_classifier_session().is_ok() && session.was_engine_running {
+        let _ = restored.send(session);
     }
 }
 
