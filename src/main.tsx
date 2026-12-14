@@ -1,6 +1,7 @@
 import React, { lazy, Suspense } from "react";
 import ReactDOM from "react-dom/client";
 import { MotionConfig } from "framer-motion";
+import { I18nProvider, initialLanguage } from './i18n';
 import "@fontsource-variable/unbounded";
 import "@fontsource-variable/geologica";
 import "@fontsource-variable/martian-mono/standard.css";
@@ -13,7 +14,7 @@ import { applyAccent, readStoredAccent } from "./utils/accent";
 // and the separate demo build include fixtures, regardless of the URL.
 const native = '__TAURI_INTERNALS__' in window;
 const canPreview = import.meta.env.DEV || import.meta.env.MODE === 'demo';
-if (!native && canPreview) await import('./preview');
+const preview = !native && canPreview ? (await import('./preview')).previewTranslations : undefined;
 applyTheme(readStoredTheme());
 
 // Apply the last saved accent synchronously, before the first render,
@@ -30,7 +31,14 @@ if (!isMacWindow) {
   }
   if (design === "v2") document.documentElement.dataset.design = "v2";
 }
-const App = isMacWindow ? lazy(() => import("./macos/MacApp")) : lazy(() => import("./App"));
+// Start both local imports together and paint the saved language on the first frame.
+const App = lazy(async () => {
+  const [{ default: View }, initial] = await Promise.all([
+    isMacWindow ? import('./macos/MacApp') : import('./App'),
+    initialLanguage(),
+  ]);
+  return { default: () => <I18nProvider initial={initial} preview={preview}><View /></I18nProvider> };
+});
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   !native && !canPreview ? (

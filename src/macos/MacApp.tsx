@@ -3,7 +3,7 @@ import { Globe2, LayoutDashboard, Terminal } from "lucide-react";
 import { HeroOrb } from "../components/HeroOrb";
 import { ZapretLogo } from "../components/ZapretLogo";
 import { SupportButton } from "../components/SupportButton";
-import { I18nProvider, useI18n } from "../i18n";
+import { useI18n } from "../i18n";
 import type { Language } from "../i18n/types";
 import { formatErrorMessage } from "../utils/error";
 import { mac, type MacStatus, type MacStrategy } from "./api";
@@ -22,7 +22,7 @@ const tabs = [
   { id: "logs", icon: Terminal },
 ] as const;
 
-function MacAppContent() {
+export default function MacApp() {
   const { language, setLanguage } = useI18n();
   const copy = macCopy[language];
   const [view, setView] = useState<View>("overview");
@@ -283,8 +283,4 @@ function MacAppContent() {
       </main>
     </div>
   );
-}
-
-export default function MacApp() {
-  return <I18nProvider><MacAppContent /></I18nProvider>;
 }

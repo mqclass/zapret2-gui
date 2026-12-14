@@ -6,7 +6,8 @@ import {
 import { ServiceCards } from '../ServiceCards';
 import type { ProbeHistory } from '../../utils/probeHistory';
 import { useI18n } from '../../i18n';
-import type { DiagnosticsReport, EngineViewStatus, LogEntry, LuaStrategy, SplitTunnelMode } from '../../types';
+import type { DiagnosticsReport, EngineViewStatus, LuaStrategy, SplitTunnelMode } from '../../types';
+import { useLogEntries } from '../../utils/useEngineLogs';
 import { EngineUptime } from '../EngineUptime';
 import { LayoutEditor, type Layout, type Section } from '../ExpertLayout';
 import { HorizonScene } from '../HorizonScene';
@@ -14,7 +15,7 @@ import { ExpertJump } from '../ExpertNav';
 import type { NavTab } from '../Sidebar';
 import { TransportsSection } from '../TransportsSection';
 import { TelegramView } from './TelegramView';
-import { formatLogTime } from '../LogViewer';
+import { formatLogTime } from '../../utils/diagnosticLog';
 import './expert.css';
 
 interface ExpertProps {
@@ -27,7 +28,6 @@ interface ExpertProps {
   mode: SplitTunnelMode;
   watchdog: boolean;
   interval: number;
-  logs: LogEntry[];
   onToggle: () => void;
   onNavigate: (tab: NavTab) => void;
   diagnostics: DiagnosticsReport;
@@ -48,8 +48,28 @@ function TransportPanel() {
   </section>;
 }
 
+function RecentLogs({ compact }: { compact: boolean }) {
+  const { t } = useI18n();
+  const { open: jump } = React.useContext(ExpertJump);
+  const logs = useLogEntries();
+  return <section className="expert-log">
+    <button type="button" className="expert-link w-full" onClick={() => jump('diagnostics', 'expert-logs')}>
+      <Terminal size={15} className="text-sun2"/><span className="t-section-title">{t.logs.title}</span>
+      <span className="ml-auto font-mono text-[10px]">{logs.length}</span><ArrowUpRight size={14}/>
+    </button>
+    {!logs.length && <p className="mt-2 text-xs text-ink4">{t.logs.emptyTitle}</p>}
+    <ul className="mt-1 select-text font-mono text-[10.5px] leading-5">
+      {logs.slice(compact ? -1 : -2).map((log, i) => <li key={log.id ?? i} className="flex gap-3">
+        <time className="text-ink4">{formatLogTime(log.timestamp)}</time>
+        <span className={`w-12 shrink-0 uppercase ${log.level === 'error' || log.level === 'stderr' ? 'text-rose-300' : log.level === 'warn' ? 'text-amber-300' : 'text-sun2'}`}>{log.level}</span>
+        <span className="truncate text-ink2" title={log.message}>{log.message}</span>
+      </li>)}
+    </ul>
+  </section>;
+}
+
 export default function ExpertDashboard({ status, headline, strategy, strategyName, mode, watchdog,
-  interval, logs, onToggle, onNavigate, diagnostics, history, onRefresh, refreshing, layout, onLayoutChange }: ExpertProps) {
+  interval, onToggle, onNavigate, diagnostics, history, onRefresh, refreshing, layout, onLayoutChange }: ExpertProps) {
   const { t } = useI18n();
   const openTelegram = React.useCallback(() => onNavigate('telegram'), [onNavigate]);
   const { open: jump } = React.useContext(ExpertJump);
@@ -68,20 +88,7 @@ export default function ExpertDashboard({ status, headline, strategy, strategyNa
         <Icon size={16} className="shrink-0 text-sun2"/>{label}<ArrowUpRight size={14} className="ml-auto shrink-0 text-ink4"/>
       </button>)}
     </nav>,
-    logs: <section className="expert-log">
-      <button type="button" className="expert-link w-full" onClick={() => jump('diagnostics', 'expert-logs')}>
-        <Terminal size={15} className="text-sun2"/><span className="t-section-title">{t.logs.title}</span>
-        <span className="ml-auto font-mono text-[10px]">{logs.length}</span><ArrowUpRight size={14}/>
-      </button>
-      {!logs.length && <p className="mt-2 text-xs text-ink4">{t.logs.emptyTitle}</p>}
-      <ul className="mt-1 select-text font-mono text-[10.5px] leading-5">
-        {logs.slice(layout.compact ? -1 : -2).map((log, i) => <li key={log.id ?? i} className="flex gap-3">
-          <time className="text-ink4">{formatLogTime(log.timestamp)}</time>
-          <span className={`w-12 shrink-0 uppercase ${log.level === 'error' || log.level === 'stderr' ? 'text-rose-300' : log.level === 'warn' ? 'text-amber-300' : 'text-sun2'}`}>{log.level}</span>
-          <span className="truncate text-ink2" title={log.message}>{log.message}</span>
-        </li>)}
-      </ul>
-    </section>,
+    logs: <RecentLogs compact={layout.compact}/>,
     telegram: <TelegramView variant="dashboard" onOpen={openTelegram}/>,
     transports: <TransportPanel/>,
   };

@@ -1,12 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
-import { LogViewer, formatLogTime, formatLogsForClipboard } from "../LogViewer";
+import { formatLogTime, formatLogsForClipboard } from "../../utils/diagnosticLog";
 import { LogEntry, LuaStrategy } from "../../types";
+import { useLogEntries } from '../../utils/useEngineLogs';
 import { Check, Copy, Terminal } from "lucide-react";
 import { useI18n } from "../../i18n";
 import { humanizeLogMessage } from "../../utils/humanizeLog";
 
 interface LogsViewProps {
-  logs: LogEntry[];
   onClearLogs: () => void;
   onRefreshLogs?: () => void;
   isRefreshing?: boolean;
@@ -22,9 +22,11 @@ interface LogsViewProps {
 
 /** How many recent events the simple digest shows. */
 const DIGEST_COUNT = 5;
+const LogViewer = React.lazy(() => import('../LogViewer').then(m => ({ default: m.LogViewer })));
 
 export const LogsView: React.FC<LogsViewProps> = React.memo(
-  ({ logs, onClearLogs, onRefreshLogs, isRefreshing, variant = "full", onShowExpert, strategies }) => {
+  ({ onClearLogs, onRefreshLogs, isRefreshing, variant = "full", onShowExpert, strategies }) => {
+    const logs = useLogEntries();
     const { t, language } = useI18n();
     const [copied, setCopied] = useState(false);
     const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);

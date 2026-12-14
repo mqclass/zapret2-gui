@@ -3,28 +3,29 @@ import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import { emit } from '@tauri-apps/api/event';
 import { readStoredAccent } from './utils/accent';
 import { targets, type Target } from './utils/probeHistory';
-import { ru } from './i18n/ru';
-import { en } from './i18n/en';
-import { uk } from './i18n/uk';
+import type { Language, Translations } from './i18n/types';
 import type { AppSettings, DnsStatus, EngineSnapshot, ProbeMetric, SmartHostsStatus, StrategyProbeResult, StrategyScreenResult, TelegramRoutes, TgProxyStatus, UpdatePrefs } from './types';
 
 document.title = 'zapret2 • Демо';
 // The preview adapter loads before the React views, only in the browser.
 // Keep these labels out of the desktop bundle and show them in both phases.
-for (const [locale, label, description, testHint, testOk] of [
-  [ru, 'Демо', 'Результаты смоделированы. Подбор не запускает движок и не меняет подключение.',
+const previewLabels = {
+  ru: ['Демо', 'Результаты смоделированы. Подбор не запускает движок и не меняет подключение.',
     'Демонстрация без подключения к Telegram', 'Пример задержки в демо — {ms} мс'],
-  [en, 'Demo', 'These results are simulated. Auto-tune does not start the engine or change your connection.',
+  en: ['Demo', 'These results are simulated. Auto-tune does not start the engine or change your connection.',
     'Simulate a check without contacting Telegram', 'Simulated latency • {ms} ms'],
-  [uk, 'Демо', 'Результати змодельовано. Підбір не запускає рушій і не змінює підключення.',
+  uk: ['Демо', 'Результати змодельовано. Підбір не запускає рушій і не змінює підключення.',
     'Демонстрація без підключення до Telegram', 'Приклад затримки в демо — {ms} мс'],
-] as const) {
-  locale.diagnostics.autoTuneModalTitle = `${label} • ${locale.diagnostics.autoTuneModalTitle}`;
-  locale.feedback.title = `${label} • ${locale.feedback.title}`;
-  locale.header.version = `${locale.header.version} (${label})`;
-  locale.diagnostics.autoTuneDesc = description;
-  locale.telegram.testHint = testHint;
-  locale.telegram.testOk = testOk;
+} as const;
+export function previewTranslations(language: Language, locale: Translations): Translations {
+  const [label, autoTuneDesc, testHint, testOk] = previewLabels[language];
+  return {
+    ...locale,
+    diagnostics: { ...locale.diagnostics, autoTuneModalTitle: `${label} • ${locale.diagnostics.autoTuneModalTitle}`, autoTuneDesc },
+    feedback: { ...locale.feedback, title: `${label} • ${locale.feedback.title}` },
+    header: { ...locale.header, version: `${locale.header.version} (${label})` },
+    telegram: { ...locale.telegram, testHint, testOk },
+  };
 }
 mockWindows('main');
 const strategies = [

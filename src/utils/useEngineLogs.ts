@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { LogEntry } from '../types';
@@ -15,10 +15,39 @@ function append(previous: LogEntry[], batch: LogEntry[]) {
 
 const legacyKey = (line: LogEntry) => `${line.timestamp}\0${line.level}\0${line.message}`;
 
+// The IPC subscription survives navigation between log views. Only the panels
+// displaying entries subscribe to snapshots, not the shell or the dashboard.
+function createLogStore() {
+  let entries: LogEntry[] = [];
+  const listeners = new Set<() => void>();
+  return {
+    read: () => entries,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    update(change: (previous: LogEntry[]) => LogEntry[]) {
+      const next = change(entries);
+      if (next === entries) return;
+      entries = next;
+      listeners.forEach(listener => listener());
+    },
+  };
+}
+
+export const EngineLogContext = createContext<ReturnType<typeof createLogStore> | null>(null);
+
+export function useLogEntries() {
+  const store = useContext(EngineLogContext);
+  if (!store) throw new Error('Missing EngineLogContext');
+  return useSyncExternalStore(store.subscribe, store.read);
+}
+
 // The service owns the ring. Listen only while a view consumes it and catch up
 // once after subscribing, including on a switch from local to remote execution.
 export function useEngineLogs(visible: boolean, onError: (message: string) => void) {
-  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [logStore] = useState(createLogStore);
+  const setLogs = logStore.update;
   const [isRefreshingLogs, setRefreshing] = useState(false);
   const request = useRef(0);
   const source = useRef(0);
@@ -60,7 +89,7 @@ export function useEngineLogs(visible: boolean, onError: (message: string) => vo
     } finally {
       if (revision === request.current) setRefreshing(false);
     }
-  }, [identify, onError]);
+  }, [identify, onError, setLogs]);
 
   const applyClear = useCallback((through: number | null, legacyBoundary = localId.current) => {
     // The event and command reply use different connections. Either can win.
@@ -74,7 +103,7 @@ export function useEngineLogs(visible: boolean, onError: (message: string) => vo
       : (line: LogEntry) => line.sequence != null && line.sequence > through;
     pending.current = pending.current.filter(keep);
     setLogs(previous => previous.filter(keep));
-  }, []);
+  }, [setLogs]);
 
   useEffect(() => {
     if (!visible) return;
@@ -103,7 +132,7 @@ export function useEngineLogs(visible: boolean, onError: (message: string) => vo
         cleared.current = null;
         pending.current = [];
         legacyClears.current = [];
-        setLogs([]);
+        setLogs(() => []);
         void refresh();
       };
       const subscriptions = [
@@ -179,7 +208,7 @@ export function useEngineLogs(visible: boolean, onError: (message: string) => vo
       document.removeEventListener('visibilitychange', sync);
       unsubscribe?.();
     };
-  }, [visible, identify, refresh, applyClear, onError]);
+  }, [visible, identify, refresh, applyClear, onError, setLogs]);
 
   const handleRefreshLogs = useCallback(() => refresh(true), [refresh]);
   const handleClearLogs = useCallback(async () => {
@@ -206,7 +235,7 @@ export function useEngineLogs(visible: boolean, onError: (message: string) => vo
   const addWarning = useCallback((message: string) => {
     const entry = identify({ timestamp: Math.floor(Date.now() / 1000), level: 'warn', message });
     setLogs(previous => append(previous, [entry]));
-  }, [identify]);
+  }, [identify, setLogs]);
 
-  return { logs, handleRefreshLogs, isRefreshingLogs, handleClearLogs, addWarning };
+  return { logStore, handleRefreshLogs, isRefreshingLogs, handleClearLogs, addWarning };
 }

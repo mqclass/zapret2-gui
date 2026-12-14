@@ -13,7 +13,6 @@ import {
 } from "lucide-react";
 import {
   EngineViewStatus,
-  LogEntry,
   DiagnosticsReport,
   LuaStrategy,
   SplitTunnelMode,
@@ -33,7 +32,6 @@ const ExpertDashboard = React.lazy(() => import('./ExpertDashboard'));
 interface DashboardViewProps {
   expertLayout?: Layout;
   onLayoutChange: (layout: Layout) => void;
-  logs?: LogEntry[];
   status: EngineViewStatus;
   diagnostics: DiagnosticsReport;
   history: ProbeHistory;
@@ -58,7 +56,6 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
   ({
     expertLayout,
     onLayoutChange,
-    logs,
     status,
     diagnostics,
     history,
@@ -432,7 +429,6 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
         mode={splitTunnelMode}
         watchdog={watchdogOn}
         interval={watchdogIntervalMinutes}
-        logs={logs ?? []}
         onToggle={isRunning ? onStop : onStart}
         onNavigate={onNavigateTab}
         diagnostics={diagnostics}

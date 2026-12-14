@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { AnimatePresence, motion, MotionConfig } from "framer-motion";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   SupervisorStatus,
   EngineViewStatus,
@@ -39,7 +39,7 @@ import { TelegramView } from "./components/views/TelegramView";
 import { ExpertJump, type ExpertDestination } from './components/ExpertNav';
 import { readLayout } from './components/ExpertLayout';
 import { AlertCircle, CheckCircle2, ShieldAlert, X } from "lucide-react";
-import { I18nProvider, useI18n } from "./i18n";
+import { useI18n } from "./i18n";
 import { formatErrorMessage } from "./utils/error";
 import { notifyUser, setNotificationsEnabled } from "./utils/notify";
 import {
@@ -51,7 +51,7 @@ import {
   readDraftAccent,
 } from "./utils/accent";
 import { useWatchdog } from "./utils/useWatchdog";
-import { useEngineLogs } from './utils/useEngineLogs';
+import { EngineLogContext, useEngineLogs } from './utils/useEngineLogs';
 import { isProbeCycleRunning, onProbeCycleEnd } from "./utils/watchdog";
 import { save } from "@tauri-apps/plugin-dialog";
 
@@ -69,7 +69,7 @@ const pageVariants = {
   exit: { opacity: 0, transition: { duration: 0.075 } },
 };
 
-const AppContent: React.FC = () => {
+export const App: React.FC = () => {
   const { t } = useI18n();
 
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
@@ -682,7 +682,7 @@ const AppContent: React.FC = () => {
 
   const showLogs = activeTab === 'diagnostics' || activeTab === 'telegram' ||
     (activeTab === 'dashboard' && expertMode && !expertLayout.hidden.includes('logs'));
-  const { logs, handleRefreshLogs, isRefreshingLogs, handleClearLogs, addWarning } = useEngineLogs(showLogs, setErrorAlert);
+  const { logStore, handleRefreshLogs, isRefreshingLogs, handleClearLogs, addWarning } = useEngineLogs(showLogs, setErrorAlert);
 
   // A slow attach must not let a heartbeat re-enable the controls mid-command.
   const engineTransitionRef = useRef(false);
@@ -1331,6 +1331,7 @@ const AppContent: React.FC = () => {
         </div>
 
         {/* Scrollable View Area — crossfade/slide between tabs */}
+        <EngineLogContext.Provider value={logStore}>
         <AnimatePresence mode="wait" custom={tabDir}>
         <motion.main
           key={activeTab}
@@ -1371,7 +1372,6 @@ const AppContent: React.FC = () => {
             <DashboardView
               expertLayout={expertMode ? expertLayout : undefined}
               onLayoutChange={setExpertLayout}
-              logs={showLogs ? logs : undefined}
               status={status}
               diagnostics={diagnostics}
               history={history}
@@ -1425,7 +1425,6 @@ const AppContent: React.FC = () => {
               isRefreshingProbes={isRefreshingProbes}
               onSelectAndStartStrategy={handleStartStrategy}
               onNavigateTab={setActiveTab}
-              logs={logs}
               onClearLogs={handleClearLogs}
               onRefreshLogs={handleRefreshLogs}
               isRefreshingLogs={isRefreshingLogs}
@@ -1441,7 +1440,7 @@ const AppContent: React.FC = () => {
             />
           )}
 
-          {activeTab === "telegram" && <TelegramView logs={logs} onRefreshLogs={handleRefreshLogs} />}
+          {activeTab === "telegram" && <TelegramView onRefreshLogs={handleRefreshLogs} />}
 
           {activeTab === "settings" && (
             <SettingsView
@@ -1501,6 +1500,7 @@ engineDebug={engineDebug}
           </ErrorBoundary>
         </motion.main>
         </AnimatePresence>
+        </EngineLogContext.Provider>
       </div>
 
       {/* Toasts: errors and confirmations float bottom-right instead of
@@ -1651,16 +1651,6 @@ engineDebug={engineDebug}
     </div>
     </UptimeContext.Provider>
     </ThemeContext.Provider>
-  );
-};
-
-export const App: React.FC = () => {
-  return (
-    <MotionConfig reducedMotion="user">
-      <I18nProvider>
-        <AppContent />
-      </I18nProvider>
-    </MotionConfig>
   );
 };
 

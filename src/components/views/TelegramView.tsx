@@ -25,13 +25,13 @@ import { TgProxyStatus, LogEntry, SupervisorState, TelegramRoutes } from "../../
 import { useI18n } from "../../i18n";
 import { notifyUser } from "../../utils/notify";
 import { isTelegramLog } from '../../utils/telegramLog';
+import { useLogEntries } from '../../utils/useEngineLogs';
 import { createEngineUptime } from '../EngineUptime';
 import './telegram.css';
 const QRCodeSVG = React.lazy(() => import("qrcode.react").then(m => ({ default: m.QRCodeSVG })));
 
 interface TelegramViewProps {
   variant?: "full" | "dashboard";
-  logs?: LogEntry[];
   onRefreshLogs?: () => Promise<void>;
   onOpen?: () => void;
 }
@@ -83,15 +83,14 @@ const TelegramLogRow = React.memo(({ timestamp, message }: Pick<LogEntry, 'times
 ));
 
 // Only this panel consumes the log stream. Stop scanning once the visible tail is full.
-const TelegramLogs = React.memo(({ logs, onRefreshLogs }: Pick<TelegramViewProps, 'logs' | 'onRefreshLogs'>) => {
+const TelegramLogs = React.memo(({ onRefreshLogs }: Pick<TelegramViewProps, 'onRefreshLogs'>) => {
   const { t } = useI18n();
+  const logs = useLogEntries();
   const recent: LogEntry[] = [];
-  if (logs) {
-    for (let i = logs.length - 1; i >= 0 && recent.length < 60; i--) {
-      if (isTelegramLog(logs[i])) recent.push(logs[i]);
-    }
-    recent.reverse();
+  for (let i = logs.length - 1; i >= 0 && recent.length < 60; i--) {
+    if (isTelegramLog(logs[i])) recent.push(logs[i]);
   }
+  recent.reverse();
   return <div className="t-card proxy-block space-y-3">
     <div className="flex items-center justify-between">
       <h2><Terminal/>{t.telegram.logsTitle}</h2>
@@ -108,11 +107,11 @@ const TelegramLogs = React.memo(({ logs, onRefreshLogs }: Pick<TelegramViewProps
   </div>;
 });
 
-export const TelegramView = React.memo(({ variant = 'full', logs, onOpen, onRefreshLogs }: TelegramViewProps) => {
+export const TelegramView = React.memo(({ variant = 'full', onOpen, onRefreshLogs }: TelegramViewProps) => {
   if (variant === 'dashboard') return <TelegramControls variant={variant} onOpen={onOpen}/>;
   return <div className="telegram-view space-y-4">
     <TelegramControls variant={variant}/>
-    <TelegramLogs logs={logs} onRefreshLogs={onRefreshLogs}/>
+    <TelegramLogs onRefreshLogs={onRefreshLogs}/>
   </div>;
 });
 

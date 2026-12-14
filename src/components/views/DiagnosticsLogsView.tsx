@@ -2,7 +2,7 @@ import React from "react";
 import { X } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { ExpertNav } from '../ExpertNav';
-import { ClassifierSession, DiagnosticsReport, LogEntry, LuaStrategy } from "../../types";
+import { ClassifierSession, DiagnosticsReport, LuaStrategy } from "../../types";
 import { NavTab } from "../Sidebar";
 import { DiagnosticsView } from "./DiagnosticsView";
 import { LogsView } from "./LogsView";
@@ -17,7 +17,6 @@ interface DiagnosticsLogsViewProps {
   isRefreshingProbes: boolean;
   onSelectAndStartStrategy: (id: string) => void;
   onNavigateTab: (tab: NavTab) => void;
-  logs: LogEntry[];
   onClearLogs: () => void;
   onRefreshLogs?: () => void;
   isRefreshingLogs?: boolean;
@@ -46,7 +45,6 @@ export const DiagnosticsLogsView: React.FC<DiagnosticsLogsViewProps> = React.mem
     isRefreshingProbes,
     onSelectAndStartStrategy,
     onNavigateTab,
-    logs,
     onClearLogs,
     onRefreshLogs,
     isRefreshingLogs,
@@ -83,7 +81,6 @@ export const DiagnosticsLogsView: React.FC<DiagnosticsLogsViewProps> = React.mem
           />
           <LogsView
             variant="simple"
-            logs={logs}
             onClearLogs={onClearLogs}
             onRefreshLogs={onRefreshLogs}
             isRefreshing={isRefreshingLogs}
@@ -111,7 +108,6 @@ export const DiagnosticsLogsView: React.FC<DiagnosticsLogsViewProps> = React.mem
         <section id="expert-logs" tabIndex={-1}>
         <LogsView
           variant="full"
-          logs={logs}
           onClearLogs={onClearLogs}
           onRefreshLogs={onRefreshLogs}
           isRefreshing={isRefreshingLogs}
