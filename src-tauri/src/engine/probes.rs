@@ -34,7 +34,7 @@ pub enum ProbeStatus {
 /// failure detector watches only the first 32 KB (maxseq=32768), so
 /// a probe that stops at headers is blind exactly where the freeze
 /// lives — it calls a frozen path Operational while the browser
-/// stalls. Target 48 KB, pass at 32 KB.
+/// stalls. Read to 48 KiB, accepting a clean EOF from 32 KiB onwards.
 pub const DEEP_PROBE_TARGET_BYTES: u64 = 48 * 1024;
 pub const DEEP_PROBE_PASS_BYTES: u64 = 32 * 1024;
 /// No chunk for this long mid-body means the flow stalled (matches
@@ -48,12 +48,12 @@ pub const DEEP_PROBE_DEADLINE: Duration = Duration::from_secs(10);
 /// Outcome of one body download past the freeze zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BodyVerdict {
-    /// At least `pass_bytes` arrived: the flow survives the freeze zone.
+    /// Reached the target or finished cleanly with at least `pass_bytes`.
     Passed,
     /// The server closed the body cleanly below `pass_bytes`: a short
     /// body, not a stall — the check cannot judge this URL.
     ShortBody,
-    /// No data (stall, error, or deadline) before `pass_bytes`.
+    /// Stall, read error, or deadline before the target without a clean EOF.
     Stalled,
 }
 
@@ -125,14 +125,15 @@ pub(crate) async fn download_body_sample(
     chunk_timeout: Duration,
     deadline: Instant,
 ) -> BodySample {
-    // The verdict logic below assumes target > pass: with
-    // target <= pass, Passed would be unreachable and every sample
-    // would read Stalled (fail-closed, but surprising).
-    debug_assert!(target_bytes > pass_bytes);
+    debug_assert!(target_bytes >= pass_bytes && pass_bytes > 0);
     let mut bytes: u64 = 0;
     let mut eof = false;
-    while bytes < target_bytes && Instant::now() < deadline {
-        match timeout(chunk_timeout, resp.chunk()).await {
+    while bytes < target_bytes {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match timeout(chunk_timeout.min(remaining), resp.chunk()).await {
             Ok(Ok(Some(chunk))) => bytes += chunk.len() as u64,
             Ok(Ok(None)) => {
                 eof = true;
@@ -142,11 +143,9 @@ pub(crate) async fn download_body_sample(
             _ => break,
         }
     }
-    // The loop exits only via: target reached (bytes >= pass, since
-    // target > pass), clean EOF, stall/error, or deadline. A partial
-    // sample with no EOF is a stall by construction — it must fail
-    // closed, never read as a pass.
-    let verdict = if bytes >= pass_bytes {
+    // A stall at 32 KiB can look identical to a complete 32 KiB file
+    // unless we also check how the transfer ended.
+    let verdict = if bytes >= target_bytes || (eof && bytes >= pass_bytes) {
         BodyVerdict::Passed
     } else if eof {
         BodyVerdict::ShortBody
@@ -1232,7 +1231,7 @@ mod tests {
     }
 
     async fn sample_from(addr: std::net::SocketAddr) -> super::BodySample {
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let resp = client
             .get(format!("http://{addr}/"))
             .send()
@@ -1306,6 +1305,23 @@ mod tests {
         assert_eq!(metric.status, ProbeStatus::Degraded);
         assert!(metric.message.contains("виснет"), "{}", metric.message);
         assert_eq!(metric.http_status, Some(200));
+    }
+
+    #[tokio::test]
+    async fn deep_probe_distinguishes_a_complete_body_from_a_stall_at_the_same_size() {
+        for size in [32 * 1024, 40 * 1024] {
+            let complete = spawn_test_server(TestBody::Full(size)).await;
+            assert_eq!(sample_from(complete).await.verdict, BodyVerdict::Passed);
+
+            let stalled = spawn_test_server(TestBody::StallAfter(size)).await;
+            let metric = deep_metric_from(stalled).await;
+            assert_eq!(metric.http_status, Some(200));
+            assert_eq!(
+                metric.status, ProbeStatus::Degraded,
+                "{size}: {}", metric.message
+            );
+            assert!(metric.message.contains(&format!("{} КБ", size / 1024)));
+        }
     }
 
     #[tokio::test]
