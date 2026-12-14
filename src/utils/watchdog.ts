@@ -124,13 +124,21 @@ export function isClassifierModalOpen(): boolean {
 }
 
 let probeCycleRunning = false;
+const cycleEndListeners = new Set<() => void>();
+
+export function onProbeCycleEnd(listener: () => void) {
+  cycleEndListeners.add(listener);
+  return () => { cycleEndListeners.delete(listener); };
+}
 
 export function isProbeCycleRunning(): boolean {
   return probeCycleRunning;
 }
 
 export function setProbeCycleRunning(running: boolean): void {
+  if (probeCycleRunning === running) return;
   probeCycleRunning = running;
+  if (!running) cycleEndListeners.forEach(listener => listener());
 }
 
 /** Auto-tune scoring: Operational 2, Degraded 1, anything else 0. */

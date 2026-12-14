@@ -25,7 +25,7 @@ import { Sidebar, NavTab, NAV_ORDER } from "./components/Sidebar";
 import { createEngineUptime, UptimeContext } from './components/EngineUptime';
 import { ThemeContext, ThemeId, applyTheme, readStoredTheme } from "./utils/theme";
 import { useUiScale, uiScaleStyle } from "./utils/uiScale";
-import { acceptReport, defaultTargets, targets, type Target, type ProbeSnapshot } from './utils/probeHistory';
+import { acceptReport, defaultTargets, initialProbes, targets, type Target } from './utils/probeHistory';
 import { TopBar } from "./components/TopBar";
 import { CommandPalette } from "./components/CommandPalette";
 import { useAutoTune } from "./components/AutoTuneModal";
@@ -50,7 +50,7 @@ import {
   readDraftAccent,
 } from "./utils/accent";
 import { useWatchdog } from "./utils/useWatchdog";
-import { isProbeCycleRunning } from "./utils/watchdog";
+import { isProbeCycleRunning, onProbeCycleEnd } from "./utils/watchdog";
 import { save } from "@tauri-apps/plugin-dialog";
 
 const PresetsView = React.lazy(() => import("./components/views/PresetsView").then(m => ({ default: m.PresetsView })));
@@ -152,20 +152,7 @@ const AppContent: React.FC = () => {
     last_engine_error: null,
   });
 
-  const [{ diagnostics, history }, setDiagnostics] = React.useReducer(acceptReport, {
-    history: {},
-    diagnostics: {
-      youtube: {
-        target: "YouTube Web", status: "checking", latency_ms: null,
-        packet_loss_pct: null, last_checked_epoch: 0, message: "",
-      },
-      discord: {
-        target: "Discord Gateway", status: "checking", latency_ms: null,
-        packet_loss_pct: null, last_checked_epoch: 0, message: "",
-      },
-      timestamp: 0,
-    },
-  } satisfies ProbeSnapshot);
+  const [{ diagnostics, history }, setDiagnostics] = React.useReducer(acceptReport, initialProbes);
 
   const [strategies, setStrategies] = useState<LuaStrategy[]>([]);
   const [selectedStrategyId, setSelectedStrategyId] = useState<string>("flowseal-alt");
@@ -630,6 +617,7 @@ const AppContent: React.FC = () => {
   const metricsRevision = useRef(0);
   const refreshPending = useRef<number>();
   const refreshTimer = useRef<number>();
+  const scheduleMetrics = useRef<() => void>();
   const handleRefreshProbes = useCallback(async () => {
     const revision = metricsRevision.current;
     if (refreshPending.current === revision || isProbeCycleRunning()) return;
@@ -650,23 +638,31 @@ const AppContent: React.FC = () => {
       if (refreshPending.current === revision) {
         refreshPending.current = undefined;
         setIsRefreshingProbes(false);
+        scheduleMetrics.current?.();
       }
     }
   }, []);
 
-  // Treat a fast stop/start pair as one change. A hidden window will refresh
-  // on its next visibility transition instead of doing a deep check in tray.
-  const scheduleRefresh = useCallback(() => {
+  const invalidateMetrics = useCallback(() => {
     metricsRevision.current++;
     window.clearTimeout(refreshTimer.current);
     refreshTimer.current = undefined;
+    refreshPending.current = undefined;
+    setIsRefreshingProbes(false);
     lastMetrics.current = {};
+    setDiagnostics(null);
+  }, []);
+
+  // Treat a fast stop/start pair as one change. If nobody is displaying
+  // measurements, let the next visible panel request just its own services.
+  const scheduleRefresh = useCallback(() => {
+    invalidateMetrics();
     if (document.hidden || isProbeCycleRunning()) return;
     refreshTimer.current = window.setTimeout(() => {
       refreshTimer.current = undefined;
-      if (!document.hidden) void handleRefreshProbes();
+      if (!document.hidden && scheduleMetrics.current) void handleRefreshProbes();
     }, 1000);
-  }, [handleRefreshProbes]);
+  }, [handleRefreshProbes, invalidateMetrics]);
   useEffect(() => () => window.clearTimeout(refreshTimer.current), []);
 
   // Keep the bounded buffer live while other screens are open, without
@@ -705,25 +701,24 @@ const AppContent: React.FC = () => {
     : activeTab !== 'dashboard' ? null
     : !expertMode ? defaultTargets
     : expertLayout.hidden.includes('services') ? null : expertLayout.services;
+  const changingEngine = status.state === 'starting' || status.state === 'stopping';
   useEffect(() => {
-    if (!visibleTargets?.length) return;
+    if (!visibleTargets?.length || changingEngine) return;
     let disposed = false;
     let pending = false;
     let timer: number | undefined;
     const nextCheck = (id: Target) => (lastMetrics.current[id] ?? -Infinity) + 30000;
     const schedule = () => {
       window.clearTimeout(timer);
-      if (disposed || pending || document.hidden) return;
+      if (disposed || pending || document.hidden || isProbeCycleRunning() ||
+        refreshPending.current !== undefined || refreshTimer.current !== undefined) return;
       const wait = Math.max(0, Math.min(...visibleTargets.map(nextCheck)) - performance.now());
       timer = window.setTimeout(async () => {
         if (disposed || document.hidden) return;
         const now = performance.now();
         const due = visibleTargets.filter(id => nextCheck(id) <= now);
         if (!due.length) return schedule();
-        if (isProbeCycleRunning() || refreshPending.current !== undefined || refreshTimer.current !== undefined) {
-          timer = window.setTimeout(schedule, 5000);
-          return;
-        }
+        if (isProbeCycleRunning() || refreshPending.current !== undefined || refreshTimer.current !== undefined) return;
         pending = true;
         const revision = metricsRevision.current;
         try {
@@ -743,14 +738,18 @@ const AppContent: React.FC = () => {
         }
       }, wait);
     };
+    scheduleMetrics.current = schedule;
+    const unsubscribe = onProbeCycleEnd(schedule);
     schedule();
     document.addEventListener('visibilitychange', schedule);
     return () => {
       disposed = true;
+      unsubscribe();
+      scheduleMetrics.current = undefined;
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', schedule);
     };
-  }, [visibleTargets]);
+  }, [visibleTargets, changingEngine]);
 
   // Initial data loading and event subscriptions
   useEffect(() => {
@@ -770,6 +769,12 @@ const AppContent: React.FC = () => {
       const { state, pid, active_strategy, active_custom_args, last_engine_error, split_tunnel_applied_mode } = next;
       uptime.publish(state === 'running' ? next.uptime_secs : 0);
       const prev = applied?.revision === statusRevision.current ? applied.status : undefined;
+      // A service reconnect can reveal a new process without a state event.
+      if (prev && (prev.pid !== pid || prev.state !== state || prev.active_strategy !== active_strategy ||
+        !!prev.active_custom_args !== !!active_custom_args)) {
+        if (state === 'starting' || state === 'stopping') invalidateMetrics();
+        else scheduleRefresh();
+      }
       if (prev && prev.state === state && prev.pid === pid && prev.active_strategy === active_strategy &&
         prev.active_custom_args === active_custom_args && prev.last_engine_error === last_engine_error &&
         prev.split_tunnel_applied_mode === split_tunnel_applied_mode) return;
@@ -780,7 +785,8 @@ const AppContent: React.FC = () => {
     // The 1.6.0 service still sends the old voice API result under the same
     // wire key. Let the GUI's visible_report supply a consistent set instead.
     const unlistenProbesPromise = listen<DiagnosticsReport>("probe-update", (event) => {
-      if (disposed || event.payload.discord_voice?.target !== 'Discord CDN') return;
+      if (disposed || isProbeCycleRunning() || refreshTimer.current !== undefined ||
+        engineTransitionRef.current || event.payload.discord_voice?.target !== 'Discord CDN') return;
       setDiagnostics(event.payload);
     });
     const initialRevision = statusRevision.current;
@@ -907,13 +913,8 @@ const AppContent: React.FC = () => {
       statusRevision.current++;
       if (event.payload !== 'running') uptime.publish(0);
       setStatus(prev => prev.state === event.payload ? prev : { ...prev, state: event.payload });
-      if (event.payload === 'running' || event.payload === 'stopped') {
-        scheduleRefresh();
-      } else {
-        metricsRevision.current++;
-        window.clearTimeout(refreshTimer.current);
-        refreshTimer.current = undefined;
-      }
+      if (event.payload === 'starting' || event.payload === 'stopping') invalidateMetrics();
+      else scheduleRefresh();
     });
 
     // 7. Listen for logs-cleared event
@@ -982,7 +983,7 @@ const AppContent: React.FC = () => {
       unlistenProbesPromise.then((unlisten) => unlisten());
       unlistenClearPromise.then((unlisten) => unlisten());
     };
-  }, [assignLogIds, flushLogs, scheduleRefresh, uptime]);
+  }, [assignLogIds, flushLogs, invalidateMetrics, scheduleRefresh, uptime]);
 
   // Auto-dismiss alerts after timeout
   useEffect(() => {

@@ -9,9 +9,23 @@ export interface ProbeSnapshot {
   history: ProbeHistory;
 }
 
+const checking = { status: 'checking', latency_ms: null, packet_loss_pct: null, last_checked_epoch: 0, message: '' } as const;
+export const initialProbes: ProbeSnapshot = {
+  diagnostics: {
+    youtube: { target: 'YouTube Web', ...checking },
+    discord: { target: 'Discord Gateway', ...checking },
+    timestamp: 0,
+  },
+  history: {},
+};
+
 // IPC events and command results may describe the same second. Replace that
 // sample, and break the line after a pause in the visible 30 s polling loop.
-export function acceptReport(previous: ProbeSnapshot, diagnostics: DiagnosticsReport): ProbeSnapshot {
+export function acceptReport(previous: ProbeSnapshot, diagnostics: DiagnosticsReport | null): ProbeSnapshot {
+  // The engine changed. Retain historical observations, but don't display
+  // them as current or connect separate runs, even within the same second.
+  if (diagnostics === null) return previous.diagnostics === initialProbes.diagnostics
+    ? previous : { ...previous, diagnostics: initialProbes.diagnostics };
   const elapsed = diagnostics.timestamp - previous.diagnostics.timestamp;
   if (elapsed < 0 || diagnostics === previous.diagnostics) return previous;
   // An expert layout may only show Telegram. Only a wholly empty startup

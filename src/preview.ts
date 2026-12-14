@@ -168,7 +168,6 @@ mockIPC(async (command, payload) => {
       if (logs.length > 1000) logs.shift();
       await emit('state-changed', active ? 'running' : 'stopped');
       await emit('log-batch', [entry]);
-      await emit('probe-update', probes());
       return;
     }
     case 'get_logs': return logs.slice();

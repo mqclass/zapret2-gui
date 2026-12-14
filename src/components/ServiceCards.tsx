@@ -32,16 +32,17 @@ export const ServiceCards = React.memo(function ServiceCards({ diagnostics, hist
   const active = expanded && shown.includes(expanded) ? expanded : null;
   const metric = active && diagnostics[active];
   const available = shown.filter(id => ['operational', 'degraded'].includes(diagnostics[id]?.status ?? '')).length;
+  const checking = shown.some(id => !diagnostics[id] || diagnostics[id]?.status === 'checking');
   const words = { operational: t.dashboard.svcWorks, degraded: t.dashboard.svcSlow, blocked: t.dashboard.svcDown, checking: t.dashboard.svcChecking };
   const ms = (value: number) => `${value} ${t.diagnostics.ms}`;
   return <section className="service-panel" aria-label={t.dashboard.servicesTitle}>
     {onRefresh && <div className="service-header">
-      <h2 className="t-section-title">{t.dashboard.servicesTitle}<span>{available}/{shown.length}</span></h2>
+      <h2 className="t-section-title">{t.dashboard.servicesTitle}<span>{checking ? '—' : available}/{shown.length}</span></h2>
       <button type="button" disabled={refreshing} onClick={onRefresh}>
         <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''}/>{t.dashboard.checkBtn}
       </button>
     </div>}
-    <div className="service-grid" data-count={shown.length} aria-busy={refreshing}>
+    <div className="service-grid" data-count={shown.length} aria-busy={checking || refreshing}>
       {shown.map(id => {
         const probe = diagnostics[id];
         const state = probe?.status ?? 'checking';
@@ -73,7 +74,7 @@ export const ServiceCards = React.memo(function ServiceCards({ diagnostics, hist
           {metric.last_checked_epoch > 0 && <time className="ml-auto font-mono text-[10px]">{new Date(metric.last_checked_epoch * 1000).toTimeString().slice(0, 8)}</time>}
         </>}
       </div>
-      <p className="mt-1.5 break-words">{metric?.message || (metric ? words[metric.status] : t.expert.noData)}</p>
+      <p className="mt-1.5 break-words">{metric?.message || words[metric?.status ?? 'checking']}</p>
     </div>}
   </section>;
 });
