@@ -94,7 +94,6 @@ pub(super) fn session_is_process_user() -> Option<bool> {
     Some(session_user_sid()? == process_token_sid()?)
 }
 
-#[cfg(test)]
 pub(super) fn current_account_sid() -> Option<String> {
     sid_to_string(&process_token_sid()?)
 }
