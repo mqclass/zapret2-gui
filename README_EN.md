@@ -92,6 +92,8 @@ In **1.7.0-beta.1**, you can add up to eight of your own Workers compatible with
 
 In the [dev branch](https://github.com/mqclass/zapret2-gui/tree/dev), the sun doubles as the start button. In Expert mode, you can reorder or hide dashboard sections and choose which services to plot. Telegram has a dedicated tab, and each service card lets you prepare feedback.
 
+Open **Expert → Speed & DNS → Test your DNS server** to check UDP, TCP, DoH, DoT or DoQ. Custom ports work with `dns.example.com:5353` and `[2001:db8::1]:5353`. For DoH, enter the full URL such as `https://dns.example.com:8443/dns-query`. Comparing against system DNS is optional. Testing and saving a profile leave network settings intact. On Windows you can transfer IPv4 addresses tested over UDP on port 53 to the system DNS list.
+
 Open **Settings → Theme** to choose from six dark themes and two light ones, Mist and Daylight. You can also preview the Slate design and adjust the accent color independently. The interface supports English, Russian and Ukrainian.
 
 <p align="center">
