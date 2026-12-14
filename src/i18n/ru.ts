@@ -16,6 +16,7 @@ export const ru: Translations = {
     autostartOnTitle: "Автозапуск включен",
     autostartOffTitle: "Автозапуск выключен",
     changeLanguage: "Сменить язык интерфейса",
+    dragHint: "Перетащи, чтобы переместить окно. Двойной щелчок разворачивает или восстанавливает его.",
     minimizeTitle: "Свернуть",
     maximizeTitle: "Развернуть / Восстановить",
     closeTitle: "Закрыть (в трей)",

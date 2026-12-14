@@ -29,6 +29,7 @@ export interface Translations {
     langEn: string;
     langUk: string;
     changeLanguage: string;
+    dragHint: string;
     minimizeTitle: string;
     maximizeTitle: string;
     closeTitle: string;

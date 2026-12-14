@@ -16,6 +16,7 @@ export const en: Translations = {
     autostartOnTitle: "Autostart enabled",
     autostartOffTitle: "Autostart disabled",
     changeLanguage: "Change interface language",
+    dragHint: "Drag to move the window. Double-click to maximize or restore it.",
     minimizeTitle: "Minimize",
     maximizeTitle: "Maximize / Restore",
     closeTitle: "Close (to tray)",

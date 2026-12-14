@@ -46,7 +46,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
         {/* Wordmark (drag handle), aligned with the top bar height */}
         <div
           onMouseDown={handleTitleMouseDown}
-          className="h-[56px] shrink-0 flex items-center gap-2.5 px-6 cursor-default border-b border-line"
+          title={t.header.dragHint}
+          className="h-[56px] shrink-0 flex items-center gap-2.5 px-6 cursor-grab active:cursor-grabbing border-b border-line"
         >
           <svg aria-hidden="true" width="27" height="24" viewBox="0 0 28 24" className="text-sun2" fill="currentColor">
             <path d="M5 15a9 9 0 0 1 18 0z"/>

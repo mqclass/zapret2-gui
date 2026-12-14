@@ -16,6 +16,7 @@ export const uk: Translations = {
     autostartOnTitle: "Автозапуск увімкнено",
     autostartOffTitle: "Автозапуск вимкнено",
     changeLanguage: "Змінити мову інтерфейсу",
+    dragHint: "Перетягни, щоб перемістити вікно. Подвійне клацання розгортає або відновлює його.",
     minimizeTitle: "Згорнути",
     maximizeTitle: "Розгорнути / Відновити",
     closeTitle: "Закрити (в трей)",

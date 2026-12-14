@@ -135,11 +135,9 @@ export const TopBar: React.FC<TopBarProps> = React.memo(
         onMouseDown={handleTitleMouseDown}
         className="app-topbar relative z-50 shrink-0 flex items-center justify-between gap-3 select-none h-[56px] pr-1.5 border-b border-line"
       >
-        <div className="min-w-0 flex-1">
-          <h2
-            title={tabTitle}
-            className="text-[13px] font-medium text-ink2 truncate"
-          >
+        <div className="min-w-0 flex-1 h-full flex items-center cursor-grab active:cursor-grabbing"
+          title={`${tabTitle} · ${t.header.dragHint}`}>
+          <h2 className="text-[13px] font-medium text-ink2 truncate">
             {activeTab === 'dashboard' ? <><span className="topbar-title">{tabTitle}</span><span className="topbar-short">{t.nav.dashboard}</span></> : tabTitle}
           </h2>
         </div>

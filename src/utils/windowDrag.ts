@@ -26,7 +26,9 @@ export function handleTitleMouseDown(e: React.MouseEvent): void {
   if (e.button !== 0) return;
   if ((e.target as HTMLElement).closest(INTERACTIVE)) return;
   e.preventDefault();
-  if (e.detail >= 2) {
+  // Chromium also counts a third quick press. It should start a drag again,
+  // not immediately undo the maximize from the double-click.
+  if (e.detail === 2) {
     toggleMaximizeWindow();
     return;
   }
