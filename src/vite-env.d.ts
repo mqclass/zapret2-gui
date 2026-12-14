@@ -1,3 +1,9 @@
 /// <reference types="vite/client" />
 
-declare const __SUPPORT_ADDRESSES__: Readonly<Record<"TON" | "TRON", string>>;
+declare const __SUPPORT_ADDRESSES__: readonly {
+  asset: "USDT" | "LTC" | "SOL" | "GRAM";
+  network: "ton" | "tron" | "ethereum" | "litecoin" | "solana";
+  label: string;
+  address: string;
+  minimum: string;
+}[];

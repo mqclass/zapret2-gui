@@ -29,6 +29,8 @@
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
+    "@noble/hashes": "1.8.0",
+    "@scure/base": "1.2.6",
     "@tauri-apps/cli": "2.12.6",
     "@types/node": "^22.7.5",
     "@types/react": "^18.3.11",

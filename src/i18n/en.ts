@@ -816,8 +816,9 @@ export const en: Translations = {
   support: {
     title: "Support the project",
     description: "Thank you for helping cover testing and server costs. Contributions are voluntary and all features are free.",
-    network: "USDT network",
-    hint: "The QR code contains only the address. Select USDT on {network} in your wallet and verify the address before sending.",
+    network: "Asset and network",
+    minimum: "Minimum",
+    hint: "The QR code contains only the address. Check the asset and network. The amount received after fees must meet the minimum.",
     copy: "Copy address",
     copied: "Address copied",
     manual: "Could not copy. Select the address and copy it manually.",

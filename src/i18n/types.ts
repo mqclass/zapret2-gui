@@ -813,6 +813,7 @@ export interface Translations {
     title: string;
     description: string;
     network: string;
+    minimum: string;
     hint: string;
     copy: string;
     copied: string;

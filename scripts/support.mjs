@@ -1,4 +1,6 @@
-import { createHash } from 'node:crypto';
+import { sha256 } from '@noble/hashes/sha256';
+import { keccak_256 } from '@noble/hashes/sha3';
+import { base58, base58check, bech32 } from '@scure/base';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -19,41 +21,63 @@ function checkTon(address) {
       crc = ((crc << 1) ^ (crc & 0x8000 ? 0x1021 : 0)) & 0xffff;
     }
   }
-  if (crc !== bytes.readUInt16BE(34)) throw new Error('Invalid TON checksum in SUPPORT.md');
+  if (crc !== bytes.readUInt16BE(34)) throw new Error('Invalid TON address checksum');
 }
 
-function checkTron(address) {
-  if (!/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(address)) throw new Error('Invalid TRON address');
-  const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
-  let value = 0n;
-  for (const char of address) value = value * 58n + BigInt(alphabet.indexOf(char));
-  const bytes = Buffer.from(value.toString(16).padStart(50, '0'), 'hex');
-  if (bytes.length !== 25 || bytes[0] !== 0x41 || bytes.subarray(1, 21).every(byte => byte === 0)) {
-    throw new Error('Expected a TRON wallet address');
-  }
-  const sha256 = data => createHash('sha256').update(data).digest();
-  const checksum = sha256(sha256(bytes.subarray(0, 21))).subarray(0, 4);
-  if (!bytes.subarray(21).equals(checksum)) throw new Error('Invalid TRON checksum in SUPPORT.md');
+function checkEthereum(address) {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(address)) throw new Error('Invalid Ethereum address');
+  const lower = address.slice(2).toLowerCase();
+  const hash = Buffer.from(keccak_256(lower)).toString('hex');
+  const checksum = lower.replace(/[a-f]/g, (char, i) => parseInt(hash[i], 16) >= 8 ? char.toUpperCase() : char);
+  if (address !== `0x${checksum}` || /^0+$/.test(lower)) throw new Error('Invalid Ethereum EIP-55 checksum');
 }
 
-// The support page is the single source for the app and both offline QR codes.
-export function supportAddresses(markdown) {
-  const page = markdown.replaceAll('\r\n', '\n');
-  const blocks = [...page.matchAll(/^### (.+)\n\n```text\n(\S+)\n```\n\n!\[USDT · \1\]\(assets\/support-(\w+)\.svg\)$/gm)];
-  if (blocks.length !== 2 || blocks[0][1] !== 'TON' || blocks[0][3] !== 'ton' ||
-      blocks[1][1] !== 'TRON (TRC-20)' || blocks[1][3] !== 'tron' || page.split('```').length !== 5) {
-    throw new Error('Expected one TON and one TRON address with matching QR codes in SUPPORT.md');
-  }
-  const TON = blocks[0][2], TRON = blocks[1][2];
-  checkTon(TON);
-  checkTron(TRON);
-  return { TON, TRON };
-}
+const checks = {
+  ton: checkTon,
+  tron(address) {
+    const bytes = base58check(sha256).decode(address);
+    if (bytes.length !== 21 || bytes[0] !== 0x41 || !bytes.slice(1).some(Boolean)) throw new Error('Invalid TRON address');
+  },
+  ethereum: checkEthereum,
+  litecoin(address) {
+    const { prefix, words } = bech32.decode(address);
+    if (prefix !== 'ltc' || words[0] !== 0 || ![20, 32].includes(bech32.fromWords(words.slice(1)).length)) {
+      throw new Error('Invalid Litecoin SegWit v0 address');
+    }
+  },
+  solana(address) {
+    const bytes = base58.decode(address);
+    if (bytes.length !== 32 || !bytes.some(Boolean)) throw new Error('Invalid Solana public key');
+  },
+};
+
+// One receiving address per network. The support page, QR codes and app all use this data.
+const wallets = {
+  ton: { label: 'TON', address: 'UQDOaRou4ziJICX4UO-lmH_x4kuIle1524pUgJmjjjEq5xsN' },
+  tron: { label: 'TRON (TRC-20)', address: 'TXHXm2c5938rhQNJ5TBkn6QvypFCJBrqCP' },
+  ethereum: { label: 'Ethereum (ERC-20)', address: '0x0c35813BBc447355d4Ed457E0fA2c315f2a13fED' },
+  litecoin: { label: 'Litecoin', address: 'ltc1q50jrezeg5tat5nlkqjpnfj4yemp46mn9a8ud87' },
+  solana: { label: 'Solana', address: '8eGn8HHJCEiF1dEp4qwzyAv8T8H1cQiorapVGcDW14g' },
+};
+const options = [
+  ['USDT', 'ton', '0.1'], ['USDT', 'tron', '0.1'], ['USDT', 'ethereum', '0.1'],
+  ['LTC', 'litecoin', '0.01'], ['SOL', 'solana', '0.001'], ['GRAM', 'ton', '0.01'],
+].map(([asset, network, minimum]) => ({ asset, network, minimum, ...wallets[network] }));
 
 export function loadSupport({ generate = false } = {}) {
-  const addresses = supportAddresses(readFileSync(new URL('../SUPPORT.md', import.meta.url), 'utf8'));
-  for (const [network, value] of Object.entries(addresses)) {
-    const file = new URL(`../assets/support-${network.toLowerCase()}.svg`, import.meta.url);
+  for (const [network, {address}] of Object.entries(wallets)) checks[network](address);
+  const page = new URL('../SUPPORT.md', import.meta.url);
+  const source = readFileSync(page, 'utf8').replaceAll('\r\n', '\n');
+  const section = /<!-- xRocket -->[\s\S]*?<!-- \/xRocket -->/;
+  if (!section.test(source)) throw new Error('Missing xRocket section in SUPPORT.md');
+  const blocks = options.map(({asset, label, minimum, address, network}) =>
+    `### ${asset} · ${label}\n\nМинимум / Minimum **${minimum} ${asset}**\n\n` +
+    `\`\`\`text\n${address}\n\`\`\`\n\n![${asset} · ${label}](assets/support-${network}.svg)`);
+  const updated = source.replace(section, ['<!-- xRocket -->', ...blocks, '<!-- /xRocket -->'].join('\n\n'));
+  if (generate) writeFileSync(page, updated);
+  else if (updated !== source) throw new Error('Stale SUPPORT.md. Run npm run support:qr');
+  for (const [network, {address: value}] of Object.entries(wallets)) {
+    const file = new URL(`../assets/support-${network}.svg`, import.meta.url);
     const svg = renderToStaticMarkup(createElement(QRCodeSVG, {
       xmlns: 'http://www.w3.org/2000/svg', value, size: 185, marginSize: 4, level: 'M',
     }));
@@ -62,5 +86,5 @@ export function loadSupport({ generate = false } = {}) {
       throw new Error(`Stale ${network} QR code. Run npm run support:qr`);
     }
   }
-  return addresses;
+  return options;
 }
