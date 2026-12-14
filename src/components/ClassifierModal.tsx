@@ -347,6 +347,7 @@ export const ClassifierModal: React.FC<ClassifierModalProps> = ({
             <details className="mt-3 rounded-panel border border-raise bg-cardin/40 p-3">
               <summary className="cursor-pointer text-[11px] font-semibold text-ink3">{t.classifier.detailsTitle}</summary>
               <dl className="mt-2 space-y-1 font-mono text-[11px] text-ink4 break-all">
+                <div>target: {diagnosis.target}</div>
                 <div>class: {diagnosis.class}</div>
                 <div>context: {diagnosis.context}</div>
                 <div>ctrl_alive: {String(diagnosis.details.ctrl_alive)}</div>

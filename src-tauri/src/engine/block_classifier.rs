@@ -153,8 +153,10 @@ pub struct Signals {
     pub ctrl_alive: bool,
     /// Through-path measurements (normally two).
     pub sys_https: Vec<SysPathOutcome>,
-    /// Union of addresses, at most 4, evidence addresses first (§1.2).
+    /// Up to four addresses, with both reference and system represented when possible.
     pub addrs: Vec<AddrSignals>,
+    /// Some public system answers did not fit in the measurement budget.
+    pub sys_omitted: bool,
     /// The reference resolution is evidence-grade (§2): DoH channel(s)
     /// alive and not self-contradictory.
     pub ref_evidence_grade: bool,
@@ -340,7 +342,7 @@ pub fn decide(s: &Signals) -> DiagnosisClass {
     // Row 2 — Dns: system resolution is broken AND the evidence-grade
     // reference path reaches the genuine server. All three legs
     // mandatory; unreachable by construction in partial mode.
-    if s.ref_evidence_grade {
+    if s.ref_evidence_grade && !s.sys_omitted {
         let sys_all_bad = s
             .addrs
             .iter()
@@ -361,6 +363,7 @@ pub fn decide(s: &Signals) -> DiagnosisClass {
     // Row 4 — Ip: the whole union is TCP-dead in both (time-separated)
     // rounds while the control is alive.
     if s.ctrl_alive
+        && !s.sys_omitted
         && !s.addrs.is_empty()
         && s.addrs.iter().all(|a| {
             matches!(a.tcp_round1, TcpOutcome::Refused | TcpOutcome::Dead)
@@ -537,6 +540,7 @@ mod tests {
             ctrl_alive: true,
             sys_https: vec![SysPathOutcome::Blocked, SysPathOutcome::Blocked],
             addrs: vec![],
+            sys_omitted: false,
             ref_evidence_grade: true,
             ref_corroborated: true,
             ctrl_neutral_alive: true,
@@ -677,6 +681,22 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_system_sample_cannot_prove_all_system_addresses_failed() {
+        let mut s = base();
+        s.sys_omitted = true;
+        let mut sys = addr(1, true, false);
+        sys.tcp_round1 = TcpOutcome::Dead;
+        sys.tcp_round2 = TcpOutcome::Dead;
+        s.addrs.push(sys);
+        assert_eq!(decide(&s), DiagnosisClass::Unknown);
+        let mut reference = addr(2, false, true);
+        reference.tcp_round1 = TcpOutcome::Ok;
+        reference.tls_real = vec![TlsRealOutcome::Http(200); 2];
+        s.addrs.push(reference);
+        assert_eq!(decide(&s), DiagnosisClass::Unknown);
+    }
+
+    #[test]
     fn dns_sys_resolution_empty_with_live_ref_is_dns() {
         // System resolver returns nothing at all; reference reaches the
         // genuine server. Leg (a) holds vacuously over the empty set.
@@ -690,6 +710,22 @@ mod tests {
     }
 
     // --- Sni -------------------------------------------------------------
+
+    #[test]
+    fn reference_failure_must_not_hide_a_healthy_system_node() {
+        let mut s = base();
+        let mut reference = addr(1, false, true);
+        reference.tcp_round1 = TcpOutcome::Ok;
+        reference.tls_real = vec![TlsRealOutcome::Timeout; 2];
+        reference.tls_foreign = vec![ForeignOutcome::Survived; 2];
+        let mut sys = addr(2, true, false);
+        sys.tcp_round1 = TcpOutcome::Ok;
+        s.addrs = vec![reference, sys];
+        assert!(orchestrate::needs_more_tls(&s));
+        s.addrs[1].tls_real = vec![TlsRealOutcome::Http(204); 2];
+        assert_eq!(decide(&s), DiagnosisClass::Open);
+        assert!(!orchestrate::needs_more_tls(&s));
+    }
 
     #[test]
     fn sni_contrast_both_rounds() {

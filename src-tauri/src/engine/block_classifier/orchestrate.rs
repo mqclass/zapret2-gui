@@ -149,10 +149,9 @@ fn sets_agree(a: &[IpAddr], b: &[IpAddr]) -> bool {
     !a.is_empty() && a.iter().any(|ip| b.contains(ip))
 }
 
-/// Builds the capped measurement union (§1.2): evidence reference
-/// addresses first, then system addresses, then plain members; IPv4
-/// before IPv6 inside each group; an address present in several
-/// groups merges its membership flags. Capped at 4 entries.
+/// Keep one reference and one system address within the two TLS slots
+/// when available. Fill the other slots in reference/system/plain order,
+/// IPv4 first in each group. Shared addresses count for both sources.
 /// Returns `(ip, in_ref, in_sys)` triples.
 fn build_union(
     ref_addrs: &[IpAddr],
@@ -180,6 +179,13 @@ fn build_union(
     push_group(ref_addrs, true, false, &mut ordered);
     push_group(sys_addrs, false, true, &mut ordered);
     push_group(plain_addrs, false, false, &mut ordered);
+    // A large CDN answer can otherwise consume the entire four-address
+    // sample, making a disjoint system answer look like an empty lookup.
+    if let Some(i) = ordered.iter().position(|entry| entry.2) {
+        if i > 1 {
+            ordered[1..=i].rotate_right(1);
+        }
+    }
     ordered.truncate(4);
     ordered
 }
@@ -510,6 +516,18 @@ async fn tls_battery(
     (last_cert, false)
 }
 
+// A reference-only CDN node can time out or return 5xx while the system
+// node works. Give the latter its turn before reporting a site-wide issue.
+pub(super) fn needs_more_tls(sig: &Signals) -> bool {
+    match super::decide(sig) {
+        DiagnosisClass::Unknown => true,
+        DiagnosisClass::Sni | DiagnosisClass::ServerDown => sig.addrs.iter().any(|a| {
+            a.in_sys && a.tcp_ok() && a.tls_real.is_empty()
+        }),
+        _ => false,
+    }
+}
+
 /// Runs the full classification cycle for one target. Progress is
 /// reported by stage; cancellation is checked between legs and inside
 /// pauses.
@@ -526,6 +544,7 @@ pub async fn run_classification(
         ctrl_alive: false,
         sys_https: Vec::new(),
         addrs: Vec::new(),
+        sys_omitted: false,
         ref_evidence_grade: false,
         ref_corroborated: false,
         ctrl_neutral_alive: false,
@@ -581,9 +600,9 @@ pub async fn run_classification(
     sig.ref_evidence_grade = refr.evidence;
     sig.ref_corroborated = refr.corroborated;
 
-    // Union, capped at 4 (§1.2): evidence reference first, then
-    // system, then plain members.
+    // resolve_system already deduplicated the public system addresses.
     let ordered = build_union(&refr.addrs, &sys_addrs, &refr.plain);
+    sig.sys_omitted = ordered.iter().filter(|entry| entry.2).count() < sys_addrs.len();
     sig.addrs = ordered
         .into_iter()
         .map(|(ip, in_ref, in_sys)| {
@@ -687,9 +706,7 @@ pub async fn run_classification(
             if cancelled(cancel) {
                 return Err(Cancelled);
             }
-            // A decisive picture from the first address ends the
-            // battery (§3.4: the second address is for contradictions).
-            if super::decide(&sig) != DiagnosisClass::Unknown {
+            if !needs_more_tls(&sig) {
                 break;
             }
         }
@@ -801,7 +818,7 @@ mod tests {
     }
 
     #[test]
-    fn union_orders_ref_then_sys_then_plain_v4_first() {
+    fn union_keeps_both_sources_within_tls_budget_and_plain_last() {
         let u = build_union(
             &[ip("2001:db8::1"), ip("1.1.1.1")],
             &[ip("2.2.2.2")],
@@ -810,10 +827,10 @@ mod tests {
         let ips: Vec<IpAddr> = u.iter().map(|(a, _, _)| *a).collect();
         assert_eq!(
             ips,
-            vec![ip("1.1.1.1"), ip("2001:db8::1"), ip("2.2.2.2"), ip("3.3.3.3")]
+            vec![ip("1.1.1.1"), ip("2.2.2.2"), ip("2001:db8::1"), ip("3.3.3.3")]
         );
         assert_eq!(u[0], (ip("1.1.1.1"), true, false));
-        assert_eq!(u[2], (ip("2.2.2.2"), false, true));
+        assert_eq!(u[1], (ip("2.2.2.2"), false, true));
         assert_eq!(u[3], (ip("3.3.3.3"), false, false));
     }
 
@@ -826,11 +843,16 @@ mod tests {
     }
 
     #[test]
-    fn union_is_capped_at_four() {
+    fn large_reference_answer_does_not_hide_system_dns() {
         let many: Vec<IpAddr> = (1..=6).map(|n| ip(&format!("1.2.3.{}", n))).collect();
         let u = build_union(&many, &[ip("9.9.9.9")], &[ip("8.8.8.8")]);
         assert_eq!(u.len(), 4);
-        // The cap keeps the highest-priority (reference) addresses.
-        assert!(u.iter().all(|(_, in_ref, _)| *in_ref));
+        assert_eq!(u[0], (many[0], true, false));
+        assert_eq!(u[1], (ip("9.9.9.9"), false, true));
+        assert_eq!(u[2], (many[1], true, false));
+        assert_eq!(u[3], (many[2], true, false));
+        let shared = build_union(&many, &[many[5]], &[]);
+        assert_eq!(shared[1], (many[5], true, true));
+        assert_eq!(shared.len(), 4);
     }
 }

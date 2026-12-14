@@ -524,6 +524,11 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
     </>
   );
 
+  // Rejected clients alone tell us nothing about the upstream connection.
+  // The service flags repeated failures separately.
+  const recentRejections = isRunning && status?.bad_handshake_count && !status.stale_secret_detected && !status.secret_rotated
+    ? t.telegram.recentRejections.replace('{count}', String(status.bad_handshake_count))
+    : null;
   const dashboardDegradedReason = status?.telegram_unreachable
     ? t.telegram.unreachableTitle
     : status?.stale_secret_detected
@@ -532,8 +537,6 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
     ? t.telegram.rotatedTitle
     : status?.degraded_reason
     ? status.degraded_reason
-    : (status?.bad_handshake_count ?? 0) > 0
-    ? t.telegram.degraded
     : isRunning && status?.last_error
     ? status.last_error
     : null;
@@ -571,6 +574,9 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
               <p className="text-[11px] text-amber-300/90 truncate mt-1" title={dashboardDegradedReason}>
                 {dashboardDegradedReason}
               </p>
+            )}
+            {recentRejections && !dashboardDegradedReason && !error && (
+              <p className="text-[11px] text-ink3 mt-1">{recentRejections}</p>
             )}
             {(!isRunning || !dashboardDegradedReason) && (error || pollError || status?.last_error) && (
               <p className="text-[11px] text-rose-300 truncate mt-1" title={pollError ?? error ?? status?.last_error ?? ""}>
@@ -619,6 +625,7 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
         <div className="t-card proxy-block space-y-3">
           <h2><Cable/>{t.telegram.connectionTitle}</h2>
           <p className="text-xs text-ink3 leading-relaxed">{t.telegram.connectionHint}</p>
+          {recentRejections && <p className="text-xs text-ink2">{recentRejections}</p>}
           <div className="proxy-fields">
             {(
               [

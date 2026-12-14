@@ -444,6 +444,16 @@ async fn probe_listener(
     dc_idx: i16,
     timeout: Duration,
 ) -> ProbeStatus {
+    probe_listener_observed(addr, secret, dc_idx, timeout, |_| ()).await
+}
+
+async fn probe_listener_observed<G>(
+    addr: SocketAddr,
+    secret: &[u8],
+    dc_idx: i16,
+    timeout: Duration,
+    on_connect: impl FnOnce(SocketAddr) -> G,
+) -> ProbeStatus {
     let start = Instant::now();
     let direct = OutboundConnector::direct();
 
@@ -453,6 +463,12 @@ async fn probe_listener(
     {
         Ok(stream) => stream,
         Err(e) => return ProbeStatus::Fail(format!("TCP connect failed: {}", e)),
+    };
+    // Register the client endpoint before sending any bytes. Dropping the
+    // future (including on cancellation) also drops the registration.
+    let _registration = match stream.local_addr() {
+        Ok(local) => on_connect(local),
+        Err(e) => return ProbeStatus::Fail(format!("local address: {e}")),
     };
     let _ = stream.set_nodelay(true);
     let (mut reader, mut writer) = stream.into_split();
@@ -722,7 +738,19 @@ pub async fn probe_bridge_listener(
     dc_idx: i16,
     timeout: Duration,
 ) -> BridgeProbeResult {
-    match probe_listener(addr, secret, dc_idx, timeout).await {
+    probe_bridge_listener_observed(addr, secret, dc_idx, timeout, |_| ()).await
+}
+
+/// Like `probe_bridge_listener`, with a registration held for the lifetime
+/// of this connection so the embedder can distinguish it from real clients.
+pub async fn probe_bridge_listener_observed<G>(
+    addr: SocketAddr,
+    secret: &[u8],
+    dc_idx: i16,
+    timeout: Duration,
+    on_connect: impl FnOnce(SocketAddr) -> G,
+) -> BridgeProbeResult {
+    match probe_listener_observed(addr, secret, dc_idx, timeout, on_connect).await {
         ProbeStatus::Ok(d) => BridgeProbeResult::Ok(d),
         ProbeStatus::Fail(e) => BridgeProbeResult::Fail(e),
     }

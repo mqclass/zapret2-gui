@@ -32,9 +32,10 @@ for embedding:
   `metadata/`, `Dockerfile`, `Cross.toml`, `install.sh`, `rust-toolchain.toml`,
   upstream `Cargo.lock`.
 - `src/check.rs`: added a public embedding API (`BridgeProbeResult`,
-  `probe_bridge_listener`) wrapping the private `probe_listener`. This is the
-  only source change vs upstream; it powers the app's "Test connection"
-  button (real end-to-end: handshake → `req_pq_multi` → `resPQ` from the DC).
+  `probe_bridge_listener`, `probe_bridge_listener_observed`) for the app's
+  end-to-end connection test. The observed variant registers the probe's
+  local socket until completion or cancellation so the app can distinguish
+  self-checks from client handshakes.
 
 ## Syncing with upstream
 
@@ -43,7 +44,7 @@ To pull a newer upstream release:
 1. `git clone --branch <tag> https://github.com/valnesfjord/tg-ws-proxy-rs`
 2. Replace `src/` with the new tag's `src/` (minus `main.rs`), update
    `LICENSE`/`README.md` if they changed, bump `version` in `Cargo.toml`.
-3. Re-apply the `Cargo.toml` trims listed above.
+3. Re-apply the `Cargo.toml` trims and `src/check.rs` embedding API listed above.
 4. Run the stub-crate check (see `~/MEMORY.md` lesson) and the Windows CI.
 
 Note: `vendor/` is in the repo `.gitignore` (it normally holds `cargo vendor`

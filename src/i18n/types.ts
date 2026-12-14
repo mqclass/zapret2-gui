@@ -915,6 +915,7 @@ export interface Translations {
     stopped: string;
     error: string;
     degraded: string;
+    recentRejections: string;
     uptime: string;
     uptimeH: string;
     uptimeM: string;

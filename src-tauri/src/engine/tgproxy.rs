@@ -18,6 +18,7 @@
 //! there is nothing to download anymore.
 
 use std::collections::VecDeque;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -285,6 +286,8 @@ const CF_TIMEOUT_WINDOW: Duration = Duration::from_secs(60);
 /// connected, so it clears both warnings; a bridge restart re-arms the
 /// counter from zero.
 struct BridgeHealth {
+    /// The single in-flight check shared by the timer and the test button.
+    probe_peer: Mutex<Option<SocketAddr>>,
     /// Timestamps of bad handshakes inside the current window.
     bad_times: Mutex<VecDeque<Instant>>,
     /// Threshold reached in the current window.
@@ -314,9 +317,24 @@ struct BridgeHealth {
     last_unreachable_summary: RwLock<Option<Instant>>,
 }
 
+struct ProbePeer<'a> {
+    health: &'a BridgeHealth,
+    peer: SocketAddr,
+}
+
+impl Drop for ProbePeer<'_> {
+    fn drop(&mut self) {
+        let mut current = self.health.probe_peer.lock();
+        if *current == Some(self.peer) {
+            *current = None;
+        }
+    }
+}
+
 impl BridgeHealth {
     fn new() -> Self {
         Self {
+            probe_peer: Mutex::new(None),
             bad_times: Mutex::new(VecDeque::new()),
             stale: RwLock::new(false),
             rotated: RwLock::new(false),
@@ -327,6 +345,21 @@ impl BridgeHealth {
             unreachable_trip_count: RwLock::new(0),
             last_unreachable_summary: RwLock::new(None),
         }
+    }
+
+    fn register_probe(&self, peer: SocketAddr) -> ProbePeer<'_> {
+        *self.probe_peer.lock() = Some(peer);
+        ProbePeer { health: self, peer }
+    }
+
+    // Both inbound log messages start with the accepted peer in brackets.
+    // A probe uses the current settings even if the real client still has
+    // an old link. Only a client can confirm that the link is up to date.
+    fn is_probe_handshake(&self, text: &str) -> bool {
+        let Some(peer) = *self.probe_peer.lock() else { return false };
+        text.strip_prefix('[')
+            .and_then(|line| line.split_once("] "))
+            .and_then(|(addr, _)| addr.parse::<SocketAddr>().ok()) == Some(peer)
     }
 
     /// Records one bad handshake. Returns (became_stale, count_in_window).
@@ -386,14 +419,17 @@ impl BridgeHealth {
         was
     }
 
-    /// Records one good handshake. Returns true when a live warning
-    /// (stale pattern or unresolved rotation) was cleared by it.
-    fn record_good_handshake(&self) -> bool {
+    /// Only a real client can clear a stale link or rotation warning.
+    fn record_good_handshake(&self, text: &str) -> bool {
+        if self.is_probe_handshake(text) {
+            return false;
+        }
         // An inbound handshake proves the client uses the current
         // secret; it does NOT prove Telegram is reachable (the client
         // reconnects to the bridge even while every transport is dead),
         // so it must not clear the unreachable state.
-        self.bad_times.lock().clear();
+        let mut times = self.bad_times.lock();
+        times.clear();
         let was_stale = *self.stale.read();
         let was_rotated = *self.rotated.read();
         if was_stale || was_rotated {
@@ -522,6 +558,9 @@ where
         if text.contains("bad handshake")
             && (text.contains("wrong secret") || text.contains("reserved prefix"))
         {
+            if self.health.is_probe_handshake(text) {
+                return;
+            }
             let (became_stale, count) = self.health.record_bad_handshake();
             if became_stale {
                 supervisor.log(
@@ -536,7 +575,7 @@ where
         let mut warning_cleared = false;
         let mut unreachable_cleared = false;
         if visitor.message.contains("handshake ok:") {
-            warning_cleared = self.health.record_good_handshake();
+            warning_cleared = self.health.record_good_handshake(text);
         }
         // Only a connected upstream (or a successful probe) proves the
         // transports answer again.
@@ -1398,11 +1437,12 @@ impl TgProxyManager {
             .map_err(|e| TgProxyError::Bridge(format!("bad listener address: {e}")))?;
         // DC 2: a representative data centre, same as the library's own
         // --check-listener probe. dc_idx 0 is not a documented "pick for me".
-        let result = check.measure(tg_ws_proxy_rs::check::probe_bridge_listener(
+        let result = check.measure(tg_ws_proxy_rs::check::probe_bridge_listener_observed(
             addr,
             &raw,
             2,
             std::time::Duration::from_secs(15),
+            |peer| self.health.register_probe(peer),
         )).await?;
         // A stop may have won the race with the last byte of the reply.
         let state = self.state.read();
@@ -1455,6 +1495,44 @@ mod tests {
     use super::*;
 
     const TEST_SECRET: &str = "0123456789abcdef0123456789abcdef";
+
+    #[tokio::test]
+    async fn self_check_cannot_clear_client_warnings_even_with_concurrent_clients() {
+        use tokio::io::AsyncReadExt;
+        use tokio::net::{TcpListener, TcpStream};
+
+        let health = BridgeHealth::new();
+        for _ in 0..STALE_BAD_HANDSHAKE_THRESHOLD {
+            health.record_bad_handshake();
+        }
+        *health.rotated.write() = true;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut check = Box::pin(tg_ws_proxy_rs::check::probe_bridge_listener_observed(
+            addr, &[0x11; 16], 2, Duration::from_secs(5), |peer| health.register_probe(peer),
+        ));
+        let event = |peer| format!("[{peer}] handshake ok: DC2 proto=PaddedIntermediate");
+        let (socket, peer) = tokio::select! {
+            result = &mut check => panic!("check ended before listener received data: {result:?}"),
+            accepted = async {
+                let (mut socket, peer) = listener.accept().await.unwrap();
+                socket.read_exact(&mut [0; 1]).await.unwrap();
+                (socket, peer)
+            } => accepted,
+        };
+        assert!(!health.record_good_handshake(&event(peer)));
+        let snapshot = health.snapshot();
+        assert!(snapshot.0 && snapshot.1);
+        assert_eq!(snapshot.2, STALE_BAD_HANDSHAKE_THRESHOLD);
+        let client = TcpStream::connect(addr).await.unwrap();
+        assert!(health.record_good_handshake(&event(client.local_addr().unwrap())));
+        let snapshot = health.snapshot();
+        assert!(!snapshot.0 && !snapshot.1);
+        assert_eq!(snapshot.2, 0);
+        drop(check);
+        assert!(!health.is_probe_handshake(&event(peer)));
+        drop(socket);
+    }
 
     #[tokio::test]
     async fn overlapping_checks_share_one_probe_and_stop_cancels_both() {
