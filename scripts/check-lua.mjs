@@ -20,6 +20,40 @@ try {
     }
   }
   console.log(`${count} Lua files checked`);
+  // The engine exposes the first fragment with frag_off = 0. It must be
+  // forwarded unchanged, just like subsequent fragments and legacy inputs.
+  for (const dir of ['strategies', 'bin']) {
+    lua.global.set('library', readFileSync(`${dir}/zapret-lib.lua`, 'utf8'));
+    await lua.doString(`
+      local env = setmetatable({
+        NFQWS2_COMPAT_VER = 6,
+        bitnot = function(x) return ~x end,
+        bitxor = function(a,b,c) return a ~ b ~ c end,
+        getpid = function() return 1 end,
+        gettid = function() return 2 end,
+        clock_gettime = function() return 3 end,
+        DLOG = function() end,
+      }, {__index = _G})
+      env._G = env
+      assert(load(library, 'zapret-lib', 't', env))()
+      local options = {ipfrag={ipfrag='split', ipfrag_disorder=true}}
+      local sent
+      env.rawsend_dissect = function(packet)
+        sent[#sent+1] = packet
+        return true
+      end
+      env.split = function(packet) return { 'first', 'last' } end
+      for _, packet in ipairs({{frag_off=0}, {frag_off=4}, {frag=true}}) do
+        sent = {}
+        assert(env.rawsend_dissect_ipfrag(packet, options))
+        assert(#sent == 1 and sent[1] == packet, 'existing fragment was split again')
+      end
+      sent = {}
+      assert(env.rawsend_dissect_ipfrag({}, options))
+      assert(#sent == 2 and sent[1] == 'last' and sent[2] == 'first')
+    `);
+  }
+  console.log('IP fragment forwarding and ordering checks passed');
   // Run the shipped splitter with deterministic marker resolution and an
   // in-memory sender. No network or native engine privileges required.
   for (const preset of ['prism', 'orbit']) {
