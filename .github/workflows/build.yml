@@ -141,6 +141,11 @@ jobs:
           
           Copy-Item -Path ./README.md -Destination "$pkgDir/" -Force
           Copy-Item -Path ./README_EN.md -Destination "$pkgDir/" -Force
+          Copy-Item -Path ./SUPPORT.md -Destination "$pkgDir/" -Force
+          New-Item -ItemType Directory -Path "$pkgDir/assets" -Force | Out-Null
+          # The README displays a 96px logo. Reuse the small app icon in the archive.
+          Copy-Item -Path ./src-tauri/icons/128x128.png -Destination "$pkgDir/assets/logo.png" -Force
+          Copy-Item -Path ./assets/screenshot.png, ./assets/support-*.svg -Destination "$pkgDir/assets/" -Force
           Copy-Item -Path ./CONFIG_GUIDE.md -Destination "$pkgDir/" -Force
           Copy-Item -Path ./LICENSE -Destination "$pkgDir/" -Force
 
