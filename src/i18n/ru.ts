@@ -338,6 +338,7 @@ export const ru: Translations = {
     lines: "записей",
     searchPlaceholder: "Поиск в журнале...",
     allLevels: "Все уровни",
+    telegramFilter: "Telegram",
     autoScroll: "Автопрокрутка",
     clear: "Очистить",
     empty: "Журнал пуст. Включите обход, чтобы просмотреть вывод winws2.",

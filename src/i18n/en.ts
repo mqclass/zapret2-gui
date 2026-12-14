@@ -338,6 +338,7 @@ export const en: Translations = {
     lines: "entries",
     searchPlaceholder: "Search logs...",
     allLevels: "All Levels",
+    telegramFilter: "Telegram",
     autoScroll: "Auto-scroll",
     clear: "Clear",
     empty: "Log buffer is empty. Enable bypass to see winws2 output.",

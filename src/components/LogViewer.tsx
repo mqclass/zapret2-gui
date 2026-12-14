@@ -13,6 +13,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { useI18n } from "../i18n";
 import { notifyUser } from "../utils/notify";
+import { sanitizeDiagnosticLog } from "../utils/diagnosticLog";
 import { isTelegramLog } from "../utils/telegramLog";
 
 interface LogViewerProps {
@@ -30,7 +31,7 @@ export const formatLogTime = (epochSeconds: number) =>
 
 /** One log line as plain text: `[HH:MM:SS] [LEVEL] message`. */
 const formatLogLine = (log: LogEntry) =>
-  `[${formatLogTime(log.timestamp)}] [${log.level.toUpperCase()}] ${log.message}`;
+  `[${formatLogTime(log.timestamp)}] [${log.level.toUpperCase()}] ${sanitizeDiagnosticLog(log.message)}`;
 
 /** The whole log as clipboard text. Shared by the full viewer and the
  * simple-view digest ("Скопировать диагностику"), so both copy the
@@ -171,7 +172,7 @@ export const LogViewer: React.FC<LogViewerProps> = React.memo(
               <option value="info">info</option>
               <option value="warn">warn</option>
               <option value="error">error</option>
-              <option value="tgproxy">Telegram</option>
+              <option value="tgproxy">{t.logs.telegramFilter}</option>
             </select>
 
             {/* Manual Refresh Button */}

@@ -338,6 +338,7 @@ export const uk: Translations = {
     lines: "записів",
     searchPlaceholder: "Пошук у журналі...",
     allLevels: "Всі рівні",
+    telegramFilter: "Telegram",
     autoScroll: "Автопрокрутка",
     clear: "Очистити",
     empty: "Журнал порожній. Увімкніть обхід, щоб переглянути вивід winws2.",

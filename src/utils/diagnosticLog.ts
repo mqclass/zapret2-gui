@@ -1,0 +1,13 @@
+/** Apply the same conservative redaction as the exported diagnostic bundle. */
+export function sanitizeDiagnosticLog(message: string): string {
+  const lower = message.toLowerCase();
+  if (lower.includes('bypass parameters:') || lower.includes('tg://') ||
+      /(?:secret|token|api_key|api-key|password)=|authorization:|bearer\s/i.test(message) ||
+      /(?:^|[^a-f0-9])[a-f0-9]{32,}(?:$|[^a-f0-9])/i.test(message)) {
+    return '[redacted]';
+  }
+
+  const line = message.replace(/[\r\n]/g, ' ');
+  const path = /[a-z]:(?!\/\/)[\\/]|\\\\|\/(?:home|Users)\//i.exec(line);
+  return path ? `${line.slice(0, path.index)}[path]` : line;
+}

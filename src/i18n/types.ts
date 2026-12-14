@@ -349,6 +349,7 @@ export interface Translations {
     lines: string;
     searchPlaceholder: string;
     allLevels: string;
+    telegramFilter: string;
     autoScroll: string;
     clear: string;
     empty: string;
