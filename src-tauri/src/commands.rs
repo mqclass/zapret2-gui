@@ -944,19 +944,22 @@ pub async fn set_accent_color(color: Option<String>) -> Result<Option<String>, S
 
 /// Returns the Telegram bridge status snapshot (local or via svc pipe).
 #[tauri::command]
-pub async fn get_tgproxy_status(state: State<'_, AppState>) -> Result<TgProxyStatus, String> {
+pub async fn get_tgproxy_status(state: State<'_, AppState>, app: tauri::AppHandle) -> Result<TgProxyStatus, String> {
     let tgproxy = state.tgproxy.read().clone();
-    Ok(tgproxy.get_status().await)
+    if let crate::svc_client::TgproxyBackend::Remote(client) = &tgproxy {
+        client.reconnect_for_read(&app).await;
+    }
+    tgproxy.get_status().await
 }
 
 /// Starts the Telegram MTProto→WebSocket bridge (local or via svc pipe).
 #[tauri::command]
-pub async fn start_tgproxy(state: State<'_, AppState>) -> Result<(), String> {
-    let _start_guard = state.start_gate.read().await;
+pub async fn start_tgproxy(state: State<'_, AppState>, app: tauri::AppHandle) -> Result<(), String> {
+    let _start_guard = state.start_gate.write().await;
     ensure_not_exiting(&state)?;
     // Same svc-migration policy as the Start button: prefer the svc when
     // its binary is available so the bridge outlives the GUI.
-    ensure_tgproxy_backend(&state).await;
+    ensure_tgproxy_backend(&state, &app).await;
     let tgproxy = state.tgproxy.read().clone();
     tgproxy.start().await
 }
@@ -964,6 +967,8 @@ pub async fn start_tgproxy(state: State<'_, AppState>) -> Result<(), String> {
 /// Stops the Telegram bridge.
 #[tauri::command]
 pub async fn stop_tgproxy(state: State<'_, AppState>) -> Result<(), String> {
+    let _guard = state.start_gate.read().await;
+    ensure_not_exiting(&state)?;
     let tgproxy = state.tgproxy.read().clone();
     tgproxy.stop().await
 }
@@ -1025,7 +1030,7 @@ pub async fn set_tgproxy_lan(state: State<'_, AppState>, enabled: bool) -> Resul
 /// Migrates the Telegram-bridge backend to follow the supervisor backend:
 /// when the engine runs inside the svc, the bridge must run there too
 /// (a GUI crash must not kill either). Idempotent.
-pub async fn ensure_tgproxy_backend(state: &State<'_, AppState>) {
+async fn ensure_tgproxy_backend(state: &State<'_, AppState>, app: &tauri::AppHandle) {
     use crate::svc_client::{backend_needs_attach, ensure_svc_attached, TgproxyBackend};
     // Gate on migration actually being possible: with a Local engine and no
     // svc to move to, the bridge must be left exactly as it is (this runs on
@@ -1064,8 +1069,11 @@ pub async fn ensure_tgproxy_backend(state: &State<'_, AppState>) {
             return;
         }
     };
-    if !state.tgproxy.read().is_remote() {
+    // Reattachment can replace a dead remote client with a new remote one.
+    if !matches!(&tgproxy, TgproxyBackend::Remote(old) if Arc::ptr_eq(old, &client)) {
         *state.tgproxy.write() = TgproxyBackend::Remote(client);
+        // The bridge can be the first feature to attach to the service.
+        tauri::async_runtime::spawn(crate::svc_client::SvcClient::forward_events(app.clone()));
         // A local copy may have been (re)started while the attach ran.
         tgproxy.stop_local_for_migration().await;
     }

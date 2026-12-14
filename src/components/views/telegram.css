@@ -15,7 +15,7 @@
 .proxy-state[data-state=running] { color: rgb(var(--sun-2)); }
 .proxy-state[data-state=error] { color: rgb(252 147 157); }
 .proxy-state .font-mono { font-size: 10px; }
-.proxy-toggle { flex-shrink: 0; min-width: 120px; }
+.proxy-toggle, .proxy-retry { flex-shrink: 0; min-width: 120px; }
 .proxy-banner {
   border-radius: 16px;
   border-color: rgb(var(--sun-2) / .24);

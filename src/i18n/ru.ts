@@ -945,6 +945,8 @@ export const ru: Translations = {
     inherit: "Как для сообщений",
     workerFirst: "Сначала Worker, затем напрямую",
     badWorkers: "Укажите до 8 доменов без портов и путей. Для маршрута через Worker нужен хотя бы один домен.",
+    statusUnavailable: "Нет связи со службой zapret2. Повторю проверку через несколько секунд.",
+    retryStatus: "Проверить снова",
     saveRoutes: "Сохранить маршруты",
     routesSaved: "Маршруты сохранены",
     modeLabel: "Режим подключения",

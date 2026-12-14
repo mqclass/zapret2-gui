@@ -934,6 +934,8 @@ export interface Translations {
     inherit: string;
     workerFirst: string;
     badWorkers: string;
+    statusUnavailable: string;
+    retryStatus: string;
     saveRoutes: string;
     routesSaved: string;
     modeLabel: string;

@@ -72,7 +72,9 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
   const [routesSaved, setRoutesSaved] = useState(false);
   const routesDirty = workerDraft !== undefined || mediaDraft !== undefined;
   const request = useRef(0);
-  const [pollError, setPollError] = useState<string | null>(null);
+  const pendingToggle = useRef<'running' | 'stopped' | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
+  const pollError = unavailable ? t.telegram.statusUnavailable : null;
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const copyTimer = useRef<number | null>(null);
@@ -115,12 +117,32 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
       const s = await invoke<TgProxyStatus>("get_tgproxy_status");
       if (request.current === id) {
         setStatus(s);
-        setPollError(null);
+        setUnavailable(false);
       }
-    } catch (e) {
-      if (request.current === id) setPollError(String(e));
+    } catch {
+      if (request.current === id) setUnavailable(true);
     }
   }, []);
+
+  // A successful start command only queues the listener. Wait for a live
+  // state after the command, including when the bind fails asynchronously.
+  useEffect(() => {
+    const target = pendingToggle.current;
+    if (!target || busy === 'toggle' || !status) return;
+    if (unavailable) {
+      pendingToggle.current = null;
+      return;
+    }
+    if (status.state === 'starting' || status.state === 'stopping') return;
+    pendingToggle.current = null;
+    if (status.state === target) {
+      const text = t.telegram;
+      if (target === 'running') void notifyUser(text.notifyStartedTitle, text.notifyStartedBody);
+      else void notifyUser(text.notifyStoppedTitle, text.notifyStoppedBody);
+    } else if (status.state === 'error' && status.last_error) {
+      void notifyUser(t.telegram.notifyErrorTitle, status.last_error);
+    }
+  }, [busy, status, unavailable, t]);
 
   useEffect(() => {
     let disposed = false;
@@ -147,7 +169,7 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
       timer = window.setTimeout(async () => {
         if (!document.hidden) await refresh();
         schedule();
-      }, status?.state === 'stopped' ? 30000 : 5000);
+      }, !unavailable && status?.state === 'stopped' ? 30000 : 5000);
     };
     schedule();
     document.addEventListener('visibilitychange', schedule);
@@ -156,7 +178,7 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', schedule);
     };
-  }, [status?.state, refresh]);
+  }, [status?.state, unavailable, refresh]);
 
   const fail = useCallback(
     (e: unknown) => {
@@ -173,20 +195,18 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
     setBusy("toggle");
     setError(null);
     try {
-      if (running) {
-        await invoke("stop_tgproxy");
-        await notifyUser(t.telegram.notifyStoppedTitle, t.telegram.notifyStoppedBody);
-      } else {
-        await invoke("start_tgproxy");
-        await notifyUser(t.telegram.notifyStartedTitle, t.telegram.notifyStartedBody);
-      }
+      if (running) await invoke('stop_tgproxy');
+      else await invoke('start_tgproxy');
+      pendingToggle.current = running ? 'stopped' : 'running';
       await refresh();
     } catch (e) {
+      pendingToggle.current = null;
       fail(e);
+      await refresh();
     } finally {
       setBusy("idle");
     }
-  }, [status, busy, refresh, fail, t]);
+  }, [status, busy, refresh, fail]);
 
   const handleGenerateSecret = useCallback(async () => {
     if (busy !== "idle") return;
@@ -221,7 +241,7 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
   );
 
   const [testResult, setTestResult] = useState<string | null>(null);
-  useEffect(() => setTestResult(null), [status?.state, status?.mode, status?.port]);
+  useEffect(() => setTestResult(null), [status?.state, status?.mode, status?.port, unavailable]);
   const handleTestConnection = useCallback(async () => {
     if (busy !== "idle") return;
     setBusy("test");
@@ -273,7 +293,7 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
   );
 
   const qrLink =
-    status?.lan_enabled && status?.lan_ip && (status?.link_secret || status?.secret)
+    !unavailable && status?.lan_enabled && status?.lan_ip && (status?.link_secret || status?.secret)
       ? `https://t.me/proxy?server=${status.lan_ip}&port=${status.port}&secret=${status.link_secret || status.secret}`
       : null;
 
@@ -324,17 +344,17 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
 
   const tgLogs = React.useMemo(() => logs?.filter(l => l.level === 'tgproxy' || l.message.startsWith('[tg-bridge]')).slice(-60) ?? [], [logs]);
 
-  const state = status?.state ?? "stopped";
+  const state = unavailable ? 'error' : status?.state ?? 'stopped';
   const isRunning = state === "running";
   const isStarting = state === "starting";
   const isStopping = state === "stopping";
   const isTransitioning = isStarting || isStopping;
-  const locked = !status || isRunning || isTransitioning || busy !== 'idle';
+  const locked = !status || unavailable || isRunning || isTransitioning || busy !== 'idle';
   const isError = state === "error";
   const hasSecret = !!status?.secret;
 
-  const stateLabel = !status
-    ? pollError ? t.expert.noData : t.diagnostics.checking
+  const stateLabel = unavailable ? t.expert.noData : !status
+    ? t.diagnostics.checking
     : isRunning
     ? t.telegram.running
     : isStarting
@@ -462,7 +482,9 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
       {formatUptime(status.uptime_secs, t.telegram.uptimeH, t.telegram.uptimeM, t.telegram.uptimeS)}
     </span>}
   </span>;
-  const toggle = <button type="button" onClick={handleToggle}
+  const toggle = unavailable ? <button type="button" onClick={refresh} className="t-btn t-btn-ghost proxy-retry">
+    <RefreshCw size={15}/>{t.telegram.retryStatus}
+  </button> : <button type="button" onClick={handleToggle}
     disabled={!status || isTransitioning || busy !== 'idle'}
     className={`t-btn proxy-toggle ${isRunning ? 't-btn-danger' : variant === 'dashboard' ? 't-btn-ghost' : 't-btn-primary'}`}>
     {busy === 'toggle' || isTransitioning ? <Loader2 size={15} className="animate-spin"/> : isRunning ? <Square size={14}/> : <Play size={15}/>}
@@ -491,8 +513,8 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
               </p>
             )}
             {(!isRunning || !dashboardDegradedReason) && (error || pollError || status?.last_error) && (
-              <p className="text-[11px] text-rose-300 truncate mt-1" title={error ?? pollError ?? status?.last_error ?? ""}>
-                {error ?? pollError ?? status?.last_error}
+              <p className="text-[11px] text-rose-300 truncate mt-1" title={pollError ?? error ?? status?.last_error ?? ""}>
+                {pollError ?? error ?? status?.last_error}
               </p>
             )}
         </div>
@@ -525,7 +547,7 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
                 <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
                 <span>
                   <span className="font-semibold">{t.telegram.lastError}: </span>
-                  {error ?? pollError ?? status?.last_error ?? status?.degraded_reason}
+                  {pollError ?? error ?? status?.last_error ?? status?.degraded_reason}
                 </span>
               </div>
             )}
@@ -552,10 +574,10 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
               <div key={f.key} className="rounded-panel border border-line bg-cardin p-3">
                 <div className="text-[11px] text-ink3 mb-1">{f.label}</div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] truncate font-mono text-ink" title={f.key === 'secret' ? undefined : f.value}>
-                    {f.key === 'secret' ? (hasSecret ? '••••••••••••' : '—') : f.value}
+                  <span className="text-[12px] truncate font-mono text-ink" title={!status || unavailable || f.key === 'secret' ? undefined : f.value}>
+                    {!status || unavailable ? '—' : f.key === 'secret' ? (hasSecret ? '••••••••••••' : '—') : f.value}
                   </span>
-                  {f.value && (
+                  {status && !unavailable && f.value && (
                     <button
                       onClick={() => handleCopy(f.key, f.value)}
                       className="t-btn t-btn-ghost !px-2 !py-1"
@@ -572,11 +594,11 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
               </div>
             ))}
           </div>
-          {!hasSecret && <p className="text-xs text-ink3">{t.telegram.secretEmpty}</p>}
+          {status && !unavailable && !hasSecret && <p className="text-xs text-ink3">{t.telegram.secretEmpty}</p>}
           <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={handleOpenInTelegram}
-              disabled={!status?.tg_link}
+              disabled={unavailable || !status?.tg_link}
               className="t-btn t-btn-accent-soft"
             >
               <ExternalLink className="h-4 w-4" />
@@ -585,7 +607,7 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
             {copiedKey === "tg_link" && (
               <span className="text-xs text-accent">{t.telegram.copied}</span>
             )}
-            {status?.tg_link && (
+            {!unavailable && status?.tg_link && (
               <button
                 onClick={() => handleCopy("tg_link", status?.tg_link ?? "")}
                 className="t-btn t-btn-ghost"
@@ -609,7 +631,7 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
                 {t.telegram.testButton}
               </button>
             )}
-            {testResult && (
+            {isRunning && testResult && (
               <span className="text-xs text-accent">{testResult}</span>
             )}
           </div>

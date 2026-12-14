@@ -945,6 +945,8 @@ export const en: Translations = {
     inherit: "Same as messages",
     workerFirst: "Worker first, then direct",
     badWorkers: "Enter up to 8 domains without ports or paths. Worker routing requires at least one domain.",
+    statusUnavailable: "Can't reach the zapret2 service. Retrying in a few seconds.",
+    retryStatus: "Retry",
     saveRoutes: "Save routes",
     routesSaved: "Routes saved",
     modeLabel: "Connection mode",

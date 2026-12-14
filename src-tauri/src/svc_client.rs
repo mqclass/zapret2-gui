@@ -160,6 +160,31 @@ impl SvcClient {
         Self::roundtrip_io(&self.io, msg).await
     }
 
+    /// Only a foreground status poll may repair a broken command channel.
+    /// Never spawn or restart a service, or replay an interrupted command.
+    pub async fn reconnect_for_read(&self, app: &AppHandle) {
+        if self.reconnect(Self::connect()).await {
+            tauri::async_runtime::spawn(Self::forward_events(app.clone()));
+        }
+    }
+
+    async fn reconnect(&self, open: impl std::future::Future<Output = io::Result<Self>>) -> bool {
+        let Ok(mut slot) = self.io.try_lock() else { return false };
+        if slot.is_some() { return false; }
+        let handshake = async {
+            let fresh = open.await.ok()?;
+            let reply = fresh.hello().await.ok()?;
+            if svc_is_stale(&reply.app_version, APP_VERSION) { return None; }
+            fresh.io.into_inner()
+        };
+        let Ok(Some(stream)) = tokio::time::timeout(Duration::from_secs(2), handshake).await else {
+            return false;
+        };
+        *self.last_good.lock().await = None;
+        *slot = Some(stream);
+        true
+    }
+
     async fn roundtrip_io<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         connection: &Mutex<Option<BufReader<S>>>,
         msg: &ClientMessage,
@@ -584,33 +609,12 @@ impl TgproxyBackend {
         }
     }
 
-    pub async fn get_status(&self) -> TgProxyStatus {
+    pub async fn get_status(&self) -> Result<TgProxyStatus, String> {
         match self {
-            Self::Local(m) => m.get_status(),
-            // Status is polled from the UI on a timer; never fail the poll
-            // on a dead pipe — report Error and let the re-attach path heal.
-            Self::Remote(c) => c.tgproxy_get_status().await.unwrap_or(TgProxyStatus {
-                state: crate::engine::SupervisorState::Error,
-                host: String::new(),
-                port: 0,
-                secret: String::new(),
-                link_secret: String::new(),
-                tg_link: String::new(),
-                uptime_secs: 0,
-                last_error: Some("svc unreachable".to_string()),
-                degraded_reason: Some("svc unreachable".to_string()),
-                mode: "auto".to_string(),
-                routes: None,
-                lan_enabled: false,
-                lan_ip: None,
-                stale_secret_detected: false,
-                secret_rotated: false,
-                telegram_unreachable: false,
-                unreachable_trip_count: 0,
-                bad_handshake_count: 0,
-                rotation_count: 0,
-                stale_trip_count: 0,
-            }),
+            Self::Local(m) => Ok(m.get_status()),
+            // A transport failure says nothing about the running bridge or
+            // its configuration. Keep the last good snapshot in the UI.
+            Self::Remote(c) => c.tgproxy_get_status().await.map_err(|e| format!("SVC_UNREACHABLE: {e}")),
         }
     }
 
@@ -1143,6 +1147,56 @@ mod tests {
         assert_eq!(queued.await.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
         command.clear();
         assert_eq!(server.read_line(&mut command).await.unwrap(), 0);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn broken_pipe_requires_a_compatible_handshake_and_never_replays_commands() {
+        use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+
+        async fn pair() -> (SvcClient, BufReader<NamedPipeServer>) {
+            let name = format!(r"\\.\pipe\zapret2-test-{}-{}", std::process::id(), rand::random::<u64>());
+            let server = ServerOptions::new().first_pipe_instance(true).create(&name).unwrap();
+            let client = ClientOptions::new().open(&name).unwrap();
+            server.connect().await.unwrap();
+            let svc = SvcClient {
+                io: Mutex::new(Some(BufReader::new(client))),
+                last_good: Mutex::new(None),
+            };
+            (svc, BufReader::new(server))
+        }
+
+        let (client, mut old) = pair().await;
+        let mut line = String::new();
+        let mut stop = Box::pin(client.stop());
+        tokio::select! {
+            res = &mut stop => panic!("unexpected reply: {res:?}"),
+            read = old.read_line(&mut line) => assert!(read.unwrap() > 0),
+        }
+        drop(old);
+        assert!(stop.await.is_err());
+        assert!(client.tgproxy_get_status().await.is_err());
+        let status = r#"{"state":"stopped","pid":null,"active_strategy":null,"uptime_secs":0,"total_logs_buffered":0}"#;
+        for (version, accepted) in [("0.1.0", false), (APP_VERSION, true)] {
+            let (fresh, mut server) = pair().await;
+            let welcome = format!(r#"{{"type":"welcome","version":{PROTOCOL_VERSION},"app_version":"{version}","status":{status}}}"#);
+            server.get_mut().write_all(format!("{welcome}\n").as_bytes()).await.unwrap();
+            assert_eq!(client.reconnect(async { Ok(fresh) }).await, accepted);
+            line.clear();
+            server.read_line(&mut line).await.unwrap();
+            assert!(matches!(serde_json::from_str(&line), Ok(ClientMessage::Hello { .. })));
+            if !accepted {
+                assert!(client.get_status().await.is_err());
+                continue;
+            }
+            assert!(!client.reconnect(async { panic!("healthy pipe was replaced") }).await);
+            let reply = format!(r#"{{"type":"response","ok":true,"status":{status}}}"#);
+            server.get_mut().write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+            assert_eq!(client.get_status().await.unwrap().state, crate::engine::SupervisorState::Stopped);
+            line.clear();
+            server.read_line(&mut line).await.unwrap();
+            assert!(matches!(serde_json::from_str(&line), Ok(ClientMessage::GetStatus)));
+        }
     }
 
     #[tokio::test]

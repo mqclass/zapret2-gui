@@ -209,12 +209,8 @@ async fn main() {
                             // running bridge is left alone).
                             if crate::platform::settings::settings_snapshot().tgproxy_enabled {
                                 let tgproxy = tgproxy_backend.read().clone();
-                                let running = matches!(
-                                    tgproxy.get_status().await.state,
-                                    crate::engine::SupervisorState::Running
-                                        | crate::engine::SupervisorState::Starting
-                                );
-                                if !running {
+                                if matches!(tgproxy.get_status().await.map(|s| s.state),
+                                    Ok(crate::engine::SupervisorState::Stopped | crate::engine::SupervisorState::Error)) {
                                     if let Err(e) = tgproxy.start().await {
                                         eprintln!(
                                             "svc attach: failed to start Telegram bridge in svc: {e}"
