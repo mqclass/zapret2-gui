@@ -25,6 +25,11 @@ export const ServiceCards = React.memo(function ServiceCards({ diagnostics, hist
   const detailId = useId();
   const [expanded, setExpanded] = useState<Target | null>(null);
   const names = serviceNames(t);
+  const descriptions: Record<Target, string> = {
+    youtube: t.diagnostics.youtubeSubtitle, discord: t.diagnostics.discordSubtitle,
+    discord_voice: t.diagnostics.discordVoiceSubtitle, telegram: t.diagnostics.telegramSubtitle,
+    twitter: t.diagnostics.twitterSubtitle, cloudflare: t.diagnostics.cloudflareSubtitle,
+  };
   const active = expanded && shown.includes(expanded) ? expanded : null;
   const metric = active && diagnostics[active];
   const available = shown.filter(id => ['operational', 'degraded'].includes(diagnostics[id]?.status ?? '')).length;
@@ -42,7 +47,7 @@ export const ServiceCards = React.memo(function ServiceCards({ diagnostics, hist
         const probe = diagnostics[id];
         const state = probe?.status ?? 'checking';
         const value = probe?.latency_ms;
-        return <button key={id} type="button" data-status={state} className="service-card"
+        return <button key={id} type="button" data-status={state} className="service-card" title={descriptions[id]}
           aria-controls={active === id ? detailId : undefined} aria-expanded={active === id}
           onClick={() => setExpanded(active === id ? null : id)}>
           <span className="service-name">
@@ -60,6 +65,7 @@ export const ServiceCards = React.memo(function ServiceCards({ diagnostics, hist
     {active && <div id={detailId} className="service-detail t-card mt-2 select-text px-4 py-3 text-xs text-ink3">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <strong className="text-ink">{names[active]}</strong>
+        <span>{descriptions[active]}</span>
         {metric && metric.status !== 'checking' && <>
           {metric.dns_ms != null && <span>DNS · {ms(metric.dns_ms)}</span>}
           {metric.tcp_ms != null && <span>TCP · {ms(metric.tcp_ms)}</span>}
