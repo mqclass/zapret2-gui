@@ -92,6 +92,8 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
   const [routesSaved, setRoutesSaved] = useState(false);
   const routesDirty = workerDraft !== undefined || mediaDraft !== undefined;
   const request = useRef(0);
+  const reading = useRef<Promise<void> | null>(null);
+  const readAgain = useRef(false);
   const toggling = useRef(false);
   const pendingToggle = useRef<'running' | 'stopped' | null>(null);
   const testRevision = useRef(0);
@@ -133,21 +135,36 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
     if (status?.unreachable_trip_count !== undefined) setUnreachableDismissed(false);
   }, [status?.unreachable_trip_count]);
 
-  const refresh = useCallback(async () => {
-    const id = ++request.current;
-    try {
-      const { uptime_secs, ...s } = await invoke<TgProxyStatus>("get_tgproxy_status");
-      if (request.current === id) {
-        clock.publish(s.state === 'running' ? uptime_secs : 0);
-        if (!lastStatus.current || !sameBridgeStatus(lastStatus.current, s)) {
-          lastStatus.current = s;
-          setStatus(s);
-        }
-        setUnavailable(false);
-      }
-    } catch {
-      if (request.current === id) setUnavailable(true);
+  // A status tick, a service event and restoring the window can coincide.
+  // Wait for one fresh read after the latest event, including for callers
+  // that must confirm a completed command before releasing their controls.
+  const refresh = useCallback(() => {
+    request.current++;
+    if (reading.current) {
+      readAgain.current = true;
+      return reading.current;
     }
+    const read = async () => {
+      do {
+        readAgain.current = false;
+        const id = request.current;
+        try {
+          const { uptime_secs, ...s } = await invoke<TgProxyStatus>('get_tgproxy_status');
+          if (id !== request.current) continue;
+          clock.publish(s.state === 'running' ? uptime_secs : 0);
+          if (!lastStatus.current || !sameBridgeStatus(lastStatus.current, s)) {
+            lastStatus.current = s;
+            setStatus(s);
+          }
+          setUnavailable(false);
+        } catch {
+          if (id === request.current) setUnavailable(true);
+        }
+      } while (readAgain.current);
+      reading.current = null;
+    };
+    reading.current = read();
+    return reading.current;
   }, [clock]);
 
   // A successful start command only queues the listener. Wait for a live
@@ -172,13 +189,18 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
 
   useEffect(() => {
     let disposed = false;
-    const poll = () => { if (!disposed && !document.hidden && !toggling.current) void refresh(); };
+    const poll = () => {
+      if (disposed) return;
+      if (document.hidden) readAgain.current = false;
+      else if (!toggling.current) void refresh();
+    };
     const unlistenPromise = listen<SupervisorState>("tgproxy-state", poll);
     poll();
     document.addEventListener("visibilitychange", poll);
     return () => {
       disposed = true;
       request.current++;
+      readAgain.current = false;
       document.removeEventListener("visibilitychange", poll);
       unlistenPromise.then((unlisten) => unlisten());
       if (copyTimer.current) window.clearTimeout(copyTimer.current);
@@ -193,7 +215,7 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
       window.clearTimeout(timer);
       if (disposed || document.hidden) return;
       timer = window.setTimeout(async () => {
-        if (!document.hidden && !toggling.current) await refresh();
+        if (!document.hidden && !toggling.current) await (reading.current ?? refresh());
         schedule();
       }, !unavailable && status?.state === 'stopped' ? 30000 : 5000);
     };
@@ -221,6 +243,7 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
     // returns. Read once after it completes, then accept later events again.
     toggling.current = true;
     request.current++;
+    readAgain.current = false;
     testRevision.current++;
     const running = status.state === "running";
     setBusy("toggle");
