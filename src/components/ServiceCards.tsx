@@ -2,14 +2,13 @@ import React, { useId, useState } from 'react';
 import { ChevronDown, RefreshCw } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { DiagnosticsReport } from '../types';
-import type { ProbeHistory, Target } from '../utils/probeHistory';
+import { defaultTargets, type ProbeHistory, type Target } from '../utils/probeHistory';
 import { serviceNames } from './ExpertLayout';
 import { AnimatedNumber } from './AnimatedNumber';
 import { ServiceIcon } from './ServiceIcon';
 import { Sparkline } from './Sparkline';
 import './serviceCards.css';
 
-const defaults: Target[] = ['youtube', 'discord', 'discord_voice', 'telegram'];
 const empty: (number | null)[] = [];
 
 interface ServiceCardsProps {
@@ -20,7 +19,7 @@ interface ServiceCardsProps {
   refreshing?: boolean;
 }
 
-export const ServiceCards = React.memo(function ServiceCards({ diagnostics, history, shown = defaults, onRefresh, refreshing }: ServiceCardsProps) {
+export const ServiceCards = React.memo(function ServiceCards({ diagnostics, history, shown = defaultTargets, onRefresh, refreshing }: ServiceCardsProps) {
   const { t } = useI18n();
   const detailId = useId();
   const [expanded, setExpanded] = useState<Target | null>(null);

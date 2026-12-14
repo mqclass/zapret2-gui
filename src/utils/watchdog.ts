@@ -8,9 +8,8 @@
  *   engine restart). `probe_strategy` is NEVER used for checks: it
  *   restarts the engine per strategy and would drop connections on
  *   every tick.
- * - Degradation counts only YouTube/Discord. The voice probe is an HTTPS
- *   regions endpoint that reads Degraded even when real UDP voice works,
- *   so it must not trigger escalation on its own.
+ * - Only YouTube and Discord Gateway drive escalation. A failed CDN
+ *   image download alone is insufficient reason to restart the engine.
  * - The probe-cycle lock keeps the watchdog's escalation cycle and the
  *   manual auto-tune modal from interleaving probes (each probe restarts
  *   the engine; two loops would attribute results to the wrong strategy).
@@ -22,11 +21,12 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  AppSettings,
   LuaStrategy,
   DiagnosticsReport,
   ProbeStatus,
   StrategyProbeResult,
+  EngineSnapshot,
+  StrategyScreenResult,
   SupervisorStatusResponse,
 } from "../types";
 import { formatErrorMessage } from "./error";
@@ -36,6 +36,68 @@ export async function installedCandidates(defaults: string[]): Promise<string[]>
   const ids = new Set(list.map(s => s.id));
   const custom = list.filter(s => s.category === 'custom').map(s => s.id);
   return Array.from(new Set([...defaults.filter(id => ids.has(id)), ...custom]));
+}
+
+export async function liveStatus(): Promise<EngineSnapshot> {
+  const { supervisor, engine_revision } = await invoke<SupervisorStatusResponse>('get_supervisor_status', { live: true });
+  const { state, pid, active_strategy, active_custom_args = false } = supervisor;
+  return { state, pid, active_strategy, active_custom_args, engine_revision };
+}
+
+export type RunningPreset = EngineSnapshot & { pid: number; active_strategy: string };
+
+export function runningPreset(status: EngineSnapshot): status is RunningPreset {
+  return status.state === 'running' && !status.active_custom_args &&
+    !!status.active_strategy && status.pid != null && status.pid > 0;
+}
+
+export function sameRun(status: EngineSnapshot, expected: EngineSnapshot): boolean {
+  return status.engine_revision === expected.engine_revision && status.state === expected.state &&
+    status.pid === expected.pid && status.active_strategy === expected.active_strategy && !status.active_custom_args;
+}
+
+export function afterProbe(previous: EngineSnapshot, result: StrategyScreenResult): EngineSnapshot {
+  return result.engine_pid ? { ...previous, state: 'running', pid: result.engine_pid, active_strategy: result.strategy_id } : previous;
+}
+
+export function ownsEngine(current: EngineSnapshot, expected: EngineSnapshot): boolean {
+  // A failed launch can leave stale PID fields. Manual actions always change
+  // the revision, including a failed start or a stop while already stopped.
+  return sameRun(current, expected) || (current.engine_revision === expected.engine_revision &&
+    current.state === 'error' && !current.active_custom_args);
+}
+
+export type RestoreResult =
+  | { state: 'restored'; run: RunningPreset }
+  | { state: 'failed'; currentId: string }
+  | { state: 'interrupted' };
+
+/** Both tuning modes must give manual actions priority, even during a retry. */
+export async function restoreAfterCycle(original: RunningPreset, owned: EngineSnapshot): Promise<RestoreResult> {
+  let attempted = false;
+  for (let attempt = 0; ; attempt++) {
+    let current: EngineSnapshot;
+    try {
+      current = await liveStatus();
+    } catch {
+      if (attempt >= 2) return { state: 'failed', currentId: '' };
+      await new Promise(resolve => setTimeout(resolve, 500));
+      continue;
+    }
+    if (current.engine_revision !== original.engine_revision) return { state: 'interrupted' };
+    if (runningPreset(current) && current.active_strategy === original.active_strategy) {
+      return attempted || sameRun(current, owned) ? { state: 'restored', run: current } : { state: 'interrupted' };
+    }
+    if (!ownsEngine(current, owned)) return { state: 'interrupted' };
+    if (attempt >= 2) return { state: 'failed', currentId: runningPreset(current) ? current.active_strategy : '' };
+    try {
+      attempted = true;
+      await invoke('start_supervisor', { strategyId: original.active_strategy, expected: current });
+    } catch (err) {
+      if (formatErrorMessage(err) === 'ENGINE_CHANGED') return { state: 'interrupted' };
+    }
+    if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 500));
+  }
 }
 
 /* Shared probe-cycle state (module-level: App, DiagnosticsCard and the
@@ -76,14 +138,7 @@ export function scoreStatus(status: ProbeStatus): number {
   return status === "operational" ? 2 : status === "degraded" ? 1 : 0;
 }
 
-/**
- * YouTube/Discord subscore (0-4) for a light report. Voice is excluded
- * on purpose: the voice probe reads an HTTPS endpoint that reports
- * Degraded even when real UDP voice works, so it must not decide
- * whether a strategy counts as degraded or which candidate wins.
- * (A candidate fixing YouTube and Discord but reading voice degraded
- * would otherwise tie with the degraded present and never be applied.)
- */
+/** YouTube/Discord Gateway subscore (0-4), excluding the CDN. */
 export function ytDiscScore(report: DiagnosticsReport): number {
   return scoreStatus(report.youtube.status) + scoreStatus(report.discord.status);
 }
@@ -118,9 +173,7 @@ export function degradedServices(report: DiagnosticsReport): string[] {
 
 /**
  * Cycle winner for the watchdog: highest YouTube/Discord subscore, then
- * lowest average ping. Voice is deliberately not ranked: the voice probe
- * is an HTTPS endpoint, not real UDP voice, and must not outrank a
- * candidate that fixed YouTube and Discord. Requires a positive
+ * lowest average ping. Requires a positive
  * YouTube/Discord subscore: a candidate that fixes nothing is not a win.
  */
 export function pickWinner(
@@ -130,6 +183,7 @@ export function pickWinner(
     (r) =>
       r != null &&
       typeof r === "object" &&
+      !r.error &&
       r.engine_running &&
       probeYtDiscScore(r) > 0
   );
@@ -144,80 +198,38 @@ export function pickWinner(
 
 export interface HeadlessCycleDeps {
   candidates: string[];
-  getStatus: () => Promise<SupervisorStatusResponse>;
-  startStrategy: (id: string) => Promise<void>;
-  stopEngine: () => Promise<void>;
-  setLastStrategy: (id: string | null) => Promise<void>;
+  trigger: RunningPreset;
   /** Abort between probes (e.g. the user opened the manual modal). */
   isCancelled: () => boolean;
-  /**
-   * Restore gave up: the engine is stuck on `currentId` instead of the
-   * original strategy. The caller must tell the user and must not apply
-   * a winner on top of the broken state.
-   */
-  onRestoreFailed?: (failure: {
-    originalId: string;
-    currentId: string;
-  }) => void;
 }
 
 /**
  * Headless auto-tune cycle: probe every candidate with probe_strategy,
  * then restore the original engine state exactly like the manual modal
- * does. Returns the per-candidate results (empty when the pre-check
- * aborts). The caller decides whether to apply a winner.
+ * does. A winner can only be applied to the verified restored process.
  */
 export async function runHeadlessAutoTune(
   deps: HeadlessCycleDeps
-): Promise<StrategyProbeResult[]> {
+): Promise<{ results: StrategyProbeResult[]; restore: RestoreResult } | null> {
   // Claimed synchronously before the first await: whoever claims the lock
   // first runs, the other side (manual modal or watchdog tick) backs off.
+  if (isProbeCycleRunning() || deps.isCancelled()) return null;
   setProbeCycleRunning(true);
   try {
-    // Pre-check: read the starting state for the restore step. Starting /
-    // Stopping are waited out (up to ~5s); anything else aborts, since a
-    // probe started mid-transition would measure the wrong engine.
-    let wasRunning = false;
-    let originalId: string | null = null;
-    try {
-      let st = await deps.getStatus();
-      for (
-        let i = 0;
-        i < 10 &&
-        (st.supervisor.state === "starting" ||
-          st.supervisor.state === "stopping");
-        i++
-      ) {
-        await new Promise((r) => setTimeout(r, 500));
-        st = await deps.getStatus();
-      }
-      if (
-        st.supervisor.state === "starting" ||
-        st.supervisor.state === "stopping"
-      ) {
-        return [];
-      }
-      wasRunning = st.supervisor.state === "running";
-      if (st.supervisor.active_custom_args) return [];
-      originalId = wasRunning ? st.supervisor.active_strategy ?? null
-        : (await invoke<AppSettings>('get_app_settings')).last_strategy_id ?? null;
-      if (wasRunning && !originalId) return [];
-    } catch (err) {
-      console.error("Watchdog cycle pre-check error:", err);
-      return [];
-    }
-
+    // Only the process that produced both failed checks can trigger a cycle.
+    // List discovery may take time, so verify ownership after it finishes.
+    const candidates = await installedCandidates(deps.candidates);
+    if (!candidates.length || !sameRun(await liveStatus(), deps.trigger)) return null;
     const results: StrategyProbeResult[] = [];
-    let probedAny = false;
-    let lastStartedId: string | null = null;
+    let owned: EngineSnapshot = deps.trigger;
+    let restore: RestoreResult;
     try {
-      for (const id of await installedCandidates([...deps.candidates])) {
+      for (const id of candidates) {
         if (deps.isCancelled()) break;
-        probedAny = true;
-        lastStartedId = id;
         try {
           const res = await invoke<StrategyProbeResult>("probe_strategy", {
             strategyId: id,
+            expected: owned,
           });
           if (res == null || typeof res !== "object") {
             // Same latent hole as the manual modal: a null probe result
@@ -226,11 +238,16 @@ export async function runHeadlessAutoTune(
             throw new Error("Проверка не вернула результат");
           }
           results.push(res);
-          if (res.error && (res.error.includes("ADMIN_REQUIRED") || res.error.includes("SVC_UNREACHABLE"))) break;
+          owned = afterProbe(owned, res);
+          if (res.error && /ADMIN_REQUIRED|SVC_UNREACHABLE|ENGINE_CHANGED|APP_EXITING/.test(res.error)) {
+            results.length = 0;
+            break;
+          }
         } catch (err) {
           console.error("Watchdog probe error:", err);
           results.push({
             strategy_id: id,
+            engine_pid: null,
             strategy_name: id,
             youtube_status: "blocked",
             youtube_ms: null,
@@ -244,82 +261,20 @@ export async function runHeadlessAutoTune(
             error: formatErrorMessage(err),
           });
         }
+        // Do not start another candidate over a manual stop, a one-off
+        // launch, or a different preset selected during the previous probe.
+        const current = await liveStatus();
+        if (!ownsEngine(current, owned)) return null;
+        owned = current;
       }
+    } catch (err) {
+      // No decision based on partial results if the service disappeared.
+      results.length = 0;
+      console.warn('Watchdog lost engine status:', err);
     } finally {
-      // Restore only what the loop itself left behind. The user may have
-      // intervened while a probe was in flight: re-read the state and
-      // never override their choice.
-      if (probedAny) {
-        try {
-          const current = await deps.getStatus();
-          const curState = current.supervisor.state;
-          const curStrategy = current.supervisor.active_strategy ?? null;
-          if (wasRunning && originalId) {
-            if (
-              curState === "running" &&
-              curStrategy === lastStartedId &&
-              lastStartedId !== originalId
-            ) {
-              // One retry after a short delay: a transient start failure
-              // must not strand the engine on a probed candidate. If
-              // both attempts fail, report it instead of staying silent:
-              // the caller aborts the escalation and tells the user
-              // which strategy is actually active now.
-              let restored = false;
-              for (let attempt = 0; attempt < 2 && !restored; attempt++) {
-                try {
-                  await deps.startStrategy(originalId);
-                  restored = true;
-                } catch (err) {
-                  console.error("Watchdog restore start error:", err);
-                  if (attempt === 0) {
-                    await new Promise((r) => setTimeout(r, 500));
-                  }
-                }
-              }
-              if (!restored) {
-                deps.onRestoreFailed?.({
-                  originalId,
-                  currentId: lastStartedId ?? originalId,
-                });
-              }
-            }
-            // Already on the original, or the user stopped/switched: leave it.
-          } else if (!wasRunning) {
-            if (curState === "running" && curStrategy === lastStartedId) {
-              try {
-                await deps.stopEngine();
-              } catch (err) {
-                console.error("Watchdog restore stop error:", err);
-              }
-              try {
-                await deps.setLastStrategy(originalId);
-              } catch (err) {
-                console.error("Watchdog restore settings error:", err);
-              }
-            } else if (curState === "stopped" || curState === "stopping") {
-              try {
-                await deps.setLastStrategy(originalId);
-              } catch (err) {
-                console.error("Watchdog restore settings error:", err);
-              }
-            }
-            // Running on another strategy or starting: the user took over.
-          } else {
-            // Running, but no original strategy was recorded (the engine
-            // started with no active strategy): there is nothing safe to
-            // restore to, so leave it as-is — but say so in the log
-            // instead of silently no-op'ing the restore step.
-            console.warn(
-              "Watchdog restore: no original strategy recorded, leaving engine as-is"
-            );
-          }
-        } catch (err) {
-          console.error("Watchdog restore error:", err);
-        }
-      }
+      restore = await restoreAfterCycle(deps.trigger, owned);
     }
-    return results;
+    return { results, restore };
   } finally {
     setProbeCycleRunning(false);
   }

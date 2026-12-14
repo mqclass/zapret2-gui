@@ -285,6 +285,7 @@ export interface Translations {
     autoTuneApplyBest: string;
     autoTuneBusy: string;
     autoTuneCustom: string;
+    autoTuneRestoreFailed: string;
   };
   classifier: {
     /** Diagnostics banner + card. */

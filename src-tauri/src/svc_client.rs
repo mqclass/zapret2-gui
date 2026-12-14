@@ -160,7 +160,7 @@ impl SvcClient {
         Self::roundtrip_io(&self.io, msg).await
     }
 
-    /// Only a foreground status poll may repair a broken command channel.
+    /// A status read may repair a broken command channel.
     /// Never spawn or restart a service, or replay an interrupted command.
     pub async fn reconnect_for_read(&self, app: &AppHandle) {
         if self.reconnect(Self::connect()).await {
@@ -267,10 +267,20 @@ impl SvcClient {
         strategy_id: Option<String>,
         custom_args: Option<Vec<String>>,
     ) -> Result<(), String> {
+        self.send_start(strategy_id, custom_args, false).await
+    }
+
+    async fn send_start(
+        &self,
+        strategy_id: Option<String>,
+        custom_args: Option<Vec<String>>,
+        temporary: bool,
+    ) -> Result<(), String> {
         let msg = self
             .roundtrip(&ClientMessage::Start {
                 strategy_id,
                 custom_args,
+                temporary,
             })
             .await
             .map_err(|e| e.to_string())?;
@@ -474,6 +484,13 @@ pub enum SupervisorBackend {
 }
 
 impl SupervisorBackend {
+    pub async fn start_probe(&self, id: String) -> Result<(), String> {
+        match self {
+            Self::Local(s) => s.clone().start_probe(id).await.map_err(|e| e.to_string()),
+            Self::Remote(c) => c.send_start(Some(id), None, true).await,
+        }
+    }
+
     pub async fn get_status(&self) -> SupervisorStatus {
         match self {
             Self::Local(s) => s.get_status(),
@@ -899,7 +916,9 @@ pub fn shutdown_svc_blocking() {
 /// [`ensure_svc_attached`]).
 pub async fn backend_needs_attach(backend: &SupervisorBackend) -> bool {
     match backend {
-        SupervisorBackend::Local(_) => find_svc_exe().is_some(),
+        // A failed attach may have left a live local engine. Moving the
+        // backend pointer now would orphan its process and start a second one.
+        SupervisorBackend::Local(s) => s.get_status().pid.is_none() && find_svc_exe().is_some(),
         SupervisorBackend::Remote(c) => match c.hello().await {
             Ok(reply) => svc_is_stale(&reply.app_version, APP_VERSION),
             Err(_) => true,

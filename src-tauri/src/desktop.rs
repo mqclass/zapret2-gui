@@ -9,7 +9,7 @@ mod platform;
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::Manager;
+use tauri::{Listener, Manager};
 use tauri_plugin_dialog::DialogExt;
 
 use commands::AppState;
@@ -80,13 +80,16 @@ async fn main() {
             // Only the primary GUI owns a log writer, a job object and a bridge.
             let supervisor = Arc::new(Supervisor::new()?);
             let tgproxy = Arc::new(engine::tgproxy::TgProxyManager::new(supervisor.clone()));
+            let diagnostics = Arc::new(engine::DiagnosticsService::new());
+            let metrics = diagnostics.clone();
+            app.listen("state-changed", move |_| metrics.invalidate());
             app.manage(AppState {
                 exit_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                start_gate: Arc::new(tokio::sync::RwLock::new(())),
+                start_gate: Arc::new(tokio::sync::RwLock::new(0)),
                 backend: Arc::new(parking_lot::RwLock::new(
                     crate::svc_client::SupervisorBackend::Local(supervisor.clone()),
                 )),
-                diagnostics: Arc::new(engine::DiagnosticsService::new()),
+                diagnostics,
                 cached_binaries: Arc::new(parking_lot::RwLock::new(CachedBinaries {
                     resolved: None,
                     resolved_at: None,
@@ -175,7 +178,7 @@ async fn main() {
                 let start_gate = app_state.start_gate.clone();
                 let handle_clone = handle.clone();
                 tauri::async_runtime::spawn(async move {
-                    let _start_guard = start_gate.read().await;
+                    let _start_guard = start_gate.write().await;
                     if exit_started.load(std::sync::atomic::Ordering::SeqCst) {
                         return;
                     }
@@ -296,67 +299,11 @@ async fn main() {
 
             // If started via Windows autostart with --minimized or --autostart
             if is_autostart {
-                // Automatically start bypass engine on Windows logon
-                let backend_auto = app.state::<crate::commands::AppState>().backend.clone();
-                let tgproxy_auto =
-                    app.state::<crate::commands::AppState>().tgproxy.clone();
                 let app_auto = app.handle().clone();
-                let start_gate = app_auto
-                    .state::<crate::commands::AppState>()
-                    .start_gate
-                    .clone();
                 tauri::async_runtime::spawn(async move {
                     // Small delay to allow Windows network adapters to finish DHCP/gateway connection
                     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                    let _start_guard = start_gate.read().await;
-                    if app_auto
-                        .state::<crate::commands::AppState>()
-                        .exit_started
-                        .load(std::sync::atomic::Ordering::SeqCst)
-                    {
-                        return;
-                    }
-
-                    // Migrate to the detached svc when its binary is present.
-                    // Bind the clone first: parking_lot guard is not Send.
-                    // A locally running bridge is stopped first (transiently):
-                    // the svc autostarts its own copy and must find the port
-                    // free; the local copy is re-checked after the swap too,
-                    // in case the 3s bridge autostart fired mid-attach.
-                    let backend_snapshot = backend_auto.read().clone();
-                    if crate::svc_client::backend_needs_attach(&backend_snapshot).await
-                    {
-                        let old_tgproxy = tgproxy_auto.read().clone();
-                        let bridge_was_running =
-                            old_tgproxy.stop_local_for_migration().await;
-                        if let Ok(client) = crate::svc_client::ensure_svc_attached(
-                            std::time::Duration::from_secs(10),
-                        )
-                        .await
-                        {
-                            *backend_auto.write() =
-                                crate::svc_client::SupervisorBackend::Remote(client.clone());
-                            // The bridge follows the engine into the svc.
-                            *tgproxy_auto.write() =
-                                crate::svc_client::TgproxyBackend::Remote(client);
-                            old_tgproxy.stop_local_for_migration().await;
-                            let h = app_auto.clone();
-                            tokio::spawn(async move {
-                                crate::svc_client::SvcClient::forward_events(h).await;
-                            });
-                        } else if bridge_was_running {
-                            old_tgproxy.restart_local().await;
-                        }
-                    }
-                    if app_auto
-                        .state::<crate::commands::AppState>()
-                        .exit_started
-                        .load(std::sync::atomic::Ordering::SeqCst)
-                    {
-                        return;
-                    }
-                    let b = backend_auto.read().clone();
-                    if let Err(e) = b.start(None, None).await {
+                    if let Err(e) = commands::autostart_if_idle(&app_auto).await {
                         eprintln!("Warning: Failed to auto-start bypass on boot: {}", e);
                     }
                 });
@@ -396,57 +343,15 @@ async fn main() {
                             }
                         }
                         "start" => {
-                            let backend = app_h.state::<crate::commands::AppState>().backend.clone();
-                            let tgproxy_backend =
-                                app_h.state::<crate::commands::AppState>().tgproxy.clone();
-                            let start_gate = app_h
-                                .state::<crate::commands::AppState>()
-                                .start_gate
-                                .clone();
                             let h = app_h.clone();
                             tokio::spawn(async move {
-                                let _start_guard = start_gate.read().await;
-                                if h.state::<crate::commands::AppState>()
-                                    .exit_started
-                                    .load(std::sync::atomic::Ordering::SeqCst)
-                                {
-                                    return;
-                                }
-                                // Same svc-migration policy as the Start button.
-                                let backend_snapshot = backend.read().clone();
-                                if crate::svc_client::backend_needs_attach(&backend_snapshot).await
-                                {
-                                    let old_tgproxy = tgproxy_backend.read().clone();
-                                    let bridge_was_running =
-                                        old_tgproxy.stop_local_for_migration().await;
-                                    if let Ok(client) =
-                                        crate::svc_client::ensure_svc_attached(
-                                            std::time::Duration::from_secs(10),
-                                        )
-                                        .await
-                                    {
-                                        *backend.write() =
-                                            crate::svc_client::SupervisorBackend::Remote(client.clone());
-                                        // The bridge follows the engine into the svc.
-                                        *tgproxy_backend.write() =
-                                            crate::svc_client::TgproxyBackend::Remote(client);
-                                        old_tgproxy.stop_local_for_migration().await;
-                                        tokio::spawn(
-                                            crate::svc_client::SvcClient::forward_events(h),
-                                        );
-                                    } else if bridge_was_running {
-                                        old_tgproxy.restart_local().await;
-                                    }
-                                }
-                                let b = backend.read().clone();
-                                let _ = b.start(None, None).await;
+                                let _ = commands::start_supervisor(None, None, None, h.state(), h.clone()).await;
                             });
                         }
                         "stop" => {
-                            let backend = app_h.state::<crate::commands::AppState>().backend.clone();
+                            let h = app_h.clone();
                             tokio::spawn(async move {
-                                let b = backend.read().clone();
-                                let _ = b.stop().await;
+                                let _ = commands::stop_supervisor(h.state(), None).await;
                             });
                         }
                         "quit" => {
@@ -534,7 +439,6 @@ async fn main() {
             commands::classify_target,
             commands::cancel_classify_target,
             commands::take_classifier_restored,
-            commands::set_last_strategy,
             commands::get_app_settings,
             commands::save_app_settings,
             commands::set_notifications_enabled,

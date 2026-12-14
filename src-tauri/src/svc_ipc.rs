@@ -75,6 +75,9 @@ pub enum ClientMessage {
     Start {
         strategy_id: Option<String>,
         custom_args: Option<Vec<String>>,
+        /// Old clients only issue ordinary, persistent starts.
+        #[serde(default)]
+        temporary: bool,
     },
     /// Stop the bypass engine.
     Stop,
@@ -188,6 +191,18 @@ impl ServerMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_explicit_probe_starts_are_temporary() {
+        let old = r#"{"cmd":"start","strategy_id":"saved","custom_args":null}"#;
+        assert!(matches!(serde_json::from_str::<ClientMessage>(old).unwrap(),
+            ClientMessage::Start { temporary: false, .. }));
+        let line = serde_json::to_string(&ClientMessage::Start {
+            strategy_id: Some("candidate".into()), custom_args: None, temporary: true,
+        }).unwrap();
+        assert!(matches!(serde_json::from_str::<ClientMessage>(&line).unwrap(),
+            ClientMessage::Start { temporary: true, strategy_id: Some(id), .. } if id == "candidate"));
+    }
 
     /// Minimal status object: only the fields without `#[serde(default)]`.
     fn status_json() -> &'static str {

@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { AnimatePresence, motion, MotionConfig } from "framer-motion";
 import {
   SupervisorStatus,
+  EngineSnapshot,
   DiagnosticsReport,
   LuaStrategy,
   LogEntry,
@@ -21,7 +22,7 @@ import {
 import { Sidebar, NavTab, NAV_ORDER } from "./components/Sidebar";
 import { ThemeContext, ThemeId, applyTheme, readStoredTheme } from "./utils/theme";
 import { useUiScale, uiScaleStyle } from "./utils/uiScale";
-import { acceptReport, type ProbeSnapshot } from './utils/probeHistory';
+import { acceptReport, defaultTargets, targets, type Target, type ProbeSnapshot } from './utils/probeHistory';
 import { TopBar } from "./components/TopBar";
 import { CommandPalette } from "./components/CommandPalette";
 import { useAutoTune } from "./components/AutoTuneModal";
@@ -178,8 +179,8 @@ const AppContent: React.FC = () => {
   const [isTogglingAutostart, setIsTogglingAutostart] = useState<boolean>(false);
   const [notificationsOn, setNotificationsOn] = useState<boolean>(true);
   const [isTogglingNotifications, setIsTogglingNotifications] = useState<boolean>(false);
-  // Strategy watchdog (defaults match the backend serde defaults).
-  const [watchdogOn, setWatchdogOn] = useState<boolean>(true);
+  // Wait for the saved preference before arming the first watchdog tick.
+  const [watchdogOn, setWatchdogOn] = useState<boolean>(false);
   const [isTogglingWatchdog, setIsTogglingWatchdog] = useState<boolean>(false);
   const [autoHostlistOn, setAutoHostlistOn] = useState<boolean>(true);
   const [isTogglingAutoHostlist, setIsTogglingAutoHostlist] = useState<boolean>(false);
@@ -206,6 +207,7 @@ const AppContent: React.FC = () => {
   const [updateDialogOpen, setUpdateDialogOpen] = useState<boolean>(false);
   const [updatePhase, setUpdatePhase] = useState<UpdatePhase>("confirm");
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
+  const updateAttempt = useRef<'idle' | 'download' | 'cancelled' | 'install'>('idle');
   const [updateError, setUpdateError] = useState<string | null>(null);
   // Tracks the last version we already toasted about, so the 6h schedule
   // does not re-notify for the same release.
@@ -380,8 +382,8 @@ const AppContent: React.FC = () => {
         }
       } catch (err: any) {
         if (manual) {
-          console.error("Update check failed:", err);
-          setErrorAlert(`${t.update.checkFailed}: ${formatErrorMessage(err)}`);
+          const reason = formatErrorMessage(err);
+          setErrorAlert(reason.startsWith('NETWORK:') ? t.update.networkFailed : `${t.update.checkFailed}: ${reason}`);
         } else {
           // Quiet scheduled failure (GitHub blocked / offline): retry later.
           console.debug("Scheduled update check failed (will retry):", err);
@@ -432,7 +434,12 @@ const AppContent: React.FC = () => {
    * terminates this process, so this function never returns.
    */
   const handleConfirmUpdate = useCallback(async () => {
-    if (!updateInfo) return;
+    if (!updateInfo || updateAttempt.current !== 'idle') return;
+    updateAttempt.current = 'download';
+    const cancelled = () => updateAttempt.current === 'cancelled';
+    const checkCancelled = () => {
+      if (cancelled()) throw new Error('DOWNLOAD_CANCELLED');
+    };
     setUpdateError(null);
     setUpdateProgress(null);
     setUpdatePhase("downloading");
@@ -441,22 +448,16 @@ const AppContent: React.FC = () => {
     let stage: "download" | "install" = "download";
     try {
       unlisten = await listen<UpdateProgress>("update-download-progress", (e) => {
-        setUpdateProgress(e.payload);
+        if (updateAttempt.current === 'download') setUpdateProgress(e.payload);
       });
 
+      checkCancelled();
       await invoke<string>("download_update");
+      checkCancelled();
 
-      // Fresh engine state (no stale React state): stop only if really running.
-      const st = await invoke<SupervisorStatusResponse>("get_supervisor_status");
-      if (st.supervisor.state === "running") {
-        await invoke("stop_supervisor");
-      }
-
-      // Sidecars (e.g. the tgproxy sidecar once its branch is merged) also
-      // execute from inside the installation directory: surface an active one
-      // here with a clear message instead of hitting the backend's fail-closed
-      // refusal mid-flow.
+      // Check install prerequisites before interrupting an active connection.
       const sidecars = await invoke<SidecarStatusView[]>("get_sidecar_statuses");
+      checkCancelled();
       const activeSidecars = sidecars.filter((s) => s.active);
       if (activeSidecars.length > 0) {
         throw new Error(
@@ -464,8 +465,17 @@ const AppContent: React.FC = () => {
         );
       }
 
+      const st = await invoke<SupervisorStatusResponse>("get_supervisor_status", { live: true });
+      checkCancelled();
+      if (isProbeCycleRunning()) throw new Error('ENGINE_RUNNING');
+      updateAttempt.current = 'install';
       stage = "install";
       setUpdatePhase("installing");
+      if (st.supervisor.state === "running") {
+        await invoke("stop_supervisor", { expected: { ...st.supervisor, engine_revision: st.engine_revision } });
+      } else if (st.supervisor.state !== "stopped") {
+        throw new Error('ENGINE_RUNNING');
+      }
       await invoke("install_update");
 
       // Reached only if the backend returned without installing or restarting.
@@ -474,16 +484,16 @@ const AppContent: React.FC = () => {
     } catch (err: any) {
       const raw = formatErrorMessage(err);
       // User-cancelled download: back to the confirmation step, no error.
-      if (/CANCELLED/i.test(raw)) {
+      if (/^DOWNLOAD_CANCELLED\b/.test(raw) || cancelled()) {
         setUpdateProgress(null);
         setUpdateError(null);
         setUpdatePhase("confirm");
         return;
       }
       let msg: string;
-      if (/sha256|checksum/i.test(raw)) {
+      if (/sha256 mismatch|STAGED_TAMPERED|checksum mismatch/i.test(raw)) {
         msg = t.update.hashMismatch;
-      } else if (/ENGINE_RUNNING/.test(raw)) {
+      } else if (/ENGINE_RUNNING|ENGINE_CHANGED/.test(raw)) {
         msg = t.update.engineRunning;
       } else if (/SIDECAR_RUNNING/.test(raw)) {
         const name = raw.split("SIDECAR_RUNNING:")[1]?.trim() || "?";
@@ -498,16 +508,18 @@ const AppContent: React.FC = () => {
             ? `${t.update.installFailed}: ${raw}`
             : `${t.update.downloadFailed}: ${raw}`;
       }
-      console.error("Update failed:", err);
       setUpdateError(msg);
       setUpdatePhase("error");
     } finally {
+      updateAttempt.current = 'idle';
       if (unlisten) unlisten();
     }
   }, [updateInfo, t]);
 
   /** Aborts an in-flight update download; the backend cleans up temp files. */
   const handleCancelUpdateDownload = useCallback(async () => {
+    if (updateAttempt.current !== 'download') return;
+    updateAttempt.current = 'cancelled';
     try {
       await invoke("cancel_update_download");
     } catch (err) {
@@ -588,21 +600,48 @@ const AppContent: React.FC = () => {
     }
   }, [t]);
 
-  const lastMetrics = useRef(-Infinity);
+  const lastMetrics = useRef<Partial<Record<Target, number>>>({});
+  const metricsRevision = useRef(0);
+  const refreshPending = useRef<number>();
+  const refreshTimer = useRef<number>();
   const handleRefreshProbes = useCallback(async () => {
+    const revision = metricsRevision.current;
+    if (refreshPending.current === revision || isProbeCycleRunning()) return;
+    window.clearTimeout(refreshTimer.current);
+    refreshTimer.current = undefined;
+    refreshPending.current = revision;
     setIsRefreshingProbes(true);
     try {
       const updated = await invoke<DiagnosticsReport>("refresh_probes");
-      if (updated) {
-        lastMetrics.current = performance.now();
+      if (updated && revision === metricsRevision.current && !isProbeCycleRunning()) {
+        const now = performance.now();
+        for (const id of targets) lastMetrics.current[id] = now;
         setDiagnostics(updated);
       }
     } catch (e) {
-      console.error("Failed to refresh probes:", e);
+      if (formatErrorMessage(e) !== 'ENGINE_CHANGED') console.error("Failed to refresh probes:", e);
     } finally {
-      setIsRefreshingProbes(false);
+      if (refreshPending.current === revision) {
+        refreshPending.current = undefined;
+        setIsRefreshingProbes(false);
+      }
     }
   }, []);
+
+  // Treat a fast stop/start pair as one change. A hidden window will refresh
+  // on its next visibility transition instead of doing a deep check in tray.
+  const scheduleRefresh = useCallback(() => {
+    metricsRevision.current++;
+    window.clearTimeout(refreshTimer.current);
+    refreshTimer.current = undefined;
+    lastMetrics.current = {};
+    if (document.hidden || isProbeCycleRunning()) return;
+    refreshTimer.current = window.setTimeout(() => {
+      refreshTimer.current = undefined;
+      if (!document.hidden) void handleRefreshProbes();
+    }, 1000);
+  }, [handleRefreshProbes]);
+  useEffect(() => () => window.clearTimeout(refreshTimer.current), []);
 
   // Keep the bounded buffer live while other screens are open, without
   // re-rendering the shell for batches those screens never display.
@@ -639,34 +678,42 @@ const AppContent: React.FC = () => {
 
   // Only the dashboard and diagnostics consume periodic light measurements.
   // Manual deep checks and the watchdog have independent schedules.
-  const showMetrics = activeTab === 'diagnostics' ||
-    (activeTab === 'dashboard' && (!expertMode || !expertLayout.hidden.includes('services')));
+  const visibleTargets = activeTab === 'diagnostics' ? (expertMode ? targets : defaultTargets)
+    : activeTab !== 'dashboard' ? null
+    : !expertMode ? defaultTargets
+    : expertLayout.hidden.includes('services') ? null : expertLayout.services;
   useEffect(() => {
-    if (!showMetrics) return;
+    if (!visibleTargets?.length) return;
     let disposed = false;
     let pending = false;
     let timer: number | undefined;
+    const nextCheck = (id: Target) => (lastMetrics.current[id] ?? -Infinity) + 30000;
     const schedule = () => {
       window.clearTimeout(timer);
       if (disposed || pending || document.hidden) return;
-      const wait = Math.max(0, lastMetrics.current + 30000 - performance.now());
+      const wait = Math.max(0, Math.min(...visibleTargets.map(nextCheck)) - performance.now());
       timer = window.setTimeout(async () => {
         if (disposed || document.hidden) return;
-        if (performance.now() - lastMetrics.current < 30000) return schedule();
-        if (isProbeCycleRunning()) {
+        const now = performance.now();
+        const due = visibleTargets.filter(id => nextCheck(id) <= now);
+        if (!due.length) return schedule();
+        if (isProbeCycleRunning() || refreshPending.current !== undefined || refreshTimer.current !== undefined) {
           timer = window.setTimeout(schedule, 5000);
           return;
         }
         pending = true;
+        const revision = metricsRevision.current;
         try {
-          const report = await invoke<DiagnosticsReport>('get_probe_metrics');
-          if (!disposed) {
-            lastMetrics.current = performance.now();
+          const report = await invoke<DiagnosticsReport>('get_probe_metrics', { targets: due });
+          if (!disposed && revision === metricsRevision.current && !isProbeCycleRunning()) {
+            const received = performance.now();
+            for (const id of due) lastMetrics.current[id] = received;
             setDiagnostics(report);
           }
         } catch (error) {
+          if (formatErrorMessage(error) === 'ENGINE_CHANGED' || revision !== metricsRevision.current) return;
           console.error('Failed to refresh service metrics:', error);
-          if (!disposed) lastMetrics.current = performance.now();
+          if (!disposed) for (const id of due) lastMetrics.current[id] = performance.now();
         } finally {
           pending = false;
           schedule();
@@ -680,7 +727,7 @@ const AppContent: React.FC = () => {
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', schedule);
     };
-  }, [showMetrics]);
+  }, [visibleTargets]);
 
   // Initial data loading and event subscriptions
   useEffect(() => {
@@ -813,7 +860,15 @@ const AppContent: React.FC = () => {
 
     // 5. Listen for supervisor state transitions
     const unlistenStatePromise = listen<SupervisorState>("state-changed", (event) => {
-      if (!disposed) setStatus(prev => prev.state === event.payload ? prev : { ...prev, state: event.payload });
+      if (disposed) return;
+      setStatus(prev => prev.state === event.payload ? prev : { ...prev, state: event.payload });
+      if (event.payload === 'running' || event.payload === 'stopped') {
+        scheduleRefresh();
+      } else {
+        metricsRevision.current++;
+        window.clearTimeout(refreshTimer.current);
+        refreshTimer.current = undefined;
+      }
     });
 
     // 7. Listen for logs-cleared event
@@ -838,7 +893,7 @@ const AppContent: React.FC = () => {
             // attach is underway the backend still reports "stopped", which
             // would re-enable the start buttons mid-start. (Stopping has no
             // such slow window, so only "starting" is guarded.)
-            if (prev.state === "starting" && res.supervisor.state === "stopped") {
+            if (engineTransitionRef.current && prev.state === "starting" && res.supervisor.state === "stopped") {
               return prev;
             }
             const next = res.supervisor;
@@ -893,7 +948,7 @@ const AppContent: React.FC = () => {
       unlistenProbesPromise.then((unlisten) => unlisten());
       unlistenClearPromise.then((unlisten) => unlisten());
     };
-  }, [assignLogIds, flushLogs]);
+  }, [assignLogIds, flushLogs, scheduleRefresh]);
 
   // Auto-dismiss alerts after timeout
   useEffect(() => {
@@ -927,9 +982,7 @@ const AppContent: React.FC = () => {
         t.notify.engineStartedTitle,
         stratName ? `${t.notify.engineStartedBody}: ${stratName}` : t.notify.engineStartedBody
       );
-      setTimeout(() => {
-        handleRefreshProbes();
-      }, 1000);
+      scheduleRefresh();
     } catch (err: any) {
       console.error("Failed to start bypass:", err);
       const msg = formatErrorMessage(err);
@@ -942,20 +995,22 @@ const AppContent: React.FC = () => {
     } finally {
       engineTransitionRef.current = false;
     }
-  }, [selectedStrategyId, handleRefreshProbes, strategies, t]);
+  }, [selectedStrategyId, scheduleRefresh, strategies, t]);
 
-  const handleStartStrategy = useCallback(async (strategyId: string, opts?: { silent?: boolean }) => {
+  const handleStartStrategy = useCallback(async (strategyId: string, opts?: { silent?: boolean; expected?: EngineSnapshot }) => {
     if (engineTransitionRef.current) return;
     engineTransitionRef.current = true;
-    setSelectedStrategyId(strategyId);
+    if (!opts?.expected) setSelectedStrategyId(strategyId);
     setErrorAlert(null);
     setSuccessAlert(null);
-    setStatus((prev) => ({ ...prev, state: "starting" }));
+    if (!opts?.expected) setStatus((prev) => ({ ...prev, state: "starting" }));
     try {
       await invoke("start_supervisor", {
         strategyId: strategyId,
         customArgs: null,
+        expected: opts?.expected,
       });
+      if (opts?.expected) setSelectedStrategyId(strategyId);
       const stratName = strategies.find((s) => s.id === strategyId)?.name || strategyId;
       // The watchdog speaks for itself with its own toast after
       // verifying the switch: a second engine-started toast from the
@@ -966,10 +1021,9 @@ const AppContent: React.FC = () => {
           `${t.notify.engineStartedBody}: ${stratName}`
         );
       }
-      setTimeout(() => {
-        handleRefreshProbes();
-      }, 1000);
+      scheduleRefresh();
     } catch (err: any) {
+      if (opts?.expected && formatErrorMessage(err) === 'ENGINE_CHANGED') return;
       console.error("Failed to start strategy:", err);
       const msg = formatErrorMessage(err);
       setErrorAlert(msg);
@@ -977,11 +1031,11 @@ const AppContent: React.FC = () => {
       if (msg.includes("ADMIN_REQUIRED")) {
         setShowAdminGate(true);
       }
-      setStatus((prev) => ({ ...prev, state: "stopped" }));
+      if (!opts?.expected) setStatus((prev) => ({ ...prev, state: "stopped" }));
     } finally {
       engineTransitionRef.current = false;
     }
-  }, [handleRefreshProbes, strategies, t]);
+  }, [scheduleRefresh, strategies, t]);
 
   // The palette's own auto-tune instance — the same cycle the
   // dashboard and diagnostics buttons run, with pre-check errors
@@ -1006,8 +1060,6 @@ const AppContent: React.FC = () => {
   useWatchdog({
     enabled: watchdogOn,
     intervalMinutes: watchdogInterval,
-    engineState: status.state,
-    activeStrategyId: status.active_strategy,
     strategies,
     onApplyStrategy: handleStartStrategy,
   });
@@ -1021,9 +1073,7 @@ const AppContent: React.FC = () => {
     try {
       await invoke("stop_supervisor");
       notifyUser(t.notify.engineStoppedTitle, t.notify.engineStoppedBody);
-      setTimeout(() => {
-        handleRefreshProbes();
-      }, 1000);
+      scheduleRefresh();
     } catch (err: any) {
       console.error("Failed to stop bypass:", err);
       setErrorAlert(formatErrorMessage(err));
@@ -1031,7 +1081,7 @@ const AppContent: React.FC = () => {
     } finally {
       engineTransitionRef.current = false;
     }
-  }, [handleRefreshProbes, t]);
+  }, [scheduleRefresh, t]);
 
   // Auto-hostlist toggle: the setting shapes the engine's argument
   // list, so it only takes effect at engine start. When the engine

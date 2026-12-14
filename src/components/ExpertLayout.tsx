@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Check, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { Translations } from '../i18n/types';
-import { targets, type Target } from '../utils/probeHistory';
+import { defaultTargets, targets, type Target } from '../utils/probeHistory';
 
 const sections = ['services', 'shortcuts', 'logs', 'telegram', 'transports'] as const;
 export { targets, type Target };
@@ -17,7 +17,7 @@ export type Layout = {
 
 const key = 'zapret2.expert.layout.v1';
 const defaults: Layout = {
-  order: [...sections], hidden: [], services: targets.slice(0, 4), compact: false, charts: true,
+  order: [...sections], hidden: [], services: defaultTargets, compact: false, charts: true,
 };
 
 export function serviceNames(t: Translations): Record<Target, string> {

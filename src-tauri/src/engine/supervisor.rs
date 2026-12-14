@@ -372,6 +372,15 @@ impl Default for AppSplitLaunchState {
     }
 }
 
+/// A temporary measurement (including its recovery retry) must never
+/// replace the user's saved choice for the tray or the next logon.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartMode {
+    User,
+    Probe,
+    Recovery,
+}
+
 /// The main Supervisor managing the WinDivert and winws2 lifecycle.
 pub struct Supervisor {
     /// Serializes start()/stop() so they can never interleave: a stop() racing
@@ -415,7 +424,7 @@ pub struct Supervisor {
     launch_id: std::sync::atomic::AtomicU64,
     /// Whether the one-shot WinDivert recovery restart already ran for the
     /// current user-initiated start. Re-armed by user starts only, after the
-    /// early-return checks in start_inner; never by the recovery restart
+    /// early-return checks in start_locked; never by the recovery restart
     /// itself, so recovery cannot loop.
     windivert_recovery_done: Arc<AtomicBool>,
     /// Parameters of the last start attempt, so the recovery restart can
@@ -650,6 +659,19 @@ impl Supervisor {
         strategy_id: Option<String>,
         custom_args: Option<Vec<String>>,
     ) -> Result<(), ProcessError> {
+        self.request_start(strategy_id, custom_args, StartMode::User).await
+    }
+
+    pub async fn start_probe(self: Arc<Self>, id: String) -> Result<(), ProcessError> {
+        self.request_start(Some(id), None, StartMode::Probe).await
+    }
+
+    async fn request_start(
+        self: Arc<Self>,
+        strategy_id: Option<String>,
+        custom_args: Option<Vec<String>>,
+        mode: StartMode,
+    ) -> Result<(), ProcessError> {
         *self.generation.write() += 1;
         // The recovery worker is spawned once, on the first user start. It
         // owns the restart path so the monitor never awaits a restart itself.
@@ -699,7 +721,7 @@ impl Supervisor {
                         }
                         if let Err(e) = worker
                             .clone()
-                            .start_locked(strategy_id, custom_args, false, &guard)
+                            .start_locked(strategy_id, custom_args, StartMode::Recovery, &guard)
                             .await
                         {
                             worker.log(
@@ -719,43 +741,18 @@ impl Supervisor {
                 });
             }
         }
-        self.start_inner(strategy_id, custom_args, true).await
-    }
-
-    /// Shared start sequence used by user starts and by the WinDivert
-    /// recovery restart. `reset_recovery` re-arms the one-shot recovery
-    /// allowance; it is true only for user starts and only after the
-    /// early-return checks, so a no-op start (already running the same
-    /// strategy) does not re-arm it and the recovery restart itself never
-    /// re-arms it, which would loop forever.
-    ///
-    /// The lifecycle lock is held for the whole start sequence so a
-    /// concurrent stop() cannot observe a half-initialized engine (see 1.1).
-    /// It is acquired here, and the body lives in start_locked so the
-    /// recovery worker can hold the same lock across its cleanup and restart
-    /// without deadlocking on a re-acquire.
-    async fn start_inner(
-        self: Arc<Self>,
-        strategy_id: Option<String>,
-        custom_args: Option<Vec<String>>,
-        reset_recovery: bool,
-    ) -> Result<(), ProcessError> {
-        // Clone the Arc for the lock: the guard borrows from it, and `self`
-        // must still move into start_locked, so the guard cannot borrow
-        // from `self` directly.
-        let this = self.clone();
-        let guard = this.lifecycle.lock().await;
-        self.start_locked(strategy_id, custom_args, reset_recovery, &guard)
+        let guard = self.lifecycle.lock().await;
+        self.clone().start_locked(strategy_id, custom_args, mode, &guard)
             .await
     }
 
-    /// Start body, run with the lifecycle lock already held (see start_inner).
+    /// Start body, run with the lifecycle lock already held (see request_start).
     /// Must never acquire the lifecycle lock itself.
     async fn start_locked(
         self: Arc<Self>,
         strategy_id: Option<String>,
         custom_args: Option<Vec<String>>,
-        reset_recovery: bool,
+        mode: StartMode,
         _guard: &tokio::sync::MutexGuard<'_, ()>,
     ) -> Result<(), ProcessError> {
         // SECURITY (M-1): fail-closed privilege gate lives INSIDE the start
@@ -815,9 +812,16 @@ impl Supervisor {
             }
             if *state == SupervisorState::Running {
                 let active = self.active_strategy.read().clone();
-                let requested = strategy_id.clone().unwrap_or_else(|| "flowseal-alt".into());
+                let requested = strategy_id.clone().or_else(|| {
+                    crate::platform::settings::settings_snapshot().last_strategy_id.clone()
+                }).unwrap_or_else(|| "flowseal-alt".into());
                 if active.as_deref() == Some(&requested) && custom_args.is_none()
                     && !self.active_custom_args.load(Ordering::SeqCst) {
+                    // The user can explicitly select the currently probed preset.
+                    drop(state);
+                    if mode == StartMode::User {
+                        self.remember_strategy(requested);
+                    }
                     return Ok(());
                 }
                 *state = SupervisorState::Starting;
@@ -837,7 +841,7 @@ impl Supervisor {
 
         // A real start attempt (not a no-op early return above) re-arms the
         // one-shot WinDivert recovery allowance, and only for user starts.
-        if reset_recovery {
+        if mode != StartMode::Recovery {
             self.windivert_recovery_done
                 .store(false, Ordering::SeqCst);
         }
@@ -1582,12 +1586,18 @@ impl Supervisor {
         });
 
         // Persist only a successfully spawned profile, after readers and monitor are live.
-        if !is_custom_args && split_settings.last_strategy_id.as_deref() != Some(active_id.as_str()) {
-            if let Err(error) = crate::platform::settings::update_settings(|s| s.last_strategy_id = Some(active_id)) {
+        if mode == StartMode::User && !is_custom_args {
+            self.remember_strategy(active_id);
+        }
+        Ok(())
+    }
+
+    fn remember_strategy(&self, id: String) {
+        if crate::platform::settings::settings_snapshot().last_strategy_id.as_deref() != Some(&id) {
+            if let Err(error) = crate::platform::settings::update_settings(|s| s.last_strategy_id = Some(id)) {
                 self.log("warn", &format!("Could not remember selected strategy: {error}"));
             }
         }
-        Ok(())
     }
 
     /// Stops the bypass engine and releases WinDivert.

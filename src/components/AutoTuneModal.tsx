@@ -3,11 +3,10 @@ import { createPortal } from "react-dom";
 import { Sparkles, Zap, Loader2, X, HelpCircle } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  AppSettings,
+  EngineSnapshot,
   ProbeStatus,
   StrategyProbeResult,
   StrategyScreenResult,
-  SupervisorStatusResponse,
 } from "../types";
 import { ClassifierModal, ClassifierTargetRequest } from "./ClassifierModal";
 import { ProbeStatusBadge } from "./ProbeStatusBadge";
@@ -17,6 +16,12 @@ import { useI18n } from "../i18n";
 import { formatErrorMessage } from "../utils/error";
 import {
   installedCandidates,
+  afterProbe,
+  liveStatus,
+  ownsEngine,
+  restoreAfterCycle,
+  runningPreset,
+  sameRun,
   isProbeCycleRunning,
   setAutoTuneModalOpenFlag,
   setProbeCycleRunning,
@@ -195,6 +200,9 @@ export function useAutoTune({
   }, []);
   const autoTuneCancelRef = useRef(false);
   const autoTuneRunningRef = useRef(false);
+  // Navigating away unmounts the only UI that can cancel this loop. Finish
+  // the current measurement, then run the normal restore path and release it.
+  useEffect(() => () => { autoTuneCancelRef.current = true; }, []);
 
   // Block classifier hint (§5): offered after an honest auto-tune
   // failure, behind the §5.2 gate in utils/classifier.
@@ -219,7 +227,8 @@ export function useAutoTune({
   // cleanup matters: the host unmounts when the user leaves the tab,
   // and a leaked "open" flag would silence the watchdog indefinitely.
   useEffect(() => {
-    setAutoTuneModalOpenFlag(isAutoTuneModalOpen);
+    if (!isAutoTuneModalOpen) return;
+    setAutoTuneModalOpenFlag(true);
     return () => setAutoTuneModalOpenFlag(false);
   }, [isAutoTuneModalOpen]);
 
@@ -247,31 +256,28 @@ export function useAutoTune({
     // No elevation refusal here: with a running engine probing works
     // (elevated GUI or attached svc), and without elevation the first
     // probe fails fast with ADMIN_REQUIRED, which aborts the loop below.
-    let wasRunning = false;
-    let originalId: string | null = null;
+    let initial: EngineSnapshot;
     let candidates: string[];
     try {
-      let st = await invoke<SupervisorStatusResponse>("get_supervisor_status");
+      let st = await liveStatus();
       for (
         let i = 0;
-        i < 10 && (st.supervisor.state === "starting" || st.supervisor.state === "stopping");
+        i < 10 && !autoTuneCancelRef.current && (st.state === "starting" || st.state === "stopping");
         i++
       ) {
         await new Promise((r) => setTimeout(r, 500));
-        st = await invoke<SupervisorStatusResponse>("get_supervisor_status");
+        st = await liveStatus();
       }
-      if (st.supervisor.state === "starting" || st.supervisor.state === "stopping") {
+      if (st.state === "starting" || st.state === "stopping") {
         reportError(t.diagnostics.autoTuneBusy);
         autoTuneRunningRef.current = false;
         setProbeCycleRunning(false);
         return;
       }
-      wasRunning = st.supervisor.state === "running";
-      if (st.supervisor.active_custom_args || (wasRunning && !st.supervisor.active_strategy)) {
+      initial = st;
+      if (st.active_custom_args || (st.state === 'running' && !runningPreset(st))) {
         throw new Error(t.diagnostics.autoTuneCustom);
       }
-      originalId = wasRunning ? st.supervisor.active_strategy ?? null
-        : (await invoke<AppSettings>('get_app_settings')).last_strategy_id ?? null;
       candidates = await installedCandidates(AUTO_TUNE_CANDIDATES);
     } catch (err) {
       console.error("Auto-tune pre-check error:", err);
@@ -288,7 +294,17 @@ export function useAutoTune({
     const results: StrategyProbeResult[] = [];
     const screened: StrategyScreenResult[] = [];
     let probedAny = false;
-    let lastStartedId: string | null = null;
+    let owned = initial;
+    // Check before every launch, including the first finalist. A tray action
+    // can change the process while a slow screen is still returning to JS.
+    const canContinue = async () => {
+      if (autoTuneCancelRef.current) return false;
+      const current = await liveStatus();
+      if (autoTuneCancelRef.current) return false;
+      if (!(probedAny ? ownsEngine(current, owned) : sameRun(current, initial))) return false;
+      owned = current;
+      return true;
+    };
     // ADMIN_REQUIRED / SVC_UNREACHABLE aborts the whole run (both
     // phases): without elevation — or without a reachable svc — no
     // probe can measure anything, and phase 2 would only repeat the
@@ -299,19 +315,26 @@ export function useAutoTune({
       // candidate (one probe instead of three) — the full set runs only
       // on the finalists in phase 2.
       for (let i = 0; i < candidates.length; i++) {
-        if (autoTuneCancelRef.current) break;
+        if (!await canContinue()) {
+          aborted = true;
+          break;
+        }
         const id = candidates[i];
         setAutoTuneProgress({ phase: "screen", index: i + 1, total: candidates.length, id });
         probedAny = true;
-        lastStartedId = id;
         try {
-          const res = await invoke<StrategyScreenResult>("probe_strategy_screen", { strategyId: id });
+          const res = await invoke<StrategyScreenResult>("probe_strategy_screen", { strategyId: id, expected: owned });
           if (res == null || typeof res !== "object") {
             // Same null-transport guard as the full probe below: a null
             // entry would crash the ranking comparator.
             throw new Error("Проверка не вернула результат");
           }
           screened.push(res);
+          owned = afterProbe(owned, res);
+          if (res.error === 'ENGINE_CHANGED' || res.error === 'APP_EXITING') {
+            aborted = true;
+            break;
+          }
           if (res.error && res.error.includes("SVC_UNREACHABLE")) {
             // Linux: the engine lives in zapret2-svc and the GUI could
             // not reach it. Report the probe's own message, not the
@@ -329,6 +352,7 @@ export function useAutoTune({
           console.error("Screen error:", err);
           screened.push({
             strategy_id: id,
+            engine_pid: null,
             strategy_name: id,
             youtube_status: "blocked",
             youtube_ms: null,
@@ -345,13 +369,15 @@ export function useAutoTune({
       // reads the screened evidence instead of full results.
       const finalists = aborted || autoTuneCancelRef.current ? [] : selectFinalists(screened);
       for (let i = 0; i < finalists.length; i++) {
-        if (autoTuneCancelRef.current) break;
+        if (!await canContinue()) {
+          aborted = true;
+          break;
+        }
         const id = finalists[i].strategy_id;
         setAutoTuneProgress({ phase: "final", index: i + 1, total: finalists.length, id });
         probedAny = true;
-        lastStartedId = id;
         try {
-          const res = await invoke<StrategyProbeResult>("probe_strategy", { strategyId: id });
+          const res = await invoke<StrategyProbeResult>("probe_strategy", { strategyId: id, expected: owned });
           if (res == null || typeof res !== "object") {
             // A transport that resolves without a value must not poison
             // the results array: a null entry crashes the sorted results
@@ -360,16 +386,23 @@ export function useAutoTune({
             throw new Error("Проверка не вернула результат");
           }
           results.push(res);
+          owned = afterProbe(owned, res);
+          if (res.error === 'ENGINE_CHANGED' || res.error === 'APP_EXITING') {
+            aborted = true;
+            break;
+          }
           setProbeResults([...results]);
           if (res.error && res.error.includes("SVC_UNREACHABLE")) {
             // Linux: the engine lives in zapret2-svc and the GUI could
             // not reach it. Report the probe's own message, not the
             // admin gate text — there is no admin flow on Linux.
             reportError(res.error);
+            aborted = true;
             break;
           }
           if (res.error && res.error.includes("ADMIN_REQUIRED")) {
             reportError(t.adminGate.message);
+            aborted = true;
             break;
           }
           // Fast mode: the first perfect full score ends the run — the
@@ -379,6 +412,7 @@ export function useAutoTune({
           console.error("Probe error:", err);
           results.push({
             strategy_id: id,
+            engine_pid: null,
             strategy_name: id,
             youtube_status: "blocked",
             youtube_ms: null,
@@ -394,60 +428,38 @@ export function useAutoTune({
           setProbeResults([...results]);
         }
       }
+    } catch (err) {
+      aborted = true;
+      reportError(formatErrorMessage(err));
     } finally {
       // Restore only what the loop itself left behind. The user may have
       // intervened while a probe was in flight (started or stopped the
       // engine by hand): re-read the state and never override their choice.
       if (probedAny) {
         try {
-          const current = await invoke<SupervisorStatusResponse>("get_supervisor_status");
-          const curState = current.supervisor.state;
-          const curStrategy = current.supervisor.active_strategy ?? null;
-          if (wasRunning && originalId) {
-            if (
-              curState === "running" &&
-              curStrategy === lastStartedId &&
-              lastStartedId !== originalId
-            ) {
-              await invoke('start_supervisor', { strategyId: originalId });
-            }
-            // Already on the original, or the user stopped/switched: leave it.
-          } else if (!wasRunning) {
-            if (curState === "running" && curStrategy === lastStartedId) {
-              try {
-                await invoke("stop_supervisor");
-              } catch (err) {
-                console.error("Auto-tune restore stop error:", err);
-              }
-              try {
-                await invoke("set_last_strategy", { strategyId: originalId });
-              } catch (err) {
-                console.error("Auto-tune restore settings error:", err);
-              }
-            } else if (curState === "stopped" || curState === "stopping" || curState === "error") {
-              // Engine already down (by the user or by itself): only the
-              // persisted last strategy still points at a probed one.
-              try {
-                await invoke("set_last_strategy", { strategyId: originalId });
-              } catch (err) {
-                console.error("Auto-tune restore settings error:", err);
-              }
-            }
-            // Running on another strategy or starting: the user took over.
+          if (runningPreset(initial)) {
+            const restored = await restoreAfterCycle(initial, owned);
+            if (restored.state === 'failed') reportError(t.diagnostics.autoTuneRestoreFailed);
+            if (restored.state !== 'restored') aborted = true;
+          } else {
+            const current = await liveStatus();
+            if (runningPreset(current) && sameRun(current, owned)) {
+              await invoke('stop_supervisor', { expected: current });
+            } else if (!ownsEngine(current, owned)) aborted = true;
           }
-          // Running with no recorded strategy: leave the engine as-is
-          // rather than guessing a strategy to restore.
         } catch (err) {
-          console.error("Auto-tune restore error:", err);
-          reportError(formatErrorMessage(err));
+          aborted = true;
+          if (formatErrorMessage(err) !== 'ENGINE_CHANGED') reportError(formatErrorMessage(err));
         }
       }
+      // Interrupted runs are not evidence of blocking or a valid winner.
+      if (aborted) setIsAutoTuneModalOpen(false);
       setIsAutoTuning(false);
       setAutoTuneProgress(null);
       autoTuneRunningRef.current = false;
       setProbeCycleRunning(false);
     }
-  }, [onSelectAndStartStrategy, t, reportError]);
+  }, [t, reportError]);
 
   const handleCancelAutoTune = useCallback(() => {
     autoTuneCancelRef.current = true;

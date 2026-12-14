@@ -280,6 +280,7 @@ export const en: Translations = {
     autoTuneApplyBest: "Apply the best",
     autoTuneBusy: "Engine is switching right now, try again in a few seconds",
     autoTuneCustom: "Stop the engine before tuning. One-off arguments cannot be restored automatically.",
+    autoTuneRestoreFailed: "Could not confirm that the original strategy was restored. Check the active profile on the dashboard.",
   },
   classifier: {
     bannerTitle: "Why won't a site open?",

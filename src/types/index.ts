@@ -32,6 +32,7 @@ export interface DiagnosticsReport {
 
 export interface StrategyProbeResult {
   strategy_id: string;
+  engine_pid: number | null;
   strategy_name: string;
   youtube_status: ProbeStatus;
   youtube_ms: number | null;
@@ -50,6 +51,7 @@ export interface StrategyProbeResult {
  *  StrategyProbeResult in phase 2. */
 export interface StrategyScreenResult {
   strategy_id: string;
+  engine_pid: number | null;
   strategy_name: string;
   youtube_status: ProbeStatus;
   youtube_ms: number | null;
@@ -200,6 +202,15 @@ export interface SupervisorStatusResponse {
   is_elevated: boolean;
   admin_gate_applicable: boolean;
   supervisor: SupervisorStatus;
+  engine_revision: number;
+}
+
+export interface EngineSnapshot {
+  engine_revision: number;
+  state: SupervisorState;
+  pid: number | null;
+  active_strategy: string | null;
+  active_custom_args: boolean;
 }
 
 export type SplitTunnelMode = "full" | "strict" | "game_mode";

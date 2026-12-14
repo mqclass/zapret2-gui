@@ -7,12 +7,13 @@ import {
   ClassifierStage,
   Diagnosis,
   DiagnosisClass,
-  SupervisorStatusResponse,
+  EngineSnapshot,
 } from "../types";
 import { useI18n } from "../i18n";
 import { formatErrorMessage } from "../utils/error";
 import {
   isProbeCycleRunning,
+  liveStatus,
   setClassifierModalOpenFlag,
   setProbeCycleRunning,
 } from "../utils/watchdog";
@@ -75,6 +76,7 @@ export const ClassifierModal: React.FC<ClassifierModalProps> = ({
   const [dnsApplied, setDnsApplied] = useState(false);
   const [dnsBusy, setDnsBusy] = useState(false);
   const mountedRef = useRef(true);
+  const confirmedRun = useRef<EngineSnapshot | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -89,7 +91,8 @@ export const ClassifierModal: React.FC<ClassifierModalProps> = ({
   // escalation cycle that would fight the classification over the
   // engine.
   useEffect(() => {
-    setClassifierModalOpenFlag(open);
+    if (!open) return;
+    setClassifierModalOpenFlag(true);
     return () => setClassifierModalOpenFlag(false);
   }, [open ]);
 
@@ -104,8 +107,8 @@ export const ClassifierModal: React.FC<ClassifierModalProps> = ({
     let cancelled = false;
     (async () => {
       try {
-        const st = await invoke<SupervisorStatusResponse>("get_supervisor_status");
-        let strategyName: string | null = st.supervisor.active_strategy ?? null;
+        const st = await liveStatus();
+        let strategyName: string | null = st.active_strategy ?? null;
         if (strategyName) {
           try {
             const list = await invoke<{ id: string; name: string }[]>("list_strategies");
@@ -116,9 +119,10 @@ export const ClassifierModal: React.FC<ClassifierModalProps> = ({
           }
         }
         if (cancelled || !mountedRef.current) return;
+        confirmedRun.current = st;
         setEngine({
-          running: st.supervisor.state === "running",
-          customArgs: st.supervisor.active_custom_args === true,
+          running: st.state === "running",
+          customArgs: st.active_custom_args,
           strategyName,
         });
         setPhase("confirm");
@@ -170,6 +174,7 @@ export const ClassifierModal: React.FC<ClassifierModalProps> = ({
       const d = await invoke<Diagnosis>("classify_target", {
         target: request.target,
         targetName: request.targetName,
+        expected: confirmedRun.current,
       });
       if (!mountedRef.current) return;
       setDiagnosis(d);
@@ -183,7 +188,9 @@ export const ClassifierModal: React.FC<ClassifierModalProps> = ({
         onClose();
         return;
       }
-      if (msg.includes("CLASSIFIER_BUSY")) {
+      if (msg === 'ENGINE_CHANGED') {
+        setErrorText(t.diagnostics.autoTuneBusy);
+      } else if (msg.includes("CLASSIFIER_BUSY")) {
         setErrorText(t.classifier.busyNote);
       } else {
         setErrorText(msg);

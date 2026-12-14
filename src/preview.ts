@@ -2,9 +2,22 @@
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import { emit } from '@tauri-apps/api/event';
 import { readStoredAccent } from './utils/accent';
-import type { AppSettings, DnsStatus, SmartHostsStatus, TelegramRoutes, TgProxyStatus, UpdatePrefs } from './types';
+import { ru } from './i18n/ru';
+import { en } from './i18n/en';
+import { uk } from './i18n/uk';
+import type { AppSettings, DnsStatus, EngineSnapshot, SmartHostsStatus, StrategyProbeResult, StrategyScreenResult, TelegramRoutes, TgProxyStatus, UpdatePrefs } from './types';
 
 document.title = 'zapret2 • Демо';
+// The preview adapter loads before the React views, only in the browser.
+// Keep these labels out of the desktop bundle and show them in both phases.
+for (const [locale, label, description] of [
+  [ru, 'Демо', 'Результаты смоделированы. Подбор не запускает движок и не меняет подключение.'],
+  [en, 'Demo', 'These results are simulated. Auto-tune does not start the engine or change your connection.'],
+  [uk, 'Демо', 'Результати змодельовано. Підбір не запускає рушій і не змінює підключення.'],
+] as const) {
+  locale.diagnostics.autoTuneModalTitle = `${label} • ${locale.diagnostics.autoTuneModalTitle}`;
+  locale.diagnostics.autoTuneDesc = description;
+}
 mockWindows('main');
 const strategies = [
   ['flowseal-alt', 'Flowseal ALT', 'YouTube'],
@@ -29,6 +42,9 @@ const strategies = [
   category: id.startsWith('flowseal') ? 'flowseal' : 'zapret2', engine: id.startsWith('flowseal') ? 'winws' : 'winws2' }));
 let active: string | null = null;
 let started = 0;
+let simulatedPid = 1000;
+let engineRevision = 0;
+let autostart = false;
 const settings: AppSettings = { split_tunnel_mode: 'full', game_filter_tcp: '1024-65535', game_filter_udp: '1024-65535',
   dns_provider: 'system', accent_color: readStoredAccent(), notifications_enabled: false, watchdog_enabled: false };
 const telegram: TgProxyStatus = { state: 'stopped', host: '127.0.0.1', port: 1443, secret: '', tg_link: '', uptime_secs: 0,
@@ -52,6 +68,51 @@ const hosts: SmartHostsStatus = {
 };
 const epoch = () => Math.floor(Date.now() / 1000);
 const logs = [{ timestamp: epoch(), level: 'info', message: 'Демо • Сеть и настройки Windows не изменяются' }];
+function snapshot(): EngineSnapshot {
+  return { engine_revision: engineRevision, state: active ? 'running' : 'stopped',
+    pid: active ? simulatedPid : null, active_strategy: active, active_custom_args: false };
+}
+
+function verifyExpected(expected: EngineSnapshot) {
+  const current = snapshot();
+  if (!expected || (Object.keys(current) as (keyof EngineSnapshot)[]).some(key => current[key] !== expected[key])) {
+    throw new Error('ENGINE_CHANGED');
+  }
+}
+
+function changeEngine(id: string | null) {
+  if (active === id) return;
+  active = id;
+  started = epoch();
+  if (id) simulatedPid++;
+}
+
+// Exercise both ranking phases and the normal cancel/restore path without
+// making requests. Make it explicit that these are simulated measurements.
+async function simulateProbe(id: string, screenOnly: boolean): Promise<StrategyScreenResult | StrategyProbeResult> {
+  const index = strategies.findIndex(strategy => strategy.id === id);
+  if (index < 0) throw new Error('Неизвестная стратегия в демо');
+  changeEngine(id);
+  const pid = simulatedPid;
+  await new Promise(resolve => setTimeout(resolve, screenOnly ? 70 : 200));
+  const sameRun = active === id && simulatedPid === pid;
+  const latency = 24 + index;
+  const screen: StrategyScreenResult = {
+    strategy_id: id, strategy_name: strategies[index].name,
+    engine_running: sameRun, engine_pid: sameRun ? pid : null,
+    error: sameRun ? null : 'Демо • Состояние изменилось',
+    youtube_status: sameRun ? 'operational' : 'blocked', youtube_ms: sameRun ? latency : null,
+  };
+  if (screenOnly) return screen;
+  const discordOk = index % 3 !== 0;
+  return {
+    ...screen, discord_status: !sameRun ? 'blocked' : discordOk ? 'operational' : 'degraded',
+    discord_ms: sameRun ? latency + 3 : null, voice_status: sameRun ? 'operational' : 'blocked',
+    voice_ms: sameRun ? latency + 6 : null, score: !sameRun ? 0 : discordOk ? 6 : 5,
+    average_ping_ms: sameRun ? latency + 3 : null,
+  };
+}
+
 function probes() {
   const timestamp = epoch();
   const metrics = ['youtube', 'discord', 'discord_voice', 'telegram', 'twitter', 'cloudflare'].map((target, i) => {
@@ -73,15 +134,26 @@ mockIPC(async (command, payload) => {
     case 'window_close': return;
     case 'get_system_status':
     case 'get_supervisor_status':
-      return { is_elevated: true, admin_gate_applicable: false, autostart_enabled: false, conflicts: [], diagnostics: probes(),
-        supervisor: { state: active ? 'running' : 'stopped', active_strategy: active, uptime_secs: active ? epoch() - started : 0,
-          pid: null, active_transport: null, binary_path: null, last_engine_error: null, total_logs_buffered: logs.length } };
+      return { is_elevated: true, admin_gate_applicable: false, autostart_enabled: autostart, conflicts: [], diagnostics: probes(),
+        engine_revision: args?.live ? engineRevision : 0,
+        supervisor: { state: active ? 'running' : 'stopped', active_strategy: active, active_custom_args: false,
+          uptime_secs: active ? epoch() - started : 0, pid: active ? simulatedPid : null,
+          active_transport: null, binary_path: null, last_engine_error: null, total_logs_buffered: logs.length } };
+    case 'get_autostart_status': return autostart;
+    case 'set_autostart_status': return autostart = Boolean(args?.enable);
+    case 'probe_strategy_screen':
+    case 'probe_strategy': {
+      verifyExpected(args?.expected as EngineSnapshot);
+      return simulateProbe(String(args?.strategyId), command === 'probe_strategy_screen');
+    }
     case 'start_supervisor':
     case 'stop_supervisor': {
       await new Promise(resolve => setTimeout(resolve, 650));
-      active = command === 'stop_supervisor' ? null : String(args?.strategyId || strategies[0].id);
-      started = epoch();
-      const entry = { timestamp: started, level: 'info', message: `Демо • ${active || 'OFF'}` };
+      if (args?.expected) verifyExpected(args.expected as EngineSnapshot);
+      else engineRevision++;
+      changeEngine(command === 'stop_supervisor' ? null : String(args?.strategyId || settings.last_strategy_id || strategies[0].id));
+      if (active) settings.last_strategy_id = active;
+      const entry = { timestamp: epoch(), level: 'info', message: `Демо • ${active || 'OFF'}` };
       logs.push(entry);
       if (logs.length > 1000) logs.shift();
       await emit('state-changed', active ? 'running' : 'stopped');

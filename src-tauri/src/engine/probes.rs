@@ -195,6 +195,9 @@ pub struct DiagnosticsReport {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StrategyProbeResult {
     pub strategy_id: String,
+    /// Process verified at both ends of the measurement.
+    #[serde(default)]
+    pub engine_pid: Option<u32>,
     pub strategy_name: String,
     pub youtube_status: ProbeStatus,
     pub youtube_ms: Option<u64>,
@@ -223,6 +226,8 @@ pub struct StrategyProbeResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StrategyScreenResult {
     pub strategy_id: String,
+    #[serde(default)]
+    pub engine_pid: Option<u32>,
     pub strategy_name: String,
     pub youtube_status: ProbeStatus,
     pub youtube_ms: Option<u64>,
@@ -330,10 +335,66 @@ impl DiagnosticsReport {
     }
 }
 
+/// Only built-in services can be selected for periodic background checks.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeTarget {
+    Youtube,
+    Discord,
+    DiscordVoice,
+    Telegram,
+    Twitter,
+    Cloudflare,
+}
+
+impl ProbeTarget {
+    const ALL: [Self; 6] = [
+        Self::Youtube, Self::Discord, Self::DiscordVoice,
+        Self::Telegram, Self::Twitter, Self::Cloudflare,
+    ];
+}
+
+#[derive(Default)]
+struct ReportCache {
+    generation: u64,
+    completed: [Option<Instant>; ProbeTarget::ALL.len()],
+    last_deep: Option<Instant>,
+    report: DiagnosticsReport,
+}
+
+impl ReportCache {
+    fn pending(&self, targets: &[ProbeTarget], deep: bool, requested: Instant) -> Vec<ProbeTarget> {
+        // Only overlapping deep requests share a measurement. A new manual
+        // check always remeasures the entire panel, including hidden cards.
+        if deep {
+            return if self.last_deep.is_some_and(|when| when >= requested) {
+                Vec::new()
+            } else {
+                ProbeTarget::ALL.to_vec()
+            };
+        }
+        ProbeTarget::ALL.into_iter().filter(|&target| {
+            targets.contains(&target) && !self.completed[target as usize]
+                .is_some_and(|when| when.elapsed() < Duration::from_secs(30))
+        }).collect()
+    }
+
+    fn publish(&mut self, generation: u64, measured: &[ProbeTarget], deep: bool, report: DiagnosticsReport) -> Result<DiagnosticsReport, String> {
+        if generation != self.generation { return Err("ENGINE_CHANGED".into()); }
+        let now = Instant::now();
+        for &target in measured {
+            self.completed[target as usize] = Some(now);
+        }
+        if deep { self.last_deep = Some(now); }
+        self.report = report.clone();
+        Ok(report)
+    }
+}
+
 /// Diagnostics service managing active network probes.
 pub struct DiagnosticsService {
-    report: Arc<RwLock<DiagnosticsReport>>,
-    last_run: Arc<tokio::sync::Mutex<Option<Instant>>>,
+    cache: Arc<RwLock<ReportCache>>,
+    measuring: Arc<tokio::sync::Mutex<()>>,
     client: reqwest::Client,
     /// Redirect-limited client for IPC-supplied (untrusted) probe targets (M-6).
     untrusted_client: reqwest::Client,
@@ -348,8 +409,8 @@ impl DiagnosticsService {
             .redirect(reqwest::redirect::Policy::limited(2))
             .build().unwrap_or_default();
         Self {
-            report: Arc::new(RwLock::new(DiagnosticsReport::default())),
-            last_run: Arc::new(tokio::sync::Mutex::new(None)),
+            cache: Arc::default(),
+            measuring: Arc::default(),
             client,
             untrusted_client,
         }
@@ -359,8 +420,8 @@ impl DiagnosticsService {
     /// previous strategy's HTTP/2 session or route through a system proxy.
     pub fn for_strategy(&self) -> Result<Self, reqwest::Error> {
         Ok(Self {
-            report: self.report.clone(),
-            last_run: self.last_run.clone(),
+            cache: self.cache.clone(),
+            measuring: self.measuring.clone(),
             client: Self::client_builder().no_proxy().build()?,
             untrusted_client: self.untrusted_client.clone(),
         })
@@ -376,7 +437,14 @@ impl DiagnosticsService {
 
     /// Retrieves current report snapshot.
     pub fn get_report(&self) -> DiagnosticsReport {
-        self.report.read().clone()
+        self.cache.read().report.clone()
+    }
+
+    /// A state change may arrive while HTTP is in flight. Never wait for
+    /// the network on the event thread or republish the old result later.
+    pub fn invalidate(&self) {
+        let mut cache = self.cache.write();
+        *cache = ReportCache { generation: cache.generation.wrapping_add(1), ..Default::default() };
     }
 
     /// Measures DNS lookup and time to HTTP headers separately.
@@ -755,62 +823,47 @@ impl DiagnosticsService {
 
     /// Only visible views request these reports. Coalesce tab switches and
     /// reuse a recent deep check instead of replacing it with a light one.
-    pub async fn visible_report(&self) -> DiagnosticsReport {
-        let mut last = self.last_run.lock().await;
-        if last.is_some_and(|when| when.elapsed() < Duration::from_secs(30)) {
-            return self.get_report();
-        }
-        let report = self.run_probes_inner(false).await;
-        *last = Some(Instant::now());
-        report
+    pub async fn visible_report(&self, targets: Option<Vec<ProbeTarget>>) -> Result<DiagnosticsReport, String> {
+        self.measure_report(targets.as_deref().unwrap_or(&ProbeTarget::ALL), false).await
     }
 
     /// Same, but YouTube runs the deep body probe: the watchdog and
     /// manual refreshes see the ~16 KB TCP freeze the light probe
     /// cannot. Costs one homepage fetch (≈48 KB + one chunk, ≤12 s
     /// wall: 2 s DNS + 10 s HTTP) per run.
-    pub async fn run_probes_now_deep(&self) -> DiagnosticsReport {
-        let mut last = self.last_run.lock().await;
-        let report = self.run_probes_inner(true).await;
-        *last = Some(Instant::now());
-        report
+    pub async fn run_probes_now_deep(&self) -> Result<DiagnosticsReport, String> {
+        self.measure_report(&ProbeTarget::ALL, true).await
     }
 
-    async fn run_probes_inner(&self, deep_youtube: bool) -> DiagnosticsReport {
-        // One async block so both probe variants share a future type.
-        let yt = async {
-            if deep_youtube {
-                self.probe_youtube_deep().await
-            } else {
-                self.probe_youtube().await
-            }
+    async fn measure_report(&self, targets: &[ProbeTarget], deep: bool) -> Result<DiagnosticsReport, String> {
+        let requested = Instant::now();
+        let generation = self.cache.read().generation;
+        let _guard = self.measuring.lock().await;
+        let (pending, mut report) = {
+            let cache = self.cache.read();
+            if generation != cache.generation { return Err("ENGINE_CHANGED".into()); }
+            let pending = cache.pending(targets, deep, requested);
+            if pending.is_empty() { return Ok(cache.report.clone()); }
+            (pending, cache.report.clone())
         };
-        let (yt, disc, disc_v, tg, tw, cf) = tokio::join!(
-            yt,
-            self.probe_discord(),
-            self.probe_discord_cdn(),
-            self.probe_telegram(),
-            self.probe_twitter(),
-            self.probe_cloudflare()
+        // Keep original timestamps for cached cards so switching views cannot
+        // manufacture history samples or renew an unrelated service's TTL.
+        use ProbeTarget::*;
+        tokio::join!(
+            async { if pending.contains(&Youtube) {
+                report.youtube = if deep { self.probe_youtube_deep().await } else { self.probe_youtube().await };
+            } },
+            async { if pending.contains(&Discord) { report.discord = self.probe_discord().await; } },
+            async { if pending.contains(&DiscordVoice) { report.discord_voice = self.probe_discord_cdn().await; } },
+            async { if pending.contains(&Telegram) { report.telegram = self.probe_telegram().await; } },
+            async { if pending.contains(&Twitter) { report.twitter = self.probe_twitter().await; } },
+            async { if pending.contains(&Cloudflare) { report.cloudflare = self.probe_cloudflare().await; } },
         );
-
-        let now_epoch = SystemTime::now()
+        report.timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-
-        let new_report = DiagnosticsReport {
-            youtube: yt,
-            discord: disc,
-            discord_voice: disc_v,
-            telegram: tg,
-            twitter: tw,
-            cloudflare: cf,
-            timestamp: now_epoch,
-        };
-
-        *self.report.write() = new_report.clone();
-        new_report
+        self.cache.write().publish(generation, &pending, deep, report)
     }
 }
 
@@ -936,6 +989,39 @@ mod tests {
         download_body_sample, is_public_ip, parse_host_port, select_finalists, BodyCheck,
         BodyVerdict, DiagnosticsService, ProbeStatus, StrategyScreenResult,
     };
+
+    #[test]
+    fn an_engine_change_discards_late_measurements_and_cached_results() {
+        let service = DiagnosticsService::new();
+        let started = Instant::now();
+        let report = super::DiagnosticsReport { timestamp: 1, ..Default::default() };
+        let all = &super::ProbeTarget::ALL;
+        service.cache.write().publish(0, all, false, report.clone()).unwrap();
+        assert!(service.cache.read().pending(all, false, started).is_empty());
+        assert_eq!(service.cache.read().pending(all, true, started), all);
+        service.cache.write().publish(0, all, true, report.clone()).unwrap();
+        assert!(service.cache.read().pending(all, true, started).is_empty());
+        service.invalidate();
+        assert!(service.cache.write().publish(0, all, true, report).is_err());
+        assert_eq!(service.cache.read().pending(all, false, started), all);
+        assert_ne!(service.get_report().timestamp, 1);
+    }
+
+    #[test]
+    fn switching_views_only_requests_missing_or_expired_cards() {
+        use super::ProbeTarget::{self, *};
+        let mut cache = super::ReportCache::default();
+        let now = Instant::now();
+        let simple = [Youtube, Discord, DiscordVoice, Telegram];
+        cache.publish(0, &simple, false, Default::default()).unwrap();
+        assert_eq!(cache.pending(&ProbeTarget::ALL, false, now), [Twitter, Cloudflare]);
+        assert!(cache.pending(&[Discord, Telegram], false, now).is_empty());
+        cache.completed[Discord as usize] = Some(now - Duration::from_secs(31));
+        assert_eq!(cache.pending(&[Discord, Discord, Twitter], false, now), [Discord, Twitter]);
+        assert!(cache.pending(&[], false, now).is_empty());
+        assert!(serde_json::from_str::<ProbeTarget>(r#""not_a_target""#).is_err());
+        assert_eq!(serde_json::from_str::<ProbeTarget>(r#""discord_voice""#).unwrap(), DiscordVoice);
+    }
 
     /// Behaviors for the local test HTTP server (one connection).
     enum TestBody {
@@ -1160,6 +1246,7 @@ mod tests {
     fn screen(id: &str, status: ProbeStatus, ms: Option<u64>) -> StrategyScreenResult {
         StrategyScreenResult {
             strategy_id: id.to_string(),
+            engine_pid: Some(42),
             strategy_name: id.to_string(),
             youtube_status: status,
             youtube_ms: ms,
@@ -1179,6 +1266,7 @@ mod tests {
         assert_eq!(v["youtube_status"], "operational");
         assert_eq!(v["youtube_ms"], 84);
         assert_eq!(v["engine_running"], true);
+        assert_eq!(v["engine_pid"], 42);
         assert!(v["error"].is_null());
         // And it round-trips.
         let back: StrategyScreenResult = serde_json::from_value(v).unwrap();

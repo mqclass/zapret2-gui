@@ -145,12 +145,20 @@ async fn handle_client<S>(
                             rtt_ms: None,
                         }).await;
                     }
-                    ClientMessage::Start { strategy_id, custom_args } => {
+                    ClientMessage::Start { strategy_id, custom_args, temporary } => {
                         if !start_allowed(&shutting_down) {
                             let _ = write_msg(&writer, &ServerMessage::err("APP_EXITING".to_string())).await;
                             continue;
                         }
-                        let r = supervisor.clone().start_engine((strategy_id, custom_args)).await;
+                        let r = if temporary {
+                            let (Some(id), None) = (strategy_id, custom_args) else {
+                                let _ = write_msg(&writer, &ServerMessage::err("Expected a probe preset")).await;
+                                continue;
+                            };
+                            supervisor.clone().start_probe(id).await
+                        } else {
+                            supervisor.clone().start_engine((strategy_id, custom_args)).await
+                        };
                         let reply = match r {
                             Ok(()) => ServerMessage::ok(),
                             Err(e) => ServerMessage::err(e.to_string()),

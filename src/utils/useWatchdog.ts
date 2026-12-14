@@ -10,13 +10,13 @@
  * - A failed light check (refresh_probes error) is not degradation
  *   evidence: it is skipped, not counted. A mid-flight "checking"
  *   report is likewise skipped, not treated as a clean bill of health.
- * - Degradation must repeat on 2 consecutive ticks (15 minutes apart by
- *   default) before escalation runs, so one blip never restarts the engine.
+ * - The same service must degrade on two ticks (15 minutes apart by
+ *   default). A complete outage resets the streak instead of cycling
+ *   every profile while there is no evidence of connectivity.
  * - The failure streak resets whenever the active strategy changes, for
  *   any reason: a new strategy starts with a clean slate.
  * - Escalation ranks candidates and compares against the present on the
- *   YouTube/Discord subscore only (0-4): the voice probe is an HTTPS
- *   endpoint that reads Degraded even when real UDP voice works, so it
+ *   YouTube/Discord Gateway subscore only (0-4). A CDN failure alone
  *   must not decide the switch. Rollback is manual, via the Strategies tab.
  * - A cycle takes minutes, so before applying the winner the hook
  *   re-validates that nothing changed mid-cycle: still enabled, engine
@@ -30,12 +30,17 @@ import { useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useI18n } from "../i18n";
 import { notifyUser } from "./notify";
+import { formatErrorMessage } from './error';
 import { AUTO_TUNE_CANDIDATES } from "../components/DiagnosticsCard";
 import {
   degradedServices,
   isAutoTuneModalOpen,
   isClassifierModalOpen,
   isProbeCycleRunning,
+  liveStatus,
+  runningPreset,
+  sameRun,
+  type RunningPreset,
   ytDiscScore,
   probeYtDiscScore,
   pickWinner,
@@ -44,19 +49,16 @@ import {
 import type {
   DiagnosticsReport,
   LuaStrategy,
-  StrategyProbeResult,
-  SupervisorStatusResponse,
+  EngineSnapshot,
 } from "../types";
 
 export interface UseWatchdogOptions {
   enabled: boolean;
   intervalMinutes: number;
-  engineState: string;
-  activeStrategyId: string | null;
   strategies: LuaStrategy[];
   onApplyStrategy: (
     id: string,
-    opts?: { silent?: boolean }
+    opts?: { silent?: boolean; expected?: EngineSnapshot }
   ) => Promise<void>;
 }
 
@@ -66,24 +68,15 @@ export function useWatchdog(options: UseWatchdogOptions): void {
   optsRef.current = options;
   const tRef = useRef(t);
   tRef.current = t;
-  const failuresRef = useRef(0);
-  const escalatingRef = useRef(false);
+  const previousFailure = useRef<{ run: RunningPreset; services: string[] } | null>(null);
   const tickInFlightRef = useRef(false);
-  const lastStrategyRef = useRef<string | null>(options.activeStrategyId);
-
-  // A strategy change (manual or watchdog-driven) resets the streak.
-  useEffect(() => {
-    if (options.activeStrategyId !== lastStrategyRef.current) {
-      lastStrategyRef.current = options.activeStrategyId;
-      failuresRef.current = 0;
-    }
-  }, [options.activeStrategyId]);
+  const revision = useRef(0);
 
   useEffect(() => {
     // Fresh streak on every (re)arm: disabling, enabling, or changing
     // the cadence all start from zero, so a stale streak can never
     // escalate on a single fresh tick after re-enable.
-    failuresRef.current = 0;
+    previousFailure.current = null;
     if (!options.enabled) return;
     const ms =
       Math.min(120, Math.max(5, options.intervalMinutes)) * 60_000;
@@ -93,7 +86,10 @@ export function useWatchdog(options: UseWatchdogOptions): void {
     const timer = window.setInterval(() => {
       void tick();
     }, ms);
-    return () => window.clearInterval(timer);
+    return () => {
+      revision.current++;
+      window.clearInterval(timer);
+    };
     // Tick reads fresh values from optsRef; only the cadence restarts here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [options.enabled, options.intervalMinutes]);
@@ -107,30 +103,32 @@ export function useWatchdog(options: UseWatchdogOptions): void {
     if (tickInFlightRef.current) return;
     tickInFlightRef.current = true;
     try {
-      await tickOnce();
+      await tickOnce(revision.current);
+    } catch (err) {
+      if (formatErrorMessage(err) !== 'ENGINE_CHANGED') console.warn('Watchdog check failed:', err);
     } finally {
       tickInFlightRef.current = false;
     }
   }
 
-  async function tickOnce(): Promise<void> {
-    const o = optsRef.current;
-    if (!o.enabled || escalatingRef.current) return;
-    if (o.engineState !== "running") return;
-    if (isAutoTuneModalOpen() || isClassifierModalOpen() || isProbeCycleRunning()) return;
-    let report: DiagnosticsReport;
-    try {
-      // Plain HTTP through the running engine, no restart (YouTube runs
-      // a deep body probe here — up to ~12 s worst case, still no restart).
-      report = await invoke<DiagnosticsReport>("refresh_probes");
-    } catch (err) {
-      console.error("Watchdog probe error:", err);
+  async function tickOnce(version: number): Promise<void> {
+    const cancelled = () => version !== revision.current || !optsRef.current.enabled ||
+      isAutoTuneModalOpen() || isClassifierModalOpen();
+    if (cancelled() || isProbeCycleRunning()) return;
+    // A hidden window has no heartbeat. Even the same preset may have
+    // restarted in the tray, so bind both samples to the live process.
+    const before = await liveStatus();
+    if (!runningPreset(before)) {
+      previousFailure.current = null;
       return;
     }
-    // State may have changed during the probe: re-check the guards.
-    const o2 = optsRef.current;
-    if (!o2.enabled || o2.engineState !== "running") return;
-    if (isAutoTuneModalOpen() || isClassifierModalOpen() || isProbeCycleRunning()) return;
+    if (cancelled() || isProbeCycleRunning()) return;
+    const report = await invoke<DiagnosticsReport>('refresh_probes');
+    if (!sameRun(await liveStatus(), before)) {
+      previousFailure.current = null;
+      return;
+    }
+    if (cancelled() || isProbeCycleRunning()) return;
     // A mid-flight report proves nothing either way: skip, do not reset.
     if (
       report.youtube.status === "checking" ||
@@ -138,80 +136,65 @@ export function useWatchdog(options: UseWatchdogOptions): void {
     ) {
       return;
     }
-    const bad = degradedServices(report);
-    if (bad.length === 0) {
-      failuresRef.current = 0;
+    // Use the other targets in this very sample. A blocked endpoint can
+    // still have an HTTP status (e.g. a login page instead of Discord JSON).
+    const connected = [report.youtube, report.discord, report.discord_voice,
+      report.telegram, report.twitter, report.cloudflare].some(metric =>
+      metric?.status === 'operational' || (metric?.status === 'degraded' &&
+        metric.http_status != null && metric.http_status >= 200 && metric.http_status < 400));
+    if (!connected) {
+      previousFailure.current = null;
       return;
     }
-    failuresRef.current += 1;
-    if (failuresRef.current < 2) return;
-    failuresRef.current = 0;
-    await escalate(report, bad, o2.activeStrategyId);
+    const bad = degradedServices(report);
+    const previous = previousFailure.current;
+    const repeated = previous && sameRun(before, previous.run)
+      ? bad.filter(service => previous.services.includes(service)) : [];
+    if (!repeated.length) {
+      previousFailure.current = bad.length ? { run: before, services: bad } : null;
+      return;
+    }
+    previousFailure.current = null;
+    await escalate(report, repeated, before, cancelled);
   }
 
   async function escalate(
     triggerReport: DiagnosticsReport,
     bad: string[],
-    triggerId: string | null
+    trigger: RunningPreset,
+    cancelled: () => boolean
   ): Promise<void> {
-    if (escalatingRef.current || isProbeCycleRunning()) return;
-    escalatingRef.current = true;
     try {
-      // Set by the cycle when the restore gave up after its retry: the
-      // engine is stuck on a probed candidate. This flag, not the
-      // status-state check below, is what aborts the escalation in that
-      // corner: status state can lag the real engine by a poll tick.
-      // A holder object, not a let: TS control-flow analysis does not
-      // trust assignments made only inside a callback for a plain let.
-      const restoreFailureHolder: {
-        current: { originalId: string; currentId: string } | null;
-      } = { current: null };
-      const results: StrategyProbeResult[] = await runHeadlessAutoTune({
+      const cycle = await runHeadlessAutoTune({
         candidates: AUTO_TUNE_CANDIDATES,
-        getStatus: () =>
-          invoke<SupervisorStatusResponse>("get_supervisor_status"),
-        startStrategy: (id) =>
-          optsRef.current.onApplyStrategy(id, { silent: true }),
-        stopEngine: () => invoke("stop_supervisor"),
-        setLastStrategy: (id) =>
-          invoke("set_last_strategy", { strategyId: id }),
-        isCancelled: () => isAutoTuneModalOpen() || isClassifierModalOpen(),
-        onRestoreFailed: (failure) => {
-          restoreFailureHolder.current = failure;
-        },
+        trigger,
+        isCancelled: cancelled,
       });
+      if (!cycle || cycle.restore.state === 'interrupted') return;
+      const { results, restore } = cycle;
       const o3 = optsRef.current;
-      const failure = restoreFailureHolder.current;
-      if (failure) {
+      if (restore.state === 'failed') {
         const tt = tRef.current;
         const origName =
-          o3.strategies.find((s) => s.id === failure.originalId)?.name ??
-          failure.originalId;
+          o3.strategies.find((s) => s.id === trigger.active_strategy)?.name ??
+          trigger.active_strategy;
         const curName =
-          o3.strategies.find((s) => s.id === failure.currentId)?.name ??
-          failure.currentId;
+          o3.strategies.find((s) => s.id === restore.currentId)?.name ??
+          restore.currentId;
         await notifyUser(
           tt.notify.watchdogRestoreFailedTitle,
-          tt.notify.watchdogRestoreFailedBody
+          curName ? tt.notify.watchdogRestoreFailedBody
             .replace("{from}", origName)
-            .replace("{to}", curName)
+            .replace("{to}", curName) : tt.diagnostics.autoTuneRestoreFailed
         );
         return;
       }
       // The cycle took minutes: re-validate everything before touching
       // the engine. A user switch, stop, disable, or an opened modal
       // during the cycle wins over the watchdog, unconditionally.
-      if (
-        !o3.enabled ||
-        o3.engineState !== "running" ||
-        o3.activeStrategyId !== triggerId ||
-        isAutoTuneModalOpen() ||
-        isClassifierModalOpen()
-      ) {
-        return;
-      }
+      if (restore.state !== 'restored' || cancelled() || !results.length) return;
       const winner = pickWinner(results);
-      const currentId = o3.activeStrategyId;
+      const currentId = trigger.active_strategy;
       // Baseline: when the present strategy was itself probed in this
       // cycle, its fresh cycle score replaces the minutes-old trigger
       // report score, so a recovered present cannot lose to an equal
@@ -223,7 +206,7 @@ export function useWatchdog(options: UseWatchdogOptions): void {
         (r) => r.strategy_id === currentId
       );
       const currentScore =
-        freshCurrent && freshCurrent.engine_running
+        freshCurrent && freshCurrent.engine_running && !freshCurrent.error
           ? probeYtDiscScore(freshCurrent)
           : ytDiscScore(triggerReport);
       if (
@@ -233,16 +216,15 @@ export function useWatchdog(options: UseWatchdogOptions): void {
       ) {
         return;
       }
+      const current = await liveStatus();
+      if (!sameRun(current, restore.run) || cancelled() || isProbeCycleRunning()) return;
       const fromName =
         o3.strategies.find((s) => s.id === currentId)?.name ?? currentId;
-      await o3.onApplyStrategy(winner.strategy_id, { silent: true });
+      await o3.onApplyStrategy(winner.strategy_id, { silent: true, expected: current });
       // handleStartStrategy can silently no-op (engine transition guard),
       // so toast only after verifying the engine actually moved.
-      const st = await invoke<SupervisorStatusResponse>(
-        "get_supervisor_status"
-      );
-      if (st.supervisor.active_strategy !== winner.strategy_id) return;
-      failuresRef.current = 0;
+      const st = await liveStatus();
+      if (!runningPreset(st) || st.active_strategy !== winner.strategy_id || st.engine_revision !== current.engine_revision) return;
       const tt = tRef.current;
       const body = fromName
         ? tt.notify.watchdogSwitchedBody
@@ -255,8 +237,6 @@ export function useWatchdog(options: UseWatchdogOptions): void {
       await notifyUser(tt.notify.watchdogSwitchedTitle, body);
     } catch (err) {
       console.error("Watchdog escalation error:", err);
-    } finally {
-      escalatingRef.current = false;
     }
   }
 }
