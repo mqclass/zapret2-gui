@@ -502,6 +502,9 @@ export interface Translations {
     howItWorks: string;
     backupNote: string;
     sourceDownloadFailed: string;
+    partialRefresh: string;
+    chooseSource: string;
+    refreshSuperseded: string;
     sourcesSavedHint: string;
   };
   youtubeThrottle: {

@@ -70,11 +70,18 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
   const [hostsError, setHostsError] = useState<string | null>(null);
   const messageTimer = React.useRef<number | undefined>(undefined);
 
-  const hostsLastErrorText = (raw: string): string => {
-    if (/Не удалось скачать|error sending request|dns\.geohide\.ru/i.test(raw)) {
-      return t.smartHosts.sourceDownloadFailed;
-    }
-    return raw;
+  const hostsErrorText = (raw: string, applied = false): string => {
+    if (raw === 'HOSTS_REFRESH_SUPERSEDED') return t.smartHosts.refreshSuperseded;
+    if (/^Выберите хотя бы один источник|^Нет включённых источников/.test(raw)) return t.smartHosts.chooseSource;
+    if (!applied && !/^(Не удалось обновить ни один источник|Источники не дали ни одной записи|Не удалось скачать)/.test(raw)) return raw;
+    const details = (hostsStatus?.sources ?? []).flatMap(({ name }) => {
+      const start = raw.indexOf(`${name}:`);
+      if (start < 0) return [];
+      const http = raw.slice(start).split(';', 1)[0].match(/HTTP \d{3}/)?.[0];
+      return [http ? `${name} (${http})` : name];
+    });
+    const summary = applied ? t.smartHosts.partialRefresh : t.smartHosts.sourceDownloadFailed;
+    return details.length ? `${details.join(', ')}. ${summary}` : summary;
   };
 
   useEffect(() => {
@@ -114,7 +121,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
         hostsStatus?.enabled ? "disable_smart_hosts" : "enable_smart_hosts"
       );
       setHostsStatus(res);
-      flashHostsMessage(hostsStatus?.enabled ? t.smartHosts.successDisabled : t.smartHosts.successEnabled);
+      if (!res.last_error) flashHostsMessage(res.enabled ? t.smartHosts.successEnabled : t.smartHosts.successDisabled);
     } catch (err: any) {
       setHostsError(formatErrorMessage(err));
     } finally {
@@ -131,7 +138,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
     try {
       const res = await invoke<SmartHostsStatus>("refresh_smart_hosts");
       setHostsStatus(res);
-      flashHostsMessage(t.smartHosts.successRefreshed);
+      if (!res.last_error) flashHostsMessage(t.smartHosts.successRefreshed);
     } catch (err: any) {
       setHostsError(formatErrorMessage(err));
     } finally {
@@ -148,6 +155,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
     setHostsBusy(true);
     setHostsBusyOp("sources");
     setHostsError(null);
+    setDnsMessage(null);
     try {
       const res = await invoke<SmartHostsStatus>("set_smart_hosts_sources", { sources: next });
       setHostsStatus(res);
@@ -156,6 +164,8 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
       }
     } catch (err: any) {
       setHostsError(formatErrorMessage(err));
+      // The preference can be saved even when refreshing the file failed.
+      await loadSmartHosts();
     } finally {
       setHostsBusy(false);
       setHostsBusyOp(null);
@@ -166,6 +176,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
     setHostsBusy(true);
     setHostsBusyOp("sources");
     setHostsError(null);
+    setDnsMessage(null);
     try {
       const res = await invoke<SmartHostsStatus>("set_smart_hosts_adblock", {
         include: !(hostsStatus?.include_adblock ?? false),
@@ -176,6 +187,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
       }
     } catch (err: any) {
       setHostsError(formatErrorMessage(err));
+      await loadSmartHosts();
     } finally {
       setHostsBusy(false);
       setHostsBusyOp(null);
@@ -202,6 +214,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
   const handleToggleYtLane = async () => {
     setHostsBusy(true);
     setHostsError(null);
+    setDnsMessage(null);
     try {
       const res = await invoke<SmartHostsStatus>("set_youtube_throttle_enabled", {
         enabled: !(hostsStatus?.youtube_throttle_enabled ?? false),
@@ -212,6 +225,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
       }
     } catch (err: any) {
       setHostsError(formatErrorMessage(err));
+      await loadSmartHosts();
     } finally {
       setHostsBusy(false);
     }
@@ -240,6 +254,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
   const handleToggleAssetLane = async () => {
     setHostsBusy(true);
     setHostsError(null);
+    setDnsMessage(null);
     try {
       const res = await invoke<SmartHostsStatus>("set_youtube_asset_healing_enabled", {
         enabled: !(hostsStatus?.youtube_asset_healing_enabled ?? false),
@@ -250,6 +265,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
       }
     } catch (err: any) {
       setHostsError(formatErrorMessage(err));
+      await loadSmartHosts();
     } finally {
       setHostsBusy(false);
     }
@@ -633,17 +649,17 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
             </div>
           )}
 
-          {hostsStatus?.enabled && hostsStatus.last_error && (
-            <div className="flex items-center gap-2 text-[11px] text-amber-300/90">
+          {!hostsError && hostsStatus?.enabled && hostsStatus.last_error && (
+            <div role="status" className="flex items-center gap-2 text-[11px] text-amber-300/90">
               <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{hostsLastErrorText(hostsStatus.last_error)}</span>
+              <span>{hostsErrorText(hostsStatus.last_error, true)}</span>
             </div>
           )}
 
           {hostsError && (
             <div className="flex items-start gap-2.5 rounded-panel border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
               <AlertCircle className="h-4 w-4 shrink-0 text-rose-400 mt-0.5" />
-              <span>{hostsError}</span>
+              <span role="alert" className="min-w-0 break-words">{hostsErrorText(hostsError)}</span>
             </div>
           )}
 
@@ -772,7 +788,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
               )}
               {ytResult.apply_error && (
                 <p className="text-rose-300">
-                  {t.youtubeThrottle.applyErrorLabel} {ytResult.apply_error}
+                  {t.youtubeThrottle.applyErrorLabel} {hostsErrorText(ytResult.apply_error)}
                 </p>
               )}
             </div>
@@ -851,7 +867,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
               {assetResult.dead > 0 && <p>{t.youtubeAssets.deadText}</p>}
               {assetResult.apply_error && (
                 <p className="text-rose-300">
-                  {t.youtubeAssets.applyErrorLabel} {assetResult.apply_error}
+                  {t.youtubeAssets.applyErrorLabel} {hostsErrorText(assetResult.apply_error)}
                 </p>
               )}
             </div>
@@ -1103,7 +1119,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
           {hostsError && (
             <div className="flex items-start gap-2.5 rounded-panel border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
               <AlertCircle className="h-4 w-4 shrink-0 text-rose-400 mt-0.5" />
-              <span>{hostsError}</span>
+              <span role="alert" className="min-w-0 break-words">{hostsErrorText(hostsError)}</span>
             </div>
           )}
 
@@ -1159,10 +1175,10 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
           )}
 
           {/* Source problems from the last refresh that still applied */}
-          {hostsStatus?.enabled && hostsStatus.last_error && (
-            <div className="flex items-center gap-2 text-[11px] text-amber-300/90">
+          {!hostsError && hostsStatus?.enabled && hostsStatus.last_error && (
+            <div role="status" className="flex items-center gap-2 text-[11px] text-amber-300/90">
               <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-              <span>{hostsLastErrorText(hostsStatus.last_error)}</span>
+              <span>{hostsErrorText(hostsStatus.last_error, true)}</span>
             </div>
           )}
 
@@ -1484,7 +1500,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
               )}
               {ytResult.apply_error && (
                 <p className="text-rose-300">
-                  {t.youtubeThrottle.applyErrorLabel} {ytResult.apply_error}
+                  {t.youtubeThrottle.applyErrorLabel} {hostsErrorText(ytResult.apply_error)}
                 </p>
               )}
             </div>
@@ -1568,7 +1584,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
             {assetResult.dead > 0 && <p>{t.youtubeAssets.deadText}</p>}
             {assetResult.apply_error && (
               <p className="text-rose-300">
-                {t.youtubeAssets.applyErrorLabel} {assetResult.apply_error}
+                {t.youtubeAssets.applyErrorLabel} {hostsErrorText(assetResult.apply_error)}
               </p>
             )}
           </div>

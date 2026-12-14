@@ -24,11 +24,12 @@ use std::collections::HashSet;
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::platform::settings::{load_settings, update_settings};
+use crate::platform::hosts_sources::{self, download_lists, fetch_source};
+use crate::platform::settings::{settings_snapshot, update_settings};
 
 /// Built-in hosts source.
 #[derive(Debug, Clone, Copy)]
@@ -101,8 +102,6 @@ const SECTION_BEGIN: &str = "# >>> ZAPRET2-GUI SMART HOSTS >>>";
 const SECTION_END: &str = "# <<< ZAPRET2-GUI SMART HOSTS <<<";
 const BACKUP_SUFFIX: &str = "hosts.zapret2-gui.bak";
 
-/// Max download size per source (10 MiB) — sanity cap.
-const MAX_DOWNLOAD_BYTES: u64 = 10 * 1024 * 1024;
 /// Max merged entries — sanity cap (Windows DNS client slows down on huge files).
 const MAX_ENTRIES: usize = 60_000;
 /// Refresh interval: 24 hours.
@@ -132,45 +131,6 @@ fn unix_now() -> u64 {
 // ---------------------------------------------------------------------------
 // Fetch & parse
 // ---------------------------------------------------------------------------
-
-static HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-
-fn http_client() -> &'static reqwest::Client {
-    HTTP_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .user_agent("zapret2-gui-smart-hosts/1.0")
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
-    })
-}
-
-/// Downloads one source. Only `https://` URLs are accepted.
-pub async fn fetch_source(url: &str) -> Result<String, String> {
-    if !url.starts_with("https://") {
-        return Err("Отклонён не-HTTPS источник".to_string());
-    }
-    let resp = http_client()
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("Не удалось скачать {}: {}", url, e))?;
-    if !resp.status().is_success() {
-        return Err(format!("Источник {} вернул HTTP {}", url, resp.status()));
-    }
-    let len = resp.content_length().unwrap_or(0);
-    if len > MAX_DOWNLOAD_BYTES {
-        return Err(format!("Источник {} слишком большой ({} байт)", url, len));
-    }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("Ошибка чтения {}: {}", url, e))?;
-    if bytes.len() as u64 > MAX_DOWNLOAD_BYTES {
-        return Err(format!("Источник {} слишком большой", url));
-    }
-    String::from_utf8(bytes.to_vec()).map_err(|_| format!("Источник {} не в UTF-8", url))
-}
 
 /// Rough domain sanity check: labels of alphanumerics/hyphens, dots between.
 fn is_sane_domain(d: &str) -> bool {
@@ -215,10 +175,10 @@ pub fn parse_hosts(text: &str) -> Vec<HostEntry> {
             let domain = domain.to_lowercase();
             if is_sane_domain(&domain) {
                 out.push(HostEntry { ip, domain });
+                if out.len() == MAX_ENTRIES {
+                    return out;
+                }
             }
-        }
-        if out.len() >= MAX_ENTRIES {
-            break;
         }
     }
     out
@@ -640,17 +600,12 @@ fn source_error_note(errors: &[String], any_source_parsed: bool) -> Option<Strin
 
 /// Downloads, merges and applies all enabled sources.
 pub async fn refresh_smart_hosts() -> Result<SmartHostsStatus, String> {
-    let settings = load_settings();
-    let enabled_ids: HashSet<String> = settings.smart_hosts_sources.iter().cloned().collect();
+    refresh(false).await
+}
 
-    let mut parsed: Vec<Vec<HostEntry>> = Vec::new();
-    let mut errors: Vec<String> = Vec::new();
-    for src in HOST_SOURCES.iter().filter(|s| enabled_ids.contains(s.id)) {
-        match fetch_source(src.url).await {
-            Ok(text) => parsed.push(parse_hosts(&text)),
-            Err(e) => errors.push(format!("{}: {}", src.name, e)),
-        }
-    }
+async fn refresh(enable: bool) -> Result<SmartHostsStatus, String> {
+    let (revision, settings) = hosts_sources::begin_refresh(enable)?;
+    let (parsed, errors) = download_lists(&settings.smart_hosts_sources).await;
 
     // YouTube lane: deliberate 127.0.0.2 blocks of throttled googlevideo
     // nodes (see engine::youtube_probe). The lane is NOT passed through
@@ -716,7 +671,7 @@ pub async fn refresh_smart_hosts() -> Result<SmartHostsStatus, String> {
     // measured pin replaces any other mapping for that host.
     let all = merge_asset_repair(merged, lane, asset_lane);
 
-    apply_entries(&all)?;
+    let _guard = hosts_sources::apply_if_current(revision, &settings, || apply_entries(&all))?;
 
     // Source failures ride along in last_error (cleared by the next
     // fully clean refresh): the apply succeeded, but the user must see
@@ -766,6 +721,7 @@ fn apply_entries(entries: &[HostEntry]) -> Result<(), String> {
 
 /// Removes our section from the hosts file, leaving everything else intact.
 pub fn disable_smart_hosts() -> Result<SmartHostsStatus, String> {
+    let _guard = hosts_sources::invalidate_downloads();
     let original = read_hosts_file()?;
     let (before, after) = strip_section(&original);
     if original.contains(SECTION_BEGIN) {
@@ -795,27 +751,12 @@ pub fn disable_smart_hosts() -> Result<SmartHostsStatus, String> {
 
 /// Enables smart hosts: applies immediately (downloads fresh lists).
 pub async fn enable_smart_hosts() -> Result<SmartHostsStatus, String> {
-    update_settings(|s| {
-        s.smart_hosts_enabled = true;
-    })?;
-    match refresh_smart_hosts().await {
-        Ok(st) => Ok(st),
-        Err(e) => {
-            // Roll back the flag so UI and reality agree. A failed rollback
-            // save is only logged: the refresh error is the one to surface.
-            if let Err(save_err) = update_settings(|s| {
-                s.smart_hosts_enabled = false;
-            }) {
-                eprintln!("smart-hosts: failed to roll back the enabled flag: {}", save_err);
-            }
-            Err(e)
-        }
-    }
+    refresh(true).await
 }
 
 /// Returns true when a refresh is due (enabled + older than 24h or never).
 pub fn refresh_due() -> bool {
-    let s = load_settings();
+    let s = settings_snapshot();
     if !s.smart_hosts_enabled {
         return false;
     }
@@ -836,7 +777,7 @@ pub async fn maybe_refresh_smart_hosts() {
 }
 
 pub fn status() -> SmartHostsStatus {
-    let s = load_settings();
+    let s = settings_snapshot();
     let enabled_ids: HashSet<&str> = s.smart_hosts_sources.iter().map(|x| x.as_str()).collect();
     let content = read_hosts_file().unwrap_or_default();
     SmartHostsStatus {

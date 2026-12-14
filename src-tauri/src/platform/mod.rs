@@ -9,6 +9,7 @@
 //! In progress: Linux (`platform/linux`) — zapret2 ships a native Linux
 //! engine (`nfqws2`), so the port adds an implementation, not a rewrite.
 
+mod hosts_sources;
 pub mod windivert_common;
 
 #[cfg(windows)]
