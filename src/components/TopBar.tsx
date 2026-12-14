@@ -119,8 +119,8 @@ export const TopBar: React.FC<TopBarProps> = React.memo(
     }, []);
     const handleToggleMaximize = useCallback(() => toggleMaximizeWindow(), []);
     const handleClose = useCallback(() => {
-      getCurrentWindow().hide().catch(() => {
-        invoke("window_close").catch((e) => console.error("Close error:", e));
+      invoke("window_close").catch(() => {
+        getCurrentWindow().hide().catch((e) => console.error("Close error:", e));
       });
     }, []);
 

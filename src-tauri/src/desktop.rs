@@ -1,4 +1,5 @@
 mod commands;
+mod gui_instance;
 mod warp;
 mod engine;
 mod svc_client;
@@ -55,27 +56,11 @@ async fn main() {
         }
     }
 
-    // 2. Initialize supervisor engine with Windows Job Object isolation
-    let supervisor = Arc::new(
-        Supervisor::new().expect("Failed to initialize Windows Job Object and supervisor"),
-    );
-    let diagnostics = Arc::new(engine::DiagnosticsService::new());
-
-    let supervisor_clone = supervisor.clone();
-
-    // 2b. Initialize the native Telegram bridge manager. The MTProto→WebSocket
-    // bridge runs as a Tokio task (no external executable), sharing the
-    // supervisor only as a funnel into the common log buffer. It starts
-    // in-process, but migrates into zapret2-svc.exe as soon as we attach
-    // to the svc — so a GUI crash never kills the bridge either.
-    let tgproxy = Arc::new(engine::tgproxy::TgProxyManager::new(supervisor.clone()));
-    let tgproxy_backend =
-        Arc::new(parking_lot::RwLock::new(crate::svc_client::TgproxyBackend::Local(
-            tgproxy.clone(),
-        )));
-
-    // 3. Build Tauri v2 application
+    let is_autostart = gui_instance::background_launch(std::env::args().skip(1));
+    let activation = gui_instance::Activation::default();
     tauri::Builder::default()
+        // Must run before any other plugin, logging or service attachment.
+        .plugin(activation.plugin())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
@@ -84,29 +69,36 @@ async fn main() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 // Intercept close button and hide to system tray instead of terminating
                 api.prevent_close();
-                let _ = window.hide();
+                if let Some(main) = window.get_webview_window(window.label()) {
+                    let _ = gui_instance::hide(&main);
+                } else {
+                    let _ = window.hide();
+                }
             }
         })
-        .manage(AppState {
-            exit_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            start_gate: Arc::new(tokio::sync::RwLock::new(())),
-            backend: Arc::new(parking_lot::RwLock::new(
-                crate::svc_client::SupervisorBackend::Local(supervisor_clone),
-            )),
-            diagnostics,
-            cached_binaries: Arc::new(parking_lot::RwLock::new(CachedBinaries {
-                resolved: None,
-                resolved_at: None,
-            })),
-            // No external sidecars: the Telegram bridge runs in-process,
-            // so there is nothing holding files for install_update to gate on.
-            sidecars: Vec::new(),
-            tgproxy: tgproxy_backend,
-            classifier_lock: Arc::new(tokio::sync::Mutex::new(())),
-            classifier_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            classifier_restored: Arc::new(parking_lot::Mutex::new(None)),
-        })
         .setup(move |app| {
+            // Only the primary GUI owns a log writer, a job object and a bridge.
+            let supervisor = Arc::new(Supervisor::new()?);
+            let tgproxy = Arc::new(engine::tgproxy::TgProxyManager::new(supervisor.clone()));
+            app.manage(AppState {
+                exit_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                start_gate: Arc::new(tokio::sync::RwLock::new(())),
+                backend: Arc::new(parking_lot::RwLock::new(
+                    crate::svc_client::SupervisorBackend::Local(supervisor.clone()),
+                )),
+                diagnostics: Arc::new(engine::DiagnosticsService::new()),
+                cached_binaries: Arc::new(parking_lot::RwLock::new(CachedBinaries {
+                    resolved: None,
+                    resolved_at: None,
+                })),
+                sidecars: Vec::new(),
+                tgproxy: Arc::new(parking_lot::RwLock::new(
+                    crate::svc_client::TgproxyBackend::Local(tgproxy.clone()),
+                )),
+                classifier_lock: Arc::new(tokio::sync::Mutex::new(())),
+                classifier_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                classifier_restored: Arc::new(parking_lot::Mutex::new(None)),
+            });
             // The main window is built here, not from tauri.conf.json:
             // on Windows the WebView2 data folder must follow the
             // interactive session user when the process token belongs
@@ -118,6 +110,7 @@ async fn main() {
                 tauri::WebviewUrl::App("index.html".into()),
             )
             .title("zapret2")
+            .visible(!is_autostart)
             .inner_size(1050.0, 760.0)
             .min_inner_size(850.0, 620.0)
             .resizable(true)
@@ -145,7 +138,15 @@ async fn main() {
                     }
                     None => window_builder,
                 };
-            window_builder.build()?;
+            let window = window_builder.build()?;
+            #[cfg(windows)]
+            {
+                gui_instance::track_minimize(&window);
+                if is_autostart {
+                    window.as_ref().hide()?;
+                }
+            }
+            activation.ready(&window);
 
             // One-shot repair for the 1.2.1 -> 1.3.0 transition: that
             // upgrade ran under the old app's defective restore, which
@@ -298,12 +299,7 @@ async fn main() {
             });
 
             // If started via Windows autostart with --minimized or --autostart
-            let is_autostart = std::env::args().any(|a| a == "--minimized" || a == "--autostart");
             if is_autostart {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.hide();
-                }
-
                 // Automatically start bypass engine on Windows logon
                 let backend_auto = app.state::<crate::commands::AppState>().backend.clone();
                 let tgproxy_auto =
@@ -400,13 +396,7 @@ async fn main() {
                     match event.id.as_ref() {
                         "toggle" => {
                             if let Some(window) = app_h.get_webview_window("main") {
-                                if window.is_visible().unwrap_or(false) {
-                                    let _ = window.hide();
-                                } else {
-                                    let _ = window.show();
-                                    let _ = window.unminimize();
-                                    let _ = window.set_focus();
-                                }
+                                gui_instance::toggle(&window);
                             }
                         }
                         "start" => {
@@ -473,7 +463,7 @@ async fn main() {
                                 if let Err(e) = commands::graceful_exit(&h).await {
                                     eprintln!("Quit teardown failed: {e}");
                                     if let Some(window) = h.get_webview_window("main") {
-                                        let _ = window.show();
+                                        gui_instance::show(&window);
                                     }
                                     h.dialog()
                                         .message(format!(
@@ -500,13 +490,7 @@ async fn main() {
                         } => {
                             let app = tray.app_handle();
                             if let Some(window) = app.get_webview_window("main") {
-                                if window.is_visible().unwrap_or(false) {
-                                    let _ = window.hide();
-                                } else {
-                                    let _ = window.show();
-                                    let _ = window.unminimize();
-                                    let _ = window.set_focus();
-                                }
+                                gui_instance::toggle(&window);
                             }
                         }
                         _ => {}

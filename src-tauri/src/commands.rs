@@ -1712,8 +1712,8 @@ pub fn window_start_dragging(window: tauri::Window) -> Result<(), String> {
 
 /// Hides the window to system tray.
 #[tauri::command]
-pub fn window_close(window: tauri::Window) -> Result<(), String> {
-    window.hide().map_err(|e| e.to_string())
+pub fn window_close(window: tauri::WebviewWindow) -> Result<(), String> {
+    crate::gui_instance::hide(&window).map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------------------

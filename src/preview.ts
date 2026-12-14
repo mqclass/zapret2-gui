@@ -69,7 +69,8 @@ mockIPC(async (command, payload) => {
     case 'plugin:window|start_dragging':
     case 'plugin:window|toggle_maximize':
     case 'plugin:window|minimize':
-    case 'plugin:window|hide': return;
+    case 'plugin:window|hide':
+    case 'window_close': return;
     case 'get_system_status':
     case 'get_supervisor_status':
       return { is_elevated: true, admin_gate_applicable: false, autostart_enabled: false, conflicts: [], diagnostics: probes(),
