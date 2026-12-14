@@ -161,27 +161,6 @@ engineDebug,
     // Subscribed so the accent swatches re-evaluate the theme default
     // (currentAccentFill) right after a theme switch.
     useTheme();
-    const [slate, setSlate] = React.useState(() => document.documentElement.dataset.design === "v2");
-    const designSwitch = (
-      <button type="button" role="switch" aria-checked={slate}
-        className="ml-auto flex items-center gap-2 text-xs font-medium text-ink2 hover:text-ink"
-        onClick={() => {
-          const design = slate ? "classic" : "v2";
-          document.documentElement.dataset.design = design;
-          setSlate(!slate);
-          localStorage.setItem("zapret.design", design);
-          const url = new URL(location.href);
-          if (url.searchParams.has("design")) {
-            url.searchParams.delete("design");
-            history.replaceState(history.state, "", url);
-          }
-        }}>
-        {t.settingsTab.designPreview}
-        <span className={`w-8 rounded-full p-1 ${slate ? "bg-accent-fill" : "bg-ink5"}`}>
-          <span className={`block h-3 w-3 rounded-full bg-white transition-transform ${slate ? "translate-x-3" : ""}`} />
-        </span>
-      </button>
-    );
     const [isAppSplitOpen, setIsAppSplitOpen] = React.useState(false);
 
     // WinDivert driver check + reset (Solaris port): the same
@@ -420,7 +399,6 @@ engineDebug,
                   <Palette className="h-4 w-4" />
                 </div>
                 <h3 className="text-xs font-semibold text-ink">{t.settingsTab.accentTitle}</h3>
-                {slate && designSwitch}
               </div>
 
               <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
@@ -675,7 +653,6 @@ engineDebug,
             <h3 className="t-section-title">
               <Shield className="h-4 w-4 text-accent" />
               <span>{t.settingsTab.systemSection}</span>
-              {designSwitch}
             </h3>
           </div>
 

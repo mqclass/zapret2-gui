@@ -10,12 +10,40 @@ export const ThemePicker: React.FC<{ className?: string; style?: React.CSSProper
 }) => {
   const { t } = useI18n();
   const { theme, setTheme } = useTheme();
+  const [slate, setSlate] = React.useState(() => document.documentElement.dataset.design === "v2");
+  const [saveFailed, setSaveFailed] = React.useState(false);
+  function toggleDesign() {
+    const design = slate ? "classic" : "v2";
+    document.documentElement.dataset.design = design;
+    setSlate(!slate);
+    try {
+      localStorage.setItem("zapret.design", design);
+      const url = new URL(location.href);
+      if (url.searchParams.has("design")) {
+        url.searchParams.delete("design");
+        history.replaceState(history.state, "", url);
+      }
+      setSaveFailed(false);
+    } catch {
+      setSaveFailed(true);
+    }
+  }
   const label = (k: string) => (t.theme as Record<string, string>)[k] ?? k;
 
   return (
     <div className={`theme-picker t-card p-4 ${className}`} style={style}>
       <div className="space-y-1">
-        <h3 className="t-section-title">{t.theme.title}</h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="t-section-title">{t.theme.title}</h3>
+          <button type="button" role="switch" aria-checked={slate} onClick={toggleDesign}
+            className="flex cursor-pointer items-center gap-2 text-xs font-medium text-ink2 hover:text-ink">
+            {t.settingsTab.designPreview}
+            <span className={`w-8 rounded-full p-1 ${slate ? "bg-accent-fill" : "bg-ink5"}`}>
+              <span className={`block h-3 w-3 rounded-full bg-white transition-transform ${slate ? "translate-x-3" : ""}`} />
+            </span>
+          </button>
+        </div>
+        {saveFailed && <p role="status" className="text-xs text-amber-300">{t.expert.storageError}</p>}
         <p className="text-xs text-ink3">{t.theme.desc}</p>
       </div>
       <div className="theme-options mt-4 grid gap-3" role="group" aria-label={t.theme.title}>
