@@ -1504,8 +1504,8 @@ pub async fn get_dns_status() -> Result<crate::platform::dns::DnsStatus, String>
     dns_operation(crate::platform::dns::get_dns_status).await
 }
 
-async fn dns_operation(f: impl FnOnce() -> Result<crate::platform::dns::DnsStatus, String> + Send + 'static)
-    -> Result<crate::platform::dns::DnsStatus, String> {
+async fn dns_operation<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static)
+    -> Result<T, String> {
     static DNS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = DNS_LOCK.lock().await;
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
@@ -1604,14 +1604,14 @@ pub async fn get_split_dns_domains() -> Result<SplitDnsDomains, String> {
 /// Adds a custom domain to the Split-DNS list.
 #[tauri::command]
 pub async fn add_split_dns_domain(domain: String) -> Result<SplitDnsDomains, String> {
-    crate::platform::dns::add_split_dns_domain(&domain)?;
+    dns_operation(move || crate::platform::dns::add_split_dns_domain(&domain)).await?;
     get_split_dns_domains().await
 }
 
 /// Removes a custom domain from the Split-DNS list.
 #[tauri::command]
 pub async fn remove_split_dns_domain(domain: String) -> Result<SplitDnsDomains, String> {
-    crate::platform::dns::remove_split_dns_domain(&domain)?;
+    dns_operation(move || crate::platform::dns::remove_split_dns_domain(&domain)).await?;
     get_split_dns_domains().await
 }
 

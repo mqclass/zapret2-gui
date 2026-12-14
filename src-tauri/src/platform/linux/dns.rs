@@ -257,15 +257,14 @@ pub fn add_split_dns_domain(domain: &str) -> Result<Vec<String>, String> {
         return Err("Этот домен уже есть во встроенном списке".into());
     }
     update_settings(|s| {
-        if s.dns_split_custom_domains.len() >= 50 {
-            s.dns_split_custom_domains.remove(0);
-        }
         if !s.dns_split_custom_domains.contains(&domain) {
+            if s.dns_split_custom_domains.len() >= 50 {
+                return Err("В списке уже 50 доменов. Удалите ненужный домен.".to_string());
+            }
             s.dns_split_custom_domains.push(domain.clone());
         }
-        s.dns_split_custom_domains.clone()
-    })
-    .map_err(|e| e.to_string())?;
+        Ok(())
+    })??;
     // If split-DNS is currently live, re-apply so the new domain takes
     // effect immediately. (Never live on Linux in phase 1: the check
     // above returns false, so this stays a no-op here.)
