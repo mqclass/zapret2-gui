@@ -19,7 +19,7 @@ export default defineConfig({
     // Keep QR codes out of the initial JS bundle. Only the selected image is loaded.
     assetsInlineLimit: file => /[\\/]support-[a-z]+\.svg$/.test(file) ? false : undefined,
     target: "esnext",
-    minify: !process.env.TAURI_DEBUG ? "esbuild" : false,
+    minify: !process.env.TAURI_DEBUG,
     sourcemap: !!process.env.TAURI_DEBUG,
   },
 });
