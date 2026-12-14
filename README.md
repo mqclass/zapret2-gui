@@ -80,6 +80,8 @@ cargo build --release
 
 Готовый файл: `src-tauri/target/release/zapret2-supervisor.exe`.
 
+Чтобы посмотреть интерфейс в браузере, после `npm install` запусти `npm run dev` или `npm run demo` для оптимизированной сборки. В браузере используются демонстрационные данные. Команда `npm run demo` собирает их отдельно в `dist-demo/`. Для сборки приложения по-прежнему используется `dist/`.
+
 ## Откуда берутся бинарники
 
 Для чистой сборки Windows скрипт `setup_binaries.ps1` скачивает [zapret2 v1.0.9](https://github.com/bol-van/zapret2/releases/tag/v1.0.9) и старый `winws.exe` с данными из [zapret-discord-youtube 1.10.4](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/1.10.4). Скрипт проверяет SHA256 архивов и останавливает сборку при несовпадении. Движок разделения по приложениям `winws2-split.exe` собирается из [нашего форка zapret2](https://github.com/mqclass/zapret2), его адрес и контрольная сумма записаны там же. Существующие локальные бинарники автоматически не обновляются.

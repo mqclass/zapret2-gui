@@ -80,6 +80,8 @@ cargo build --release
 
 The finished file: `src-tauri/target/release/zapret2-supervisor.exe`.
 
+To preview the UI in a browser after `npm install`, run `npm run dev` or use `npm run demo` for an optimized build. The browser uses simulated data. The demo builds into `dist-demo/`, separate from the desktop app's `dist/`.
+
 ## Where the binaries come from
 
 For clean Windows builds, `setup_binaries.ps1` downloads [zapret2 v1.0.9](https://github.com/bol-van/zapret2/releases/tag/v1.0.9) and the legacy `winws.exe` and data from [zapret-discord-youtube 1.10.4](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/1.10.4). It checks the SHA256 of each archive and stops the build on mismatch. The per-app split engine `winws2-split.exe` is built from [our fork of zapret2](https://github.com/mqclass/zapret2). Its URL and checksum are pinned in the same script. Existing local binaries are not automatically upgraded.

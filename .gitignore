@@ -5,6 +5,7 @@
 # Node / Frontend Build Outputs
 node_modules/
 dist/
+dist-demo/
 dist-ssr/
 *.local
 npm-debug.log*

@@ -9,9 +9,11 @@ import "./index.css";
 import "./slate.css";
 import { applyAccent, readStoredAccent } from "./utils/accent";
 
-if (import.meta.env.DEV && !('__TAURI_INTERNALS__' in window) && location.search.includes('preview=1')) {
-  await import('./preview');
-}
+// Install the browser IPC adapter before importing any view. Only development
+// and the separate demo build include fixtures, regardless of the URL.
+const native = '__TAURI_INTERNALS__' in window;
+const canPreview = import.meta.env.DEV || import.meta.env.MODE === 'demo';
+if (!native && canPreview) await import('./preview');
 applyTheme(readStoredTheme());
 
 // Apply the last saved accent synchronously, before the first render,
@@ -29,7 +31,12 @@ if (!isMacWindow) {
 const App = isMacWindow ? lazy(() => import("./macos/MacApp")) : lazy(() => import("./App"));
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
+  !native && !canPreview ? (
+    <main className="grid min-h-screen place-content-center gap-2 p-6 text-center">
+      <h1 className="text-xl font-semibold">zapret2</h1>
+      <p>Open the desktop app or run <code>npm run demo</code> for the browser preview.</p>
+    </main>
+  ) : <React.StrictMode>
     <MotionConfig reducedMotion="user">
       <Suspense fallback={null}>
         <App />
