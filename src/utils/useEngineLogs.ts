@@ -5,12 +5,15 @@ import type { LogEntry } from '../types';
 import { formatErrorMessage } from './error';
 
 const LIMIT = 1000;
+type LegacyClear = { boundary: number; event: boolean; response: boolean };
 
 function append(previous: LogEntry[], batch: LogEntry[]) {
   if (!batch.length) return previous;
   if (batch.length >= LIMIT) return batch.slice(-LIMIT);
   return previous.slice(Math.max(0, previous.length + batch.length - LIMIT)).concat(batch);
 }
+
+const legacyKey = (line: LogEntry) => `${line.timestamp}\0${line.level}\0${line.message}`;
 
 // The service owns the ring. Listen only while a view consumes it and catch up
 // once after subscribing, including on a switch from local to remote execution.
@@ -23,11 +26,12 @@ export function useEngineLogs(visible: boolean, onError: (message: string) => vo
   const newest = useRef(0);
   const localId = useRef(0);
   const pending = useRef<LogEntry[]>([]);
+  const legacyClears = useRef<LegacyClear[]>([]);
 
   // Arrival order belongs to the GUI. A replacement service can have a
   // smaller sequence than the one we last saw before hiding the window.
   const identify = useCallback((entry: LogEntry) => ({
-    ...entry, id: --localId.current,
+    ...entry, id: ++localId.current,
   }), []);
 
   const refresh = useCallback(async (manual = false) => {
@@ -39,11 +43,13 @@ export function useEngineLogs(visible: boolean, onError: (message: string) => vo
       const result = await invoke<LogEntry[]>('get_logs');
       if (revision !== request.current) return;
       const snapshot = result.slice(-LIMIT).map(identify);
-      // A snapshot can arrive after a live batch has already been rendered.
-      // For an empty ring, keep only events received since the request began.
+      // Service sequences are comparable only within one source. A snapshot
+      // after resume replaces every row we had before this request, even if
+      // the service was replaced while hidden and its counter went backwards.
       const end = snapshot[snapshot.length - 1]?.sequence ?? start;
-      const after = (line: LogEntry) => line.id != null && line.id < firstId &&
-        (line.sequence != null ? line.sequence > end : !snapshot.length);
+      const snapshotLines = new Set(snapshot.filter(line => line.sequence == null).map(legacyKey));
+      const after = (line: LogEntry) => line.id != null && line.id > firstId &&
+        (line.sequence != null ? line.sequence > end : !snapshotLines.has(legacyKey(line)));
       newest.current = Math.max(newest.current, end);
       pending.current = pending.current.filter(after);
       setLogs(previous => append(snapshot, previous.filter(after)));
@@ -56,14 +62,16 @@ export function useEngineLogs(visible: boolean, onError: (message: string) => vo
     }
   }, [identify, onError]);
 
-  const applyClear = useCallback((through: number | null) => {
+  const applyClear = useCallback((through: number | null, legacyBoundary = localId.current) => {
     // The event and command reply use different connections. Either can win.
     if (through != null && cleared.current != null && through <= cleared.current) return;
     cleared.current = through;
     newest.current = Math.max(newest.current, through ?? 0);
     request.current++;
     setRefreshing(false);
-    const keep = (line: LogEntry) => through != null && line.sequence != null && line.sequence > through;
+    const keep = through == null
+      ? (line: LogEntry) => line.id != null && line.id > legacyBoundary
+      : (line: LogEntry) => line.sequence != null && line.sequence > through;
     pending.current = pending.current.filter(keep);
     setLogs(previous => previous.filter(keep));
   }, []);
@@ -75,6 +83,7 @@ export function useEngineLogs(visible: boolean, onError: (message: string) => vo
       if (document.hidden) {
         unsubscribe?.();
         unsubscribe = undefined;
+        setRefreshing(false);
         return;
       }
       if (unsubscribe) return;
@@ -90,6 +99,7 @@ export function useEngineLogs(visible: boolean, onError: (message: string) => vo
         newest.current = 0;
         cleared.current = null;
         pending.current = [];
+        legacyClears.current = [];
         setLogs([]);
         void refresh();
       };
@@ -115,7 +125,24 @@ export function useEngineLogs(visible: boolean, onError: (message: string) => vo
             if (batch.length) setLogs(previous => append(previous, batch));
           }, 200);
         }),
-        listen<number | null>('logs-cleared', ({ payload }) => { if (!disposed) applyClear(payload); }),
+        listen<number | null>('logs-cleared', ({ payload }) => {
+          if (disposed) return;
+          if (payload != null) {
+            applyClear(payload);
+            return;
+          }
+          // Legacy batches and clears share an ordered event stream. When the
+          // event wins, discard even lines queued since the click. A later
+          // reply must not clear the following batch a second time.
+          const clear = legacyClears.current.find(item => !item.event);
+          if (clear) {
+            clear.event = true;
+            if (clear.response) legacyClears.current = legacyClears.current.filter(item => item !== clear);
+            else applyClear(null);
+          } else {
+            applyClear(null);
+          }
+        }),
         listen('logs-source-changed', reset),
       ];
       const before = request.current;
@@ -128,6 +155,7 @@ export function useEngineLogs(visible: boolean, onError: (message: string) => vo
         request.current++;
         window.clearTimeout(timer);
         pending.current = [];
+        legacyClears.current = [];
         for (const sub of subscriptions) void sub.then(off => off()).catch(console.error);
       };
     };
@@ -142,11 +170,22 @@ export function useEngineLogs(visible: boolean, onError: (message: string) => vo
   const handleRefreshLogs = useCallback(() => refresh(true), [refresh]);
   const handleClearLogs = useCallback(async () => {
     const origin = source.current;
+    const legacy: LegacyClear = { boundary: localId.current, event: false, response: false };
+    legacyClears.current.push(legacy);
+    if (legacyClears.current.length > 16) legacyClears.current.shift();
     try {
       const through = await invoke<number | null>('clear_logs');
-      if (origin === source.current) applyClear(through);
+      if (origin !== source.current) return;
+      legacy.response = true;
+      if (through != null) {
+        applyClear(through);
+      } else if (!legacy.event) {
+        applyClear(null, legacy.boundary);
+      }
+      if (legacy.event || through != null) legacyClears.current = legacyClears.current.filter(item => item !== legacy);
     } catch (err) {
-      onError(formatErrorMessage(err));
+      legacyClears.current = legacyClears.current.filter(item => item !== legacy);
+      if (origin === source.current) onError(formatErrorMessage(err));
     }
   }, [applyClear, onError]);
 
