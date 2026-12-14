@@ -16,7 +16,7 @@ It exists out of plain frustration. The free internet was quietly turning into a
 
 Under the hood is the [zapret2](https://github.com/bol-van/zapret2) engine by bol-van, which fools DPI, the provider's system that inspects traffic and cuts connections to banned sites. The program archive weighs 17 megabytes, small enough to forward to a friend right in a messenger.
 
-[Download the latest version](https://github.com/mqclass/zapret2-gui/releases) · [Русский](README.md)
+[Download the stable release](https://github.com/mqclass/zapret2-gui/releases/latest) · [First launch and connection check](#how-to-use-it) · [Русский](README.md)
 
 <p align="center">
   <img src="assets/screenshot.png" width="860" alt="zapret2-gui main window" />
@@ -44,11 +44,14 @@ Everything on this list is already in the current version.
 
 You need Windows 10 or 11, 64-bit.
 
-1. Download the `zapret2-v<version>-windows-x64.zip` archive from the [releases page](https://github.com/mqclass/zapret2-gui/releases) and unpack it into any folder.
-2. Run `zapret2.exe`. The program will ask for administrator rights: they are needed by the driver that wraps traffic into the bypass.
-3. Press "Enable bypass" and answer what you want to unblock. That's all.
+1. Download `zapret2-v<version>-windows-x64.zip` from the [stable release](https://github.com/mqclass/zapret2-gui/releases/latest) and extract the entire archive.
+2. Run `zapret2.exe` from the extracted folder and approve the administrator prompt for the driver.
+3. Choose a goal such as YouTube on the dashboard or click the round start button to run the selected preset. Click it again to stop.
+4. Click “Check now”. Then play a YouTube video and skip ahead or check two-way audio in a Discord voice channel. A website response alone cannot confirm either of these.
 
-If some site still doesn't open after that, add its domain on the sites tab or run auto-tuning on the strategies tab.
+**If you still have trouble**, click “Pick automatically” on the dashboard and repeat the same steps. After restarting, repeat the check on the same network with the same preset.
+
+In the `dev` build, expand a service card and click “Prepare feedback”. Select your manual result and copy the text into an [issue](https://github.com/mqclass/zapret2-gui/issues/new/choose). It excludes IP addresses, custom profile names and logs. Nothing is sent automatically.
 
 ### Custom Telegram routes
 

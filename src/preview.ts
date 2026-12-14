@@ -20,6 +20,8 @@ for (const [locale, label, description, testHint, testOk] of [
     'Демонстрація без підключення до Telegram', 'Приклад затримки в демо — {ms} мс'],
 ] as const) {
   locale.diagnostics.autoTuneModalTitle = `${label} • ${locale.diagnostics.autoTuneModalTitle}`;
+  locale.feedback.title = `${label} • ${locale.feedback.title}`;
+  locale.header.version = `${locale.header.version} (${label})`;
   locale.diagnostics.autoTuneDesc = description;
   locale.telegram.testHint = testHint;
   locale.telegram.testOk = testOk;
@@ -150,7 +152,7 @@ mockIPC(async (command, payload) => {
     case 'window_close': return;
     case 'get_system_status':
     case 'get_supervisor_status':
-      return { is_elevated: true, admin_gate_applicable: false, conflicts: [],
+      return { is_elevated: true, admin_gate_applicable: false, conflicts: [], supervisor_fresh: true,
         diagnostics: command === 'get_system_status' ? probes([]) : undefined,
         engine_revision: args?.live ? engineRevision : 0,
         supervisor: { state: active ? 'running' : 'stopped', active_strategy: active, active_custom_args: false,

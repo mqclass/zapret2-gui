@@ -1,5 +1,5 @@
 import React, { useState, useCallback } from "react";
-import { ServiceIcon } from './ServiceIcon';
+import { targets } from '../utils/probeHistory';
 import { ServiceCards } from './ServiceCards';
 import {
   Activity,
@@ -74,76 +74,6 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
       }
     }, [customTarget]);
 
-    const renderMetricCard = (
-      title: string,
-      subtitle: string,
-      metric: ProbeMetric | undefined,
-      icon: React.ReactNode,
-      idx: number
-    ) => {
-      const m = metric || {
-        target: title,
-        status: "checking",
-        latency_ms: null,
-        dns_ms: null,
-        tcp_ms: null,
-        http_status: null,
-        last_checked_epoch: 0,
-        ip_address: null,
-        message: t.diagnostics.checking,
-      };
-
-      return (
-        <div
-          className="t-card flex flex-col justify-between p-3.5 hover-lift hover:border-linestrong/80 stagger-item"
-          style={{ "--stagger-i": idx } as React.CSSProperties}
-        >
-          <div>
-            <div className="flex items-start gap-2 mb-2.5">
-              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control bg-sun2/10">
-                {icon}
-              </div>
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-ink leading-snug line-clamp-2">{title}</div>
-                <div className="text-[11px] text-ink3 leading-snug">{subtitle}</div>
-              </div>
-            </div>
-
-            {/* Metrics Breakdown Grid */}
-            <div className="grid grid-cols-3 gap-2 border-t border-raise/80 pt-2 text-[11px]">
-              <div>
-                <span className="text-ink4 block">{t.diagnostics.latency}</span>
-                <span className="font-mono font-medium text-ink2">
-                  {m.latency_ms != null ? `${m.latency_ms} ${t.diagnostics.ms}` : "—"}
-                </span>
-              </div>
-              <div>
-                <span className="text-ink4 block">{t.diagnostics.dnsLatency}</span>
-                <span className="font-mono font-medium text-ink3">
-                  {m.dns_ms != null ? `${m.dns_ms} ${t.diagnostics.ms}` : "—"}
-                </span>
-              </div>
-              <div>
-                <span className="text-ink4 block">{t.diagnostics.httpStatus}</span>
-                <span className="font-mono font-medium text-ink3">
-                  {m.http_status ?? "—"}
-                </span>
-              </div>
-            </div>
-
-            {m.ip_address && <div className="mt-1.5 break-all select-text font-mono text-[10px] text-ink4">{m.ip_address}</div>}
-          </div>
-
-          <div className="mt-2 flex items-center justify-between gap-2">
-            <span className="text-[10px] text-ink4 truncate" title={m.message}>
-              {m.message}
-            </span>
-            <span className="shrink-0"><ProbeStatusBadge status={m.status} /></span>
-          </div>
-        </div>
-      );
-    };
-
     // Shared by both variants: visible error for user-initiated
     // actions (auto-tune, custom ping).
     const errorBanner = actionError && (
@@ -197,7 +127,7 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
             </button>
           </div>
 
-          <ServiceCards diagnostics={report}/>
+          <ServiceCards diagnostics={report} refreshing={isRefreshing}/>
 
           {autoTuneModal}
         </div>
@@ -240,51 +170,7 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
           </button>
         </div>
 
-        {/* 6 Monitored Target Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-          {renderMetricCard(
-            t.diagnostics.youtubeTitle,
-            t.diagnostics.youtubeSubtitle,
-            report.youtube,
-            <ServiceIcon id="youtube" />,
-            0
-          )}
-          {renderMetricCard(
-            t.diagnostics.discordTitle,
-            t.diagnostics.discordSubtitle,
-            report.discord,
-            <ServiceIcon id="discord" />,
-            1
-          )}
-          {renderMetricCard(
-            t.diagnostics.discordVoiceTitle,
-            t.diagnostics.discordVoiceSubtitle,
-            report.discord_voice,
-            <ServiceIcon id="discord_voice" />,
-            2
-          )}
-          {renderMetricCard(
-            t.diagnostics.telegramTitle,
-            t.diagnostics.telegramSubtitle,
-            report.telegram,
-            <ServiceIcon id="telegram" />,
-            3
-          )}
-          {renderMetricCard(
-            t.diagnostics.twitterTitle,
-            t.diagnostics.twitterSubtitle,
-            report.twitter,
-            <ServiceIcon id="twitter" />,
-            4
-          )}
-          {renderMetricCard(
-            t.diagnostics.cloudflareTitle,
-            t.diagnostics.cloudflareSubtitle,
-            report.cloudflare,
-            <ServiceIcon id="cloudflare" />,
-            5
-          )}
-        </div>
+        <ServiceCards diagnostics={report} shown={targets} detailed refreshing={isRefreshing}/>
 
         {/* Custom Target Latency & DPI Probe */}
         <div className="rounded-panel border border-line bg-cardin p-3.5">

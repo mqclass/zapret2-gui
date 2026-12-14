@@ -48,7 +48,10 @@
   .service-grid[data-count='5'] { grid-template-columns: repeat(5,minmax(0,1fr)); }
 }
 @container (min-width: 930px) {
-  .service-grid[data-count='6'] { grid-template-columns: repeat(6,minmax(0,1fr)); }
+  .service-grid[data-count='6']:not([data-detailed=true]) { grid-template-columns: repeat(6,minmax(0,1fr)); }
+}
+@container (max-width: 780px) {
+  .service-grid[data-detailed=true] { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }
 @container (max-width: 665px) {
   .service-grid { gap: 7px; }

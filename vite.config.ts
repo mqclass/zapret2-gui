@@ -7,6 +7,7 @@ export default defineConfig({
   plugins: [react()],
   define: {
     __SUPPORT_ADDRESSES__: JSON.stringify(loadSupport()),
+    __BUILD_COMMIT__: JSON.stringify(process.env.GITHUB_SHA?.match(/^[a-f0-9]{40}$/)?.[0].slice(0, 7) ?? ''),
   },
   clearScreen: false,
   server: {

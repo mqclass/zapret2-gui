@@ -525,14 +525,19 @@ impl SupervisorBackend {
     }
 
     pub async fn get_status(&self) -> SupervisorStatus {
+        self.status_with_freshness().await.0
+    }
+
+    /// Only a successful read can associate new measurements with a running preset.
+    pub async fn status_with_freshness(&self) -> (SupervisorStatus, bool) {
         match self {
-            Self::Local(s) => s.get_status(),
+            Self::Local(s) => (s.get_status(), true),
             Self::Remote(c) => match c.get_status().await {
-                Ok(s) => s,
+                Ok(s) => (s, true),
                 // Transient pipe failure: report last known state instead of
                 // fabricating "Error" (which prompts users to hammer start).
                 Err(_) => {
-                    c.last_known_status().await.unwrap_or(SupervisorStatus {
+                    let status = c.last_known_status().await.unwrap_or(SupervisorStatus {
                         state: crate::engine::SupervisorState::Error,
                         pid: None,
                         active_strategy: None,
@@ -547,7 +552,8 @@ impl SupervisorBackend {
                         app_split_enforced: false,
                         app_split_not_enforced_reason: None,
                         split_tunnel_applied_mode: None,
-                    })
+                    });
+                    (status, false)
                 }
             },
         }
@@ -1180,6 +1186,23 @@ mod tests {
             last_good: Mutex::new(None),
         };
         (svc, BufReader::new(server))
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn disconnected_status_keeps_the_last_preset_for_display_only() {
+        let (client, mut peer) = pair().await;
+        let backend = SupervisorBackend::Remote(Arc::new(client));
+        let reply = r#"{"type":"response","ok":true,"status":{"state":"running","pid":53,"active_strategy":"test","uptime_secs":3,"total_logs_buffered":0}}"#;
+        peer.get_mut().write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+        let (first, fresh) = backend.status_with_freshness().await;
+        assert!(fresh);
+        assert_eq!(first.active_strategy.as_deref(), Some("test"));
+        drop(peer);
+        let (cached, fresh) = backend.status_with_freshness().await;
+        assert!(!fresh);
+        assert_eq!(cached.active_strategy, first.active_strategy);
+        assert_eq!(cached.pid, first.pid);
     }
 
     #[cfg(windows)]

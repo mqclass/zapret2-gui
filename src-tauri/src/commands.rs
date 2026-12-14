@@ -35,6 +35,7 @@ pub struct SystemStatusResponse {
     /// so the admin gate must never open there.
     pub admin_gate_applicable: bool,
     pub supervisor: SupervisorStatus,
+    pub supervisor_fresh: bool,
     pub diagnostics: DiagnosticsReport,
     pub binaries: Option<ZapretBinaries>,
     pub conflicts: Vec<ConflictItem>,
@@ -96,7 +97,7 @@ pub struct CachedBinaries {
 pub async fn get_system_status(state: State<'_, AppState>) -> Result<SystemStatusResponse, String> {
     let elevated = is_elevated().unwrap_or(false);
     let backend = state.backend.read().clone();
-    let supervisor_status = backend.get_status().await;
+    let (supervisor, supervisor_fresh) = backend.status_with_freshness().await;
     let diag = state.diagnostics.get_report();
 
     // Cache resolved binaries in memory to eliminate repeated disk traversals,
@@ -120,12 +121,13 @@ pub async fn get_system_status(state: State<'_, AppState>) -> Result<SystemStatu
         }
     };
 
-    let conflicts = platform_scan_conflicts(supervisor_status.pid);
+    let conflicts = platform_scan_conflicts(supervisor.pid);
 
     Ok(SystemStatusResponse {
         is_elevated: elevated,
         admin_gate_applicable: cfg!(windows),
-        supervisor: supervisor_status,
+        supervisor,
+        supervisor_fresh,
         diagnostics: diag,
         binaries,
         conflicts,
@@ -166,6 +168,7 @@ pub struct SupervisorStatusResponse {
     /// `SystemStatusResponse::admin_gate_applicable`).
     pub admin_gate_applicable: bool,
     pub supervisor: SupervisorStatus,
+    pub supervisor_fresh: bool,
     pub engine_revision: u32,
 }
 
@@ -212,16 +215,17 @@ pub async fn get_supervisor_status(
     if let crate::svc_client::SupervisorBackend::Remote(client) = &backend {
         client.reconnect_for_read(&app).await;
     }
-    let supervisor = if live {
-        live_probe_status(&backend).await?
+    let (supervisor, supervisor_fresh) = if live {
+        (live_probe_status(&backend).await?, true)
     } else {
-        backend.get_status().await
+        backend.status_with_freshness().await
     };
     Ok(SupervisorStatusResponse {
         engine_revision: guard.as_deref().copied().unwrap_or_default(),
         is_elevated: is_elevated().unwrap_or(false),
         admin_gate_applicable: cfg!(windows),
         supervisor,
+        supervisor_fresh,
     })
 }
 

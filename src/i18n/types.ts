@@ -855,6 +855,24 @@ export interface Translations {
     rows: string;
     storageError: string;
   };
+  feedback: {
+    youtube: string;
+    discord: string;
+    discord_voice: string;
+    telegram: string;
+    twitter: string;
+    cloudflare: string;
+    title: string;
+    outcome: string;
+    unchecked: string;
+    passed: string;
+    partial: string;
+    failed: string;
+    restarted: string;
+    copy: string;
+    manual: string;
+    privacy: string;
+  };
   dashboard: {
     active: string;
     stopped: string;
@@ -902,6 +920,7 @@ export interface Translations {
     svcWorks: string;
     svcSlow: string;
     svcDown: string;
+    svcUnexpected: string;
     svcChecking: string;
     strategyLabel: string;
     changeStrategy: string;

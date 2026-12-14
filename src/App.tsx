@@ -34,6 +34,7 @@ import { UpdateBanner } from "./components/UpdateBanner";
 import { UpdateDialog, UpdatePhase } from "./components/UpdateDialog";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { DashboardView } from "./components/views/DashboardView";
+import { FeedbackEngine } from './components/ServiceFeedback';
 import { TelegramView } from "./components/views/TelegramView";
 import { ExpertJump, type ExpertDestination } from './components/ExpertNav';
 import { readLayout } from './components/ExpertLayout';
@@ -141,6 +142,8 @@ const AppContent: React.FC = () => {
   const [adminGateApplicable, setAdminGateApplicable] = useState<boolean>(true);
   const [uptime] = useState(createEngineUptime);
   const statusRevision = useRef(0);
+  // Optimistic UI updates and state-only events can still carry the last run's preset.
+  const [engineConfirmed, setEngineConfirmed] = useState(false);
   const [status, setStatus] = useState<EngineViewStatus>({
     state: "stopped",
     pid: null,
@@ -746,17 +749,21 @@ const AppContent: React.FC = () => {
     // Avoid dispatching a shell update at all when only the clocks or the
     // backend log count changed. Commands and events invalidate this snapshot
     // even when the next heartbeat returns to the same state as the last one.
-    let applied: { revision: number; status: EngineViewStatus } | undefined;
+    let applied: { revision: number; status: EngineViewStatus; fresh: boolean } | undefined;
     let privileges: { is_elevated: boolean; admin_gate_applicable: boolean } | undefined;
     const acceptPrivileges = ({ is_elevated, admin_gate_applicable }: NonNullable<typeof privileges>) => {
       if (privileges?.is_elevated !== is_elevated) setIsElevated(is_elevated);
       if (privileges?.admin_gate_applicable !== admin_gate_applicable) setAdminGateApplicable(admin_gate_applicable);
       privileges = { is_elevated, admin_gate_applicable };
     };
-    const acceptStatus = (next: SupervisorStatus) => {
+    const acceptStatus = (next: SupervisorStatus, fresh: boolean) => {
       const { state, pid, active_strategy, active_custom_args, last_engine_error, split_tunnel_applied_mode } = next;
       uptime.publish(state === 'running' ? next.uptime_secs : 0);
       const prev = applied?.revision === statusRevision.current ? applied.status : undefined;
+      if (!prev || applied?.fresh !== fresh) {
+        setEngineConfirmed(fresh);
+        if (applied) applied.fresh = fresh;
+      }
       // A service reconnect can reveal a new process without a state event.
       if (prev && (prev.pid !== pid || prev.state !== state || prev.active_strategy !== active_strategy ||
         !!prev.active_custom_args !== !!active_custom_args)) {
@@ -767,7 +774,7 @@ const AppContent: React.FC = () => {
         prev.active_custom_args === active_custom_args && prev.last_engine_error === last_engine_error &&
         prev.split_tunnel_applied_mode === split_tunnel_applied_mode) return;
       const status = { state, pid, active_strategy, active_custom_args, last_engine_error, split_tunnel_applied_mode };
-      applied = { revision: statusRevision.current, status };
+      applied = { revision: statusRevision.current, status, fresh };
       setStatus(status);
     };
     // The 1.6.0 service still sends the old voice API result under the same
@@ -784,7 +791,7 @@ const AppContent: React.FC = () => {
         if (!privileges) acceptPrivileges(res);
         setConflicts(res.conflicts || []);
         if (!applied && initialRevision === statusRevision.current && !engineTransitionRef.current) {
-          acceptStatus(res.supervisor);
+          acceptStatus(res.supervisor, res.supervisor_fresh);
           if (res.diagnostics) setDiagnostics(res.diagnostics);
         }
       })
@@ -877,6 +884,7 @@ const AppContent: React.FC = () => {
     const unlistenStatePromise = listen<SupervisorState>("state-changed", (event) => {
       if (disposed) return;
       statusRevision.current++;
+      setEngineConfirmed(false);
       if (event.payload !== 'running') uptime.publish(0);
       setStatus(prev => prev.state === event.payload ? prev : { ...prev, state: event.payload });
       if (event.payload === 'starting' || event.payload === 'stopping') invalidateMetrics();
@@ -894,9 +902,13 @@ const AppContent: React.FC = () => {
         .then((res) => {
           if (disposed || document.hidden || revision !== statusRevision.current) return;
           acceptPrivileges(res);
-          acceptStatus(res.supervisor);
+          acceptStatus(res.supervisor, res.supervisor_fresh);
         })
-        .catch(() => {})
+        .catch(() => {
+          if (disposed || revision !== statusRevision.current || !applied?.fresh) return;
+          applied.fresh = false;
+          setEngineConfirmed(false);
+        })
         .finally(() => { polling = false; });
     };
     let scanning = false;
@@ -959,6 +971,7 @@ const AppContent: React.FC = () => {
     if (engineTransitionRef.current) return;
     engineTransitionRef.current = true;
     statusRevision.current++;
+    setEngineConfirmed(false);
     uptime.publish(0);
     setErrorAlert(null);
     setSuccessAlert(null);
@@ -993,6 +1006,7 @@ const AppContent: React.FC = () => {
     if (engineTransitionRef.current) return;
     engineTransitionRef.current = true;
     statusRevision.current++;
+    setEngineConfirmed(false);
     if (!opts?.expected) uptime.publish(0);
     if (!opts?.expected) setSelectedStrategyId(strategyId);
     setErrorAlert(null);
@@ -1063,6 +1077,7 @@ const AppContent: React.FC = () => {
     if (engineTransitionRef.current) return;
     engineTransitionRef.current = true;
     statusRevision.current++;
+    setEngineConfirmed(false);
     uptime.publish(0);
     setErrorAlert(null);
     setSuccessAlert(null);
@@ -1351,6 +1366,7 @@ const AppContent: React.FC = () => {
 
           <React.Suspense fallback={<div role="status" className="p-6 text-center text-ink3">…</div>}>
           <ExpertJump.Provider value={expertJump}>
+          <FeedbackEngine.Provider value={engineConfirmed ? status : null}>
           {activeTab === "dashboard" && (
             <DashboardView
               expertLayout={expertMode ? expertLayout : undefined}
@@ -1479,6 +1495,7 @@ engineDebug={engineDebug}
               updateInfo={updateInfo}
             />
           )}
+          </FeedbackEngine.Provider>
           </ExpertJump.Provider>
           </React.Suspense>
           </ErrorBoundary>

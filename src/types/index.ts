@@ -197,6 +197,7 @@ export interface SystemStatusResponse {
   is_elevated: boolean;
   admin_gate_applicable: boolean;
   supervisor: SupervisorStatus;
+  supervisor_fresh: boolean;
   diagnostics: DiagnosticsReport;
   binaries: ZapretBinaries | null;
   conflicts: ConflictItem[];
@@ -213,6 +214,7 @@ export interface SupervisorStatusResponse {
   is_elevated: boolean;
   admin_gate_applicable: boolean;
   supervisor: SupervisorStatus;
+  supervisor_fresh: boolean;
   engine_revision: number;
 }
 
