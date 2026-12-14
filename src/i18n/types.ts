@@ -285,7 +285,8 @@ export interface Translations {
     autoTuneCancel: string;
     autoTuneWinner: string;
     autoTuneEngineFailed: string;
-    autoTuneNoWinner: string;
+    autoTuneEmpty: string;
+    autoTuneUnmeasured: string;
     autoTuneApplyBest: string;
     autoTuneBusy: string;
     autoTuneCustom: string;

@@ -1,6 +1,6 @@
 import React, { useState, useCallback, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
-import { Sparkles, Zap, Loader2, X, HelpCircle } from "lucide-react";
+import { Sparkles, Zap, Loader2, X, HelpCircle, RotateCw } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   EngineSnapshot,
@@ -120,10 +120,13 @@ function compareScreenResults(a: StrategyScreenResult, b: StrategyScreenResult):
   );
 }
 
+function measured(result: StrategyScreenResult): boolean {
+  return result.engine_running && result.error == null;
+}
+
 function isViableScreen(r: StrategyScreenResult): boolean {
   return (
-    r.engine_running &&
-    r.error == null &&
+    measured(r) &&
     (r.youtube_status === "operational" || r.youtube_status === "degraded")
   );
 }
@@ -137,7 +140,7 @@ function selectFinalists(
 
 /** A perfect full score: all three probes Operational (2 points each). */
 function isPerfectProbeResult(res: StrategyProbeResult): boolean {
-  return res.score === 6 && res.engine_running;
+  return res.score === 6 && measured(res);
 }
 
 export interface UseAutoTuneOptions {
@@ -288,8 +291,9 @@ export function useAutoTune({
     }
 
     setIsAutoTuning(true);
-    setProbeResults([]);
-    setScreenResults([]);
+    setProbeResults(null);
+    setScreenResults(null);
+    setClassifierBusy(false);
     setIsAutoTuneModalOpen(true);
     const results: StrategyProbeResult[] = [];
     const screened: StrategyScreenResult[] = [];
@@ -361,8 +365,6 @@ export function useAutoTune({
           });
         }
       }
-      setScreenResults([...screened]);
-
       // Phase 2: full probes on the top-8 screened finalists, in ranked
       // order. Skipped on cancel, on abort, and when no candidate
       // survived the screen — in the last case the classifier hint below
@@ -391,7 +393,6 @@ export function useAutoTune({
             aborted = true;
             break;
           }
-          setProbeResults([...results]);
           if (res.error && res.error.includes("SVC_UNREACHABLE")) {
             // Linux: the engine lives in zapret2-svc and the GUI could
             // not reach it. Report the probe's own message, not the
@@ -425,7 +426,6 @@ export function useAutoTune({
             engine_running: false,
             error: formatErrorMessage(err),
           });
-          setProbeResults([...results]);
         }
       }
     } catch (err) {
@@ -453,7 +453,13 @@ export function useAutoTune({
         }
       }
       // Interrupted runs are not evidence of blocking or a valid winner.
-      if (aborted) setIsAutoTuneModalOpen(false);
+      if (aborted || autoTuneCancelRef.current) setIsAutoTuneModalOpen(false);
+      else {
+        // The results panel is hidden during the run. Publish once after
+        // restoration, retaining first-round errors if nobody qualified.
+        setScreenResults(screened);
+        setProbeResults(results);
+      }
       setIsAutoTuning(false);
       setAutoTuneProgress(null);
       autoTuneRunningRef.current = false;
@@ -466,22 +472,17 @@ export function useAutoTune({
     setIsAutoTuneModalOpen(false);
   }, []);
 
-  const sortedProbeResults = probeResults
-    ? [...probeResults]
-        .filter((r): r is StrategyProbeResult => r != null && typeof r === "object")
-        .sort(
-          (a, b) =>
-            b.score - a.score ||
-            (a.average_ping_ms ?? Number.MAX_SAFE_INTEGER) -
-              (b.average_ping_ms ?? Number.MAX_SAFE_INTEGER)
-        )
-    : [];
-  const autoTuneWinner =
-    sortedProbeResults.length > 0 &&
-    sortedProbeResults[0].score > 0 &&
-    sortedProbeResults[0].engine_running
-      ? sortedProbeResults[0]
-      : null;
+  const sortedProbeResults = React.useMemo(() => [...(probeResults ?? [])].sort((a, b) =>
+    Number(measured(b)) - Number(measured(a)) || b.score - a.score ||
+    (a.average_ping_ms ?? Number.MAX_SAFE_INTEGER) - (b.average_ping_ms ?? Number.MAX_SAFE_INTEGER)
+  ), [probeResults]);
+  const autoTuneWinner = sortedProbeResults.find(r => measured(r) && r.score > 0) ?? null;
+  const evidence = sortedProbeResults.length ? sortedProbeResults : screenResults;
+  const offerClassifier = shouldOfferClassifier(evidence, autoTuneWinner);
+  const rerun = () => {
+    setIsAutoTuneModalOpen(false);
+    void handleAutoTune();
+  };
 
   const autoTuneModal = (
     <>
@@ -490,7 +491,8 @@ export function useAutoTune({
       {isAutoTuneModalOpen && (isAutoTuning || probeResults) &&
         createPortal(
           <div className="fixed inset-0 z-50 flex bg-overlay backdrop-blur-md p-4 overflow-y-auto no-scrollbar modal-backdrop-enter">
-            <div className="m-auto w-full max-w-lg rounded-card border border-line bg-card p-5 shadow-2xl modal-panel-enter">
+            <div role="dialog" aria-modal="true" aria-label={t.diagnostics.autoTuneModalTitle}
+              className="m-auto min-w-0 w-full max-w-lg rounded-card border border-line bg-card p-5 shadow-2xl modal-panel-enter [overflow-wrap:anywhere]">
             <div className="flex items-center justify-between pb-3 border-b border-raise">
               <div className="flex items-center gap-2">
                 <Sparkles className="h-5 w-5 text-accent" />
@@ -498,6 +500,7 @@ export function useAutoTune({
               </div>
               <button
                 type="button"
+                aria-label={isAutoTuning ? t.diagnostics.autoTuneCancel : t.speedtest.closeBtn}
                 onClick={isAutoTuning ? handleCancelAutoTune : () => setIsAutoTuneModalOpen(false)}
                 className="rounded-control p-1 text-ink4 hover:text-ink hover:bg-raise transition-colors cursor-pointer"
               >
@@ -505,16 +508,15 @@ export function useAutoTune({
               </button>
             </div>
 
-            {isAutoTuning && autoTuneProgress ? (
+            {isAutoTuning ? (
               <div className="mt-4 space-y-3">
-                <div className="flex items-center gap-2 text-xs text-ink2">
-                  <Loader2 className="h-4 w-4 animate-spin text-accent" />
+                <div role="status" className="flex items-center gap-2 text-xs text-ink2">
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin text-accent" />
                   <span>
-                    {autoTuneProgress.phase === "screen"
-                      ? t.diagnostics.autoTuneScreening
-                      : t.diagnostics.autoTuneFinal}{" "}
-                    {autoTuneProgress.index}/{autoTuneProgress.total}:{" "}
-                    {autoTuneProgress.id}
+                    {autoTuneProgress ? <>
+                      {autoTuneProgress.phase === 'screen' ? t.diagnostics.autoTuneScreening : t.diagnostics.autoTuneFinal}{' '}
+                      {autoTuneProgress.index}/{autoTuneProgress.total}: {autoTuneProgress.id}
+                    </> : t.diagnostics.checking}
                   </span>
                 </div>
                 <label className="flex items-center gap-3 cursor-pointer">
@@ -554,7 +556,7 @@ export function useAutoTune({
                       onSelectAndStartStrategy(autoTuneWinner.strategy_id);
                       setIsAutoTuneModalOpen(false);
                     }}
-                    className="mt-3 flex items-center gap-1 rounded-control bg-emerald-600/30 border border-emerald-500/50 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-600/50 cursor-pointer transition-colors"
+                    className="mt-3 flex max-w-full items-center gap-1 rounded-control bg-emerald-600/30 border border-emerald-500/50 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-600/50 cursor-pointer transition-colors"
                   >
                     <Zap className="h-3 w-3" />
                     <span>
@@ -568,10 +570,7 @@ export function useAutoTune({
                     measured, and still nothing scored. When phase 2 was
                     skipped (total screen failure) the gate reads the
                     screened evidence instead of full results. */}
-                {shouldOfferClassifier(
-                  probeResults && probeResults.length > 0 ? probeResults : screenResults,
-                  autoTuneWinner
-                ) && (
+                {offerClassifier && (
                   <div className="mt-3 rounded-panel border border-raise bg-cardin/40 p-3">
                     <p className="text-xs text-ink2">{t.classifier.hintText}</p>
                     {classifierBusy && (
@@ -589,9 +588,19 @@ export function useAutoTune({
                 )}
 
                 <div className="mt-3 space-y-2 max-h-72 overflow-y-auto pr-1">
-                  {sortedProbeResults.length === 0 && (
-                    <p className="text-xs text-ink4">{t.diagnostics.autoTuneNoWinner}</p>
+                  {!autoTuneWinner && !offerClassifier && (
+                    <p className="text-xs text-ink3">{evidence?.length ? t.diagnostics.autoTuneUnmeasured : t.diagnostics.autoTuneEmpty}</p>
                   )}
+                  {!sortedProbeResults.length && screenResults?.map(res => (
+                    <div key={res.strategy_id} className="rounded-panel border border-raise bg-cardin/40 p-3 text-xs">
+                      <div className="font-semibold text-ink">{res.strategy_name}</div>
+                      {measured(res) ? (
+                        <div className="mt-1.5 flex items-center gap-1 text-ink4">
+                          YouTube <ProbeStatusBadge status={res.youtube_status} />
+                        </div>
+                      ) : <p className="mt-1.5 text-[11px] text-rose-400">{res.error || t.diagnostics.autoTuneEngineFailed}</p>}
+                    </div>
+                  ))}
                   {sortedProbeResults.map((res) => {
                     const isWinner = autoTuneWinner?.strategy_id === res.strategy_id;
                     return (
@@ -614,13 +623,13 @@ export function useAutoTune({
                               </span>
                             )}
                           </span>
-                          {res.average_ping_ms !== null && (
-                            <span className="font-mono text-[11px] text-accent">
+                          {measured(res) && res.average_ping_ms != null && (
+                            <span className="ml-2 shrink-0 font-mono text-[11px] text-accent">
                               ~{res.average_ping_ms} ms
                             </span>
                           )}
                         </div>
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                        {measured(res) ? <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
                           <span className="flex items-center gap-1 text-ink4">
                             YouTube <ProbeStatusBadge status={res.youtube_status} />
                           </span>
@@ -630,18 +639,12 @@ export function useAutoTune({
                           <span className="flex items-center gap-1 text-ink4">
                             {t.dashboard.svcVoice} <ProbeStatusBadge status={res.voice_status} />
                           </span>
-                        </div>
-                        {res.error && (
+                        </div> : (
                           <p className="mt-1.5 text-[11px] text-rose-400">
-                            {t.diagnostics.autoTuneEngineFailed}: {res.error}
+                            {res.error || t.diagnostics.autoTuneEngineFailed}
                           </p>
                         )}
-                        {!res.error && !res.engine_running && (
-                          <p className="mt-1.5 text-[11px] text-rose-400">
-                            {t.diagnostics.autoTuneEngineFailed}
-                          </p>
-                        )}
-                        {res.score > 0 && res.engine_running && onSelectAndStartStrategy && (
+                        {res.score > 0 && measured(res) && onSelectAndStartStrategy && (
                           <button
                             type="button"
                             onClick={() => {
@@ -659,7 +662,10 @@ export function useAutoTune({
                   })}
                 </div>
 
-                <div className="mt-4 flex justify-end">
+                <div className="mt-4 flex flex-wrap justify-end gap-2">
+                  <button type="button" onClick={rerun} className="t-btn t-btn-ghost">
+                    <RotateCw size={14} />{t.classifier.sniRerunBtn}
+                  </button>
                   <button
                     type="button"
                     onClick={() => setIsAutoTuneModalOpen(false)}
@@ -681,10 +687,7 @@ export function useAutoTune({
         request={classifierReq}
         onClose={() => setIsClassifierOpen(false)}
         onOpenStrategies={() => onNavigateTab?.("presets")}
-        onRerunAutoTune={() => {
-          setIsAutoTuneModalOpen(false);
-          handleAutoTune();
-        }}
+        onRerunAutoTune={rerun}
       />
     </>
   );
