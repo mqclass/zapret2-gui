@@ -19,11 +19,11 @@ use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use crate::engine::events::{EventSink, SinkSlot};
 use std::sync::atomic::{AtomicBool, Ordering};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::BufReader;
 use tokio::sync::mpsc::{channel, unbounded_channel, Receiver, Sender, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 
-use crate::engine::logger::FileLogger;
+use crate::engine::logger::{bounded_message, read_engine_line, FileLogger};
 use crate::platform::job_object::JobObject;
 use crate::platform::settings::AppSettings;
 use crate::platform::process::{
@@ -32,7 +32,7 @@ use crate::platform::process::{
     LuaStrategy, ZapretBinaries,
 };
 
-/// Maximum log capacity in RAM to ensure memory consumption stays well below 20 MB.
+/// At most 1,000 messages of up to 8 KiB each in the ring.
 pub(crate) const MAX_LOG_CAPACITY: usize = 1_000;
 
 /// Auto-hostlist file name inside the user lists directory. One file
@@ -566,7 +566,7 @@ impl Supervisor {
         let entry = LogEntry {
             timestamp: now,
             level: level.to_string(),
-            message: message.to_string(),
+            message: bounded_message(message),
             sequence: None,
         };
 
@@ -1346,8 +1346,9 @@ impl Supervisor {
         let file_logger_stdout = self.file_logger.clone();
         if let Some(stdout_stream) = stdout {
             tokio::spawn(async move {
-                let mut reader = BufReader::new(stdout_stream).lines();
-                while let Ok(Some(line)) = reader.next_line().await {
+                let mut reader = BufReader::new(stdout_stream);
+                let mut scratch = Vec::new();
+                while let Ok(Some(line)) = read_engine_line(&mut reader, &mut scratch).await {
                     file_logger_stdout.write_entry("ENGINE", &line);
                     let now = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
@@ -1372,8 +1373,9 @@ impl Supervisor {
         let windivert_in_use_error = in_use_error.clone();
         if let Some(stderr_stream) = stderr {
             tokio::spawn(async move {
-                let mut reader = BufReader::new(stderr_stream).lines();
-                while let Ok(Some(line)) = reader.next_line().await {
+                let mut reader = BufReader::new(stderr_stream);
+                let mut scratch = Vec::new();
+                while let Ok(Some(line)) = read_engine_line(&mut reader, &mut scratch).await {
                     // WinDivert open-filter failure: the driver could not be
                     // opened (held by another bypass tool, or its service
                     // registration is broken). The monitor task pairs this

@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use parking_lot::Mutex;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 
 /// Creation flag to spawn helper processes without a console window.
 #[cfg(windows)]
@@ -24,6 +25,54 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 /// Maximum log file size before rotation (5 MB).
 const MAX_LOG_SIZE_BYTES: u64 = 5 * 1024 * 1024;
+
+// Child output can use a Windows code page and can arrive without a newline.
+// Bound both the raw scratch buffer and the decoded message kept in the ring.
+const MAX_LINE_BYTES: usize = 8 * 1024;
+const TRUNCATED: &str = " … [truncated]";
+
+pub(super) fn bounded_message(text: &str) -> String {
+    if text.len() <= MAX_LINE_BYTES {
+        return text.to_owned();
+    }
+    let mut end = MAX_LINE_BYTES - TRUNCATED.len();
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{TRUNCATED}", &text[..end])
+}
+
+/// Drain the entire line even after reaching the cap. Otherwise the tail would
+/// be logged as a separate message and could hide the next real diagnostic.
+pub(super) async fn read_engine_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    scratch: &mut Vec<u8>,
+) -> std::io::Result<Option<String>> {
+    scratch.clear();
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            if scratch.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        let newline = chunk.iter().position(|&byte| byte == b'\n');
+        let len = newline.unwrap_or(chunk.len());
+        // One extra byte distinguishes an exact fit followed by CRLF from
+        // truncation. Keep another so a discarded tail cannot look like CRLF.
+        let keep = len.min(MAX_LINE_BYTES + 2 - scratch.len());
+        scratch.extend_from_slice(&chunk[..keep]);
+        reader.consume(len + usize::from(newline.is_some()));
+        if newline.is_some() {
+            if scratch.last() == Some(&b'\r') {
+                scratch.pop();
+            }
+            break;
+        }
+    }
+    Ok(Some(bounded_message(&String::from_utf8_lossy(scratch))))
+}
 
 /// Central file logger singleton for the supervisor.
 pub struct FileLogger {
@@ -321,6 +370,29 @@ impl Drop for FileLogger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn engine_log_survives_invalid_bytes_and_drains_oversized_lines() {
+        let mut data = b"bad\xffbyte\r\n\n".to_vec();
+        data.extend_from_slice("я".repeat(MAX_LINE_BYTES / 2).as_bytes());
+        data.extend_from_slice(b"\r\n");
+        data.extend_from_slice("京".repeat(100_000).as_bytes());
+        data.extend_from_slice(b"\nnext error\nlast line");
+        let mut reader = tokio::io::BufReader::with_capacity(37, data.as_slice());
+        let mut scratch = Vec::new();
+        for expected in ["bad�byte", ""] {
+            assert_eq!(read_engine_line(&mut reader, &mut scratch).await.unwrap().as_deref(), Some(expected));
+        }
+        let exact = read_engine_line(&mut reader, &mut scratch).await.unwrap().unwrap();
+        assert_eq!(exact, "я".repeat(MAX_LINE_BYTES / 2));
+        let long = read_engine_line(&mut reader, &mut scratch).await.unwrap().unwrap();
+        assert!(long.len() <= MAX_LINE_BYTES && long.ends_with(TRUNCATED));
+        assert!(!long.contains('�'));
+        assert!(scratch.len() <= MAX_LINE_BYTES + 2);
+        for expected in [Some("next error"), Some("last line"), None] {
+            assert_eq!(read_engine_line(&mut reader, &mut scratch).await.unwrap().as_deref(), expected);
+        }
+    }
 
     #[tokio::test]
     async fn buffered_log_is_flushed_after_a_write_without_an_idle_poll() {
