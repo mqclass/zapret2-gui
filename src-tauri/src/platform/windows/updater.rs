@@ -167,20 +167,22 @@ fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
-/// Parses `1.0.10` / `v1.0.10` style tags into a comparable tuple.
-/// Returns `None` for non-semver tags (caller treats those as "no update").
-fn parse_semver(tag: &str) -> Option<(u64, u64, u64)> {
-    let t = tag.trim().trim_start_matches(|c| c == 'v' || c == 'V');
-    let mut parts = t.split('.');
-    let major = parts.next()?.trim().parse::<u64>().ok()?;
-    let minor = parts.next().unwrap_or("0").trim().parse::<u64>().ok()?;
-    // The patch component may carry a pre-release/build suffix ("10-rc1").
-    let patch_raw = parts.next().unwrap_or("0").trim();
-    let digits_end = patch_raw
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(patch_raw.len());
-    let patch = patch_raw[..digits_end].parse::<u64>().ok()?;
-    Some((major, minor, patch))
+/// Accept GitHub's `v` prefix and legacy short tags such as `v2.1`.
+fn parse_semver(tag: &str) -> Option<semver::Version> {
+    let tag = tag.trim();
+    let raw = tag.strip_prefix(['v', 'V']).unwrap_or(tag);
+    if raw.matches('.').count() == 1 && raw.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return semver::Version::parse(&format!("{raw}.0")).ok();
+    }
+    semver::Version::parse(raw).ok()
+}
+
+/// Apply the same stable-channel rule at check, download and install time.
+fn newer_stable_release(current: &str, tag: &str) -> bool {
+    match (parse_semver(current), parse_semver(tag)) {
+        (Some(cur), Some(next)) => next.pre.is_empty() && next.cmp_precedence(&cur).is_gt(),
+        _ => false,
+    }
 }
 
 fn build_client() -> Result<reqwest::Client, String> {
@@ -334,12 +336,7 @@ pub async fn check_for_updates() -> Result<UpdateInfo, String> {
     let latest = release.tag_name.trim().to_string();
     // `/releases/latest` never returns prereleases, but gate explicitly:
     // a prerelease must never be auto-offered even if the API ever changes.
-    let update_available = !release.prerelease
-        && match (parse_semver(&current), parse_semver(&latest)) {
-            (Some(cur), Some(lat)) => lat > cur,
-            // Non-semver tag (e.g. "nightly"): never auto-offer, never error.
-            _ => false,
-        };
+    let update_available = !release.prerelease && newer_stable_release(&current, &latest);
 
     let (asset_name, asset_size) = find_asset(&release, &latest)
         .map(|a| (a.name.clone(), a.size))
@@ -491,6 +488,9 @@ pub async fn download_update(app: AppHandle) -> Result<PathBuf, String> {
         }
     }
 
+    if release.prerelease || !newer_stable_release(env!("CARGO_PKG_VERSION"), &tag) {
+        return Err(format!("RELEASE_CHANGED: {tag} is not a newer stable release"));
+    }
     let asset = find_asset(&release, &tag)
         .ok_or_else(|| format!("Release {tag} has no Windows x64 zip asset"))?;
     let expected_hex = asset
@@ -905,15 +905,12 @@ pub fn install_update(
     // Defense in depth: never install a version that is not newer than the
     // running one, no matter what the frontend claims.
     let current = env!("CARGO_PKG_VERSION");
-    match (parse_semver(current), parse_semver(&staged.tag)) {
-        (Some(cur), Some(lat)) if lat > cur => {}
-        _ => {
-            discard_staged(&staged);
-            return Err(format!(
-                "STAGED_VERSION_INVALID: staged version {} is not newer than the running {}",
-                staged.tag, current
-            ));
-        }
+    if !newer_stable_release(current, &staged.tag) {
+        discard_staged(&staged);
+        return Err(format!(
+            "STAGED_VERSION_INVALID: staged version {} is not a newer stable release than {}",
+            staged.tag, current
+        ));
     }
 
     // Re-hash the zip: the %TEMP% tree is untrusted between download and
@@ -1223,10 +1220,21 @@ mod tests {
 
     #[test]
     fn semver_parses_v_prefixed_tags() {
-        assert_eq!(parse_semver("v1.0.10"), Some((1, 0, 10)));
-        assert_eq!(parse_semver("1.0.10"), Some((1, 0, 10)));
-        assert_eq!(parse_semver("v2.1"), Some((2, 1, 0)));
-        assert_eq!(parse_semver("v1.0.10-rc1"), Some((1, 0, 10)));
+        assert_eq!(parse_semver("v1.0.10"), Some(semver::Version::new(1, 0, 10)));
+        assert_eq!(parse_semver("1.0.10"), Some(semver::Version::new(1, 0, 10)));
+        assert_eq!(parse_semver("v2.1"), Some(semver::Version::new(2, 1, 0)));
+        assert_eq!(parse_semver("v1.0.10-rc1").unwrap().pre.as_str(), "rc1");
+    }
+
+    #[test]
+    fn beta_can_upgrade_to_stable_without_offering_test_builds_or_downgrades() {
+        use super::newer_stable_release;
+        assert!(newer_stable_release("1.7.0-beta.1", "v1.7.0"));
+        assert!(!newer_stable_release("1.7.0-beta.1", "v1.6.0"));
+        assert!(!newer_stable_release("1.6.0", "v1.7.0-beta.1"));
+        assert!(!newer_stable_release("1.7.0-beta.1", "v1.7.0-beta.2"));
+        assert!(!newer_stable_release("1.7.0", "v1.7.0+build.2"));
+        assert!(!newer_stable_release("1.7.0", "v1.8.0beta"));
     }
 
     #[test]

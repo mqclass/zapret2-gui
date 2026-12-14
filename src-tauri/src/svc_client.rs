@@ -800,38 +800,12 @@ pub fn spawn_svc_detached(path: &PathBuf) -> io::Result<()> {
     }
 }
 
-/// Parsed `major.minor.patch` application version, for numeric comparison.
-/// No semver crate in the manifest — this is ~20 lines by hand, and the
-/// only versions it ever sees are crate versions (`1.4.0`, `1.5.0`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Keep the service protocol's three u32 fields (including legacy leading
+/// zeros) and order prereleases numerically, e.g. beta.2 before beta.10.
 #[allow(dead_code)]
-struct AppVersion {
-    major: u32,
-    minor: u32,
-    patch: u32,
-    /// True when the version carried a `-suffix` or `+suffix`. Strict
-    /// semver ignores build metadata (`+build`) for precedence; we
-    /// treat any suffix as a pre-release, so a suffixed build precedes
-    /// the bare release of the same core.
-    prerelease: bool,
-}
-
-/// Parses `major.minor.patch` with an optional `-suffix`/`+suffix`.
-/// Strict on purpose: anything else (missing component, a fourth
-/// component, a non-numeric part, empty input) is `None`, and an
-/// unparseable svc version is treated as stale — failing toward the
-/// restart is safe, because the restart replaces the odd binary with
-/// this GUI's own shipped one.
-#[allow(dead_code)]
-fn parse_app_version(s: &str) -> Option<AppVersion> {
+fn parse_app_version(s: &str) -> Option<semver::Version> {
     let s = s.trim();
-    if s.is_empty() {
-        return None;
-    }
-    let (core, prerelease) = match s.find(|c| c == '-' || c == '+') {
-        Some(i) => (&s[..i], true),
-        None => (s, false),
-    };
+    let (core, suffix) = s.split_at(s.find(['-', '+']).unwrap_or(s.len()));
     let mut it = core.split('.');
     let major: u32 = it.next()?.parse().ok()?;
     let minor: u32 = it.next()?.parse().ok()?;
@@ -839,28 +813,7 @@ fn parse_app_version(s: &str) -> Option<AppVersion> {
     if it.next().is_some() {
         return None;
     }
-    Some(AppVersion {
-        major,
-        minor,
-        patch,
-        prerelease,
-    })
-}
-
-/// Semver-order comparison: numeric core first; on equal cores a
-/// pre-release build precedes the bare release. Suffix *contents* are
-/// not compared (`rc1` vs `rc2` counts as equal) — shipped versions
-/// never carry suffixes, and dev builds are not worth arbitrating.
-#[allow(dead_code)]
-fn cmp_app_version(a: AppVersion, b: AppVersion) -> std::cmp::Ordering {
-    use std::cmp::Ordering::*;
-    (a.major, a.minor, a.patch)
-        .cmp(&(b.major, b.minor, b.patch))
-        .then_with(|| match (a.prerelease, b.prerelease) {
-            (true, false) => Less,
-            (false, true) => Greater,
-            _ => Equal,
-        })
+    semver::Version::parse(&format!("{major}.{minor}.{patch}{suffix}")).ok()
 }
 
 /// True when the svc behind `svc_version` must be replaced by this GUI's
@@ -878,7 +831,7 @@ pub fn svc_is_stale(svc_version: &str, gui_version: &str) -> bool {
         parse_app_version(svc_version),
         parse_app_version(gui_version),
     ) {
-        (Some(svc), Some(gui)) => cmp_app_version(svc, gui) == std::cmp::Ordering::Less,
+        (Some(svc), Some(gui)) => svc.cmp_precedence(&gui).is_lt(),
         (None, _) => true,
         (Some(_), None) => false,
     }
@@ -1347,11 +1300,13 @@ mod tests {
         // Semver: 1.5.0-rc1 < 1.5.0, so an rc svc is stale under a
         // release GUI; a release svc is never stale under an rc GUI.
         assert!(svc_is_stale("1.5.0-rc1", "1.5.0"));
-        assert!(svc_is_stale("1.5.0+build", "1.5.0"));
+        assert!(!svc_is_stale("1.5.0+build", "1.5.0"));
         assert!(!svc_is_stale("1.5.0", "1.5.0-rc1"));
-        // Suffix contents are not compared: two suffixed builds with
-        // equal cores count as equal.
-        assert!(!svc_is_stale("1.5.0-rc1", "1.5.0-rc2"));
+        assert!(svc_is_stale("1.5.0-rc1", "1.5.0-rc2"));
+        assert!(svc_is_stale("1.6.0", "1.7.0-beta.1"));
+        assert!(!svc_is_stale("1.7.0-beta.1", "1.7.0-beta.1"));
+        assert!(svc_is_stale("1.7.0-beta.2", "1.7.0-beta.10"));
+        assert!(!svc_is_stale("1.7.0-beta.10", "1.7.0-beta.2"));
         // The numeric core still decides first.
         assert!(svc_is_stale("1.4.0-rc1", "1.5.0"));
         assert!(!svc_is_stale("1.6.0-rc1", "1.5.0"));
@@ -1372,7 +1327,7 @@ mod tests {
         // against a tiny GUI version.
         assert!(svc_is_stale("4294967296.0.0", "1.5.0"));
         assert!(svc_is_stale("4294967296.0.0", "0.0.1"));
-        // An empty suffix still counts as a pre-release marker.
+        // An empty suffix is invalid, so the service is stale.
         assert!(svc_is_stale("1.4.0-", "1.4.0"));
     }
 

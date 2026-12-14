@@ -3,7 +3,7 @@ import { Translations } from "./types";
 export const en: Translations = {
   header: {
     title: "zapret2",
-    version: "v1.6.1",
+    version: "v1.7.0-beta.1",
     subtitle: "Windows WFP & WinDivert Bypass Service",
     adminReady: "Administrator (WFP Ready)",
     adminRequired: "Admin Rights Needed (Click)",
