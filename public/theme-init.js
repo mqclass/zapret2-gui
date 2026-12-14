@@ -4,7 +4,7 @@
 // Content-Security-Policy without 'unsafe-inline'. Mirrors utils/theme.ts.)
 try {
   var t = localStorage.getItem("zapret2.theme");
-  var ok = ["dawn", "dusk", "aurora", "ocean", "sakura", "graphite"];
+  var ok = ["dawn", "dusk", "aurora", "ocean", "sakura", "graphite", "mist", "daylight"];
   document.documentElement.dataset.theme = ok.indexOf(t) >= 0 ? t : "dawn";
 } catch (e) {
   document.documentElement.dataset.theme = "dawn";

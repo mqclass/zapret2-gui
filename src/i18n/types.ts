@@ -645,6 +645,10 @@ export interface Translations {
     sakuraDesc: string;
     graphite: string;
     graphiteDesc: string;
+    mist: string;
+    mistDesc: string;
+    daylight: string;
+    daylightDesc: string;
     statusOn: string;
     statusOff: string;
     statusBusy: string;

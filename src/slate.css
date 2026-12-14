@@ -1,5 +1,5 @@
 /* Optional desktop layout. Accent tokens stay under the user's control. */
-:root[data-design="v2"] {
+:root[data-design="v2"]:not([data-theme="mist"], [data-theme="daylight"]) {
   --c-app: 13 19 30;
   --c-sidebar: 16 24 38;
   --c-card: 27 38 55;
@@ -11,7 +11,9 @@
   --c-ink2: 214 226 246;
   --c-ink3: 178 198 223;
   --c-ink4: 150 171 201;
-  --c-ink5: 111 133 164;
+  --c-ink5: 142 163 191;
+}
+:root[data-design="v2"] {
   --r-card: 12px;
   --r-panel: 9px;
   --r-control: 7px;

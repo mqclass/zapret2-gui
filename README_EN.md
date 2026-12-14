@@ -92,10 +92,10 @@ In **1.7.0-beta.1**, you can add up to eight of your own Workers compatible with
 
 In the [dev branch](https://github.com/mqclass/zapret2-gui/tree/dev), the sun doubles as the start button. In Expert mode, you can reorder or hide dashboard sections and choose which services to plot. Telegram has a dedicated tab, and each service card lets you prepare feedback.
 
-Open **Settings → Theme** to choose one of six themes or preview the Slate design. You can adjust the accent color independently. The interface supports English, Russian and Ukrainian.
+Open **Settings → Theme** to choose from six dark themes and two light ones, Mist and Daylight. You can also preview the Slate design and adjust the accent color independently. The interface supports English, Russian and Ukrainian.
 
 <p align="center">
-  <img src="assets/themes-en.png" width="820" alt="Six beta themes including Dawn, Dusk, Aurora, Deep, Sakura and Graphite" />
+  <img src="assets/themes-en.png" width="820" alt="Beta themes including Dawn, Dusk, Aurora, Deep, Sakura, Graphite, Mist and Daylight" />
 </p>
 
 To try the beta, choose a successful [dev build](https://github.com/mqclass/zapret2-gui/actions/workflows/build.yml?query=branch%3Adev) and download the Windows archive under **Artifacts**. GitHub requires sign-in. Extract the beta into a separate folder and quit the running version from the tray before switching.

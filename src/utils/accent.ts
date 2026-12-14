@@ -173,21 +173,41 @@ export function applyAccent(fillHex: string | null): boolean {
   const preset = ACCENT_PRESETS.find(
     (p) => p.fill.toLowerCase() === fillHex.toLowerCase()
   );
-  const accent = preset ? hexToRgb(preset.accent)! : lighten(fill, 0.28);
-  const soft = preset?.soft
+  const light = root.dataset.theme === 'mist' || root.dataset.theme === 'daylight';
+  // Preserve the exact picked fill, but bound the luminance of foregrounds
+  // even for white-on-daylight and black-on-graphite custom colors.
+  const readable = (color: Rgb) => {
+    const {h, s, l} = rgbToHsl(color);
+    if (light && luminance(color) > .084) {
+      let low = 0, high = l;
+      for (let i = 0; i < 9; i++) {
+        const mid = (low + high) / 2;
+        if (luminance(hslToRgb(h, s, mid)) > .084) high = mid;
+        else low = mid;
+      }
+      return hslToRgb(h, s, low);
+    }
+    if (!light && luminance(color) < .29) return lighten(color, .56);
+    return color;
+  };
+  const accent = readable(preset ? hexToRgb(preset.accent)! : lighten(fill, 0.28));
+  const soft = readable(preset?.soft
     ? hexToRgb(preset.soft)!
-    : lighten(fill, 0.55);
+    : lighten(fill, 0.55));
+  const darkText = luminance(fill) > .179;
   const contrast: Rgb =
-    luminance(fill) > 0.35 ? { r: 0, g: 0, b: 0 } : { r: 255, g: 255, b: 255 };
+    darkText ? { r: 0, g: 0, b: 0 } : { r: 255, g: 255, b: 255 };
   const accent2 = preset?.accent2
     ? hexToRgb(preset.accent2)!
     : rotateHue(fill, 40);
   root.style.setProperty("--c-accent", triplet(accent));
   root.style.setProperty("--c-accent-soft", triplet(soft));
   root.style.setProperty("--c-accent-fill", triplet(fill));
-  root.style.setProperty("--c-accent-fill-hover", triplet(accent));
+  root.style.setProperty("--c-accent-fill-hover", triplet(darkText ? lighten(fill, .15) : {
+    r: fill.r * .85, g: fill.g * .85, b: fill.b * .85,
+  }));
   root.style.setProperty("--c-accent-contrast", triplet(contrast));
-  root.style.setProperty("--c-accent-wash", rgba(fill, 0.18));
+  root.style.setProperty("--c-accent-wash", light ? rgba(accent, .08) : rgba(fill, .18));
   root.style.setProperty("--c-accent-line", rgba(accent, 0.38));
   root.style.setProperty("--c-accent2", triplet(accent2));
   root.style.setProperty(

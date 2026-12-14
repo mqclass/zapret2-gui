@@ -282,7 +282,7 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
                 onStartStrategy(strat.id);
               }}
               disabled={disabled || isTransitioning}
-              className="shrink-0 rounded-panel bg-accent-fill hover:bg-accent text-ink px-2.5 py-0.5 text-[11px] font-bold transition-all cursor-pointer disabled:opacity-50"
+              className="shrink-0 rounded-panel bg-accent-fill hover:bg-accent-fill-hover text-accent-contrast px-2.5 py-0.5 text-[11px] font-bold transition-all cursor-pointer disabled:opacity-50"
             >
               {isStartingThis ? t.controls.starting : t.strategies.cardSwitch}
             </button>
@@ -296,7 +296,7 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
               disabled={disabled || isTransitioning}
               className={`shrink-0 rounded-panel px-2.5 py-0.5 text-[11px] font-bold transition-all cursor-pointer disabled:opacity-50 ${
                 isSelected
-                  ? "bg-accent-fill hover:bg-accent text-ink"
+                  ? "bg-accent-fill hover:bg-accent-fill-hover text-accent-contrast"
                   : "bg-raise hover:bg-hovert text-ink2 border border-line"
               }`}
             >

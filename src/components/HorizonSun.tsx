@@ -68,8 +68,8 @@ export const HorizonSun: React.FC<HorizonSunProps> = ({ on, busy, disabled, labe
       <svg aria-hidden width={W} height={H} viewBox={`0 0 ${W} ${H}`} className="absolute top-0 left-1/2 -translate-x-1/2 max-w-none overflow-visible pointer-events-none">
         <defs>
           <linearGradient id="sun-fill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" style={{ stopColor: "rgb(var(--sun-1))" }} />
-            <stop offset="70%" style={{ stopColor: "rgb(var(--sun-2))" }} />
+            <stop offset="0%" style={{ stopColor: "rgb(var(--disc-1, var(--sun-1)))" }} />
+            <stop offset="70%" style={{ stopColor: "rgb(var(--disc-2, var(--sun-2)))" }} />
             <stop offset="100%" style={{ stopColor: "rgb(var(--sun-3))" }} />
           </linearGradient>
           <clipPath id="sky-clip">

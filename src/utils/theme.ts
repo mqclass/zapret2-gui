@@ -12,7 +12,7 @@
  */
 import { createContext, useContext } from "react";
 
-export type ThemeId = "dawn" | "dusk" | "aurora" | "ocean" | "sakura" | "graphite";
+export type ThemeId = "dawn" | "dusk" | "aurora" | "ocean" | "sakura" | "graphite" | "mist" | "daylight";
 
 export interface ThemeDef {
   id: ThemeId;
@@ -29,6 +29,8 @@ export const THEMES: ThemeDef[] = [
   { id: "ocean", fill: "#0EA5E9", preview: { bg: "#03060b", sky: "#0a2140", sun: ["#e0f2fe", "#38bdf8", "#2563eb"] } },
   { id: "sakura", fill: "#EC4899", preview: { bg: "#080507", sky: "#3a0f24", sun: ["#ffe4e6", "#f9a8d4", "#db2777"] } },
   { id: "graphite", fill: "#E5E5E5", preview: { bg: "#050505", sky: "#1c1c1c", sun: ["#ffffff", "#d4d4d4", "#737373"] } },
+  { id: "mist", fill: "#245577", preview: { bg: "#d9e1e8", sky: "#aec9da", sun: ["#fff7d1", "#ffb761", "#dc693e"] } },
+  { id: "daylight", fill: "#9D3D0B", preview: { bg: "#fbf7ef", sky: "#f6cdaa", sun: ["#fff6aa", "#ff9b35", "#dd4a21"] } },
 ];
 
 export const DEFAULT_THEME: ThemeId = "dawn";

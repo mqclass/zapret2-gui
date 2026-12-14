@@ -3,7 +3,7 @@ import { useI18n } from "../i18n";
 import { THEMES, useTheme } from "../utils/theme";
 import { ThemeSwatch } from "./ThemeSwatch";
 
-/** Settings card: the six themes as small sunrise landscapes. */
+/** Settings card with small sunrise landscapes. */
 export const ThemePicker: React.FC<{ className?: string; style?: React.CSSProperties }> = ({
   className = "",
   style,

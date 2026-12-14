@@ -5,8 +5,8 @@
 /* ═══════════════════════════════════════════════════════════════════
    zapret2-gui design system.
 
-   Six dark themes on <html data-theme="…">: dawn (default, «Рассвет»),
-   dusk, aurora, ocean, sakura, graphite. A theme only sets base RGB
+   Six dark and two light themes on <html data-theme="…">.
+   A theme sets base RGB
    triplets; everything derived (washes, lines, glows) is computed from
    them below, so a theme is ~25 numbers and every screen follows.
 
@@ -38,7 +38,7 @@
   --c-accent-soft: 253 186 116;
   --c-accent-fill: 234 88 12;
   --c-accent-fill-hover: 249 115 22;
-  --c-accent-contrast: 255 255 255;
+  --c-accent-contrast: 0 0 0;
   --c-accent2: 226 52 42;
 
   /* the sun: core → body → rim */
@@ -65,7 +65,7 @@
   --c-accent-soft: 233 213 255;
   --c-accent-fill: 168 85 247;
   --c-accent-fill-hover: 192 132 252;
-  --c-accent-contrast: 255 255 255;
+  --c-accent-contrast: 0 0 0;
   --c-accent2: 236 72 153;
   --sun-1: 251 207 232;
   --sun-2: 192 132 252;
@@ -137,7 +137,7 @@
   --c-accent-soft: 251 207 232;
   --c-accent-fill: 236 72 153;
   --c-accent-fill-hover: 244 114 182;
-  --c-accent-contrast: 255 255 255;
+  --c-accent-contrast: 0 0 0;
   --c-accent2: 251 146 60;
   --sun-1: 255 228 230;
   --sun-2: 249 168 212;
@@ -209,6 +209,79 @@
   --shadow-glow: none;
 
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* The light palettes keep the sunrise independent of foreground ink. */
+[data-theme="mist"] {
+  --c-app: 217 225 232;
+  --c-sidebar: 231 237 242;
+  --c-card: 244 248 251;
+  --c-cardin: 229 237 244;
+  --c-raise: 252 253 255;
+  --c-hovert: 213 226 236;
+  --c-ink: 18 36 51;
+  --c-ink2: 33 52 69;
+  --c-ink3: 45 65 83;
+  --c-ink4: 56 76 94;
+  --c-ink5: 65 83 101;
+  --sun-1: 18 55 82;
+  --sun-2: 30 76 108;
+  --c-accent-fill: 36 85 119;
+  --c-accent2: 48 78 122;
+  --sky: 174 201 218;
+  --disc-1: 255 247 209;
+  --disc-2: 255 183 97;
+  --sun-3: 220 105 62;
+}
+[data-theme="daylight"] {
+  --c-app: 251 247 239;
+  --c-sidebar: 247 241 231;
+  --c-card: 255 254 251;
+  --c-cardin: 250 244 234;
+  --c-raise: 255 255 255;
+  --c-hovert: 239 230 215;
+  --c-ink: 44 32 24;
+  --c-ink2: 66 48 37;
+  --c-ink3: 85 66 53;
+  --c-ink4: 97 78 64;
+  --c-ink5: 107 88 73;
+  --sun-1: 108 41 8;
+  --sun-2: 140 51 8;
+  --c-accent-fill: 157 61 11;
+  --c-accent2: 157 43 31;
+  --sky: 246 205 170;
+  --disc-1: 255 246 170;
+  --disc-2: 255 155 53;
+  --sun-3: 221 74 33;
+}
+:root:is([data-theme="mist"], [data-theme="daylight"]) {
+  color-scheme: light;
+  --c-line: var(--c-ink);
+  --c-linestrong: var(--c-ink);
+  --line-alpha: .16;
+  --line-strong-alpha: .29;
+  --c-accent: var(--sun-2);
+  --c-accent-soft: var(--sun-1);
+  --c-accent-fill-hover: var(--sun-1);
+  --c-accent-contrast: 255 255 255;
+  --c-danger-fill: 164 27 45;
+  --c-danger-fill-hover: 133 21 37;
+  --c-overlay: rgb(23 28 34 / .42);
+  --shadow-pop: 0 16px 48px -16px rgb(20 24 32 / .32);
+  --status-good: 6 88 64;
+  --status-slow: 117 62 0;
+  --status-bad: 149 24 46;
+}
+/* Existing feedback and log badges use Tailwind's pastel text utilities. */
+:is([data-theme="mist"], [data-theme="daylight"]) {
+  & :is([class*="text-rose-"], [class*="text-red-"]) { color: rgb(var(--status-bad)); }
+  & [class*="text-amber-"] { color: rgb(var(--status-slow)); }
+  & [class*="text-emerald-"] { color: rgb(var(--status-good)); }
+  & [class*="text-sky-"] { color: #075075; }
+  & :is([class*="text-purple-"], [class*="text-violet-"], [class*="text-indigo-"], [class*="text-fuchsia-"]) { color: #503589; }
+  & .sun-power { stroke: rgb(var(--c-ink)); }
+  & .horizon-sky { --sun-2: var(--disc-2); }
+  & .sun-switch:focus-visible::after { outline-color: rgb(var(--c-ink)); }
 }
 
 @layer base {
@@ -614,9 +687,12 @@
     border-color: rgb(var(--c-line) / var(--line-alpha));
   }
   .theme-picker { container-type: inline-size; }
-  .theme-options { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-  @container (max-width: 550px) {
-    .theme-options { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .theme-options { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  @container (min-width: 950px) {
+    .theme-options { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+  }
+  @container (max-width: 410px) {
+    .theme-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 
   /* ══ Empty state ═══════════════════════════════════════ */

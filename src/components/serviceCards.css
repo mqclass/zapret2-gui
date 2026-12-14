@@ -35,9 +35,9 @@
 .service-value small { margin-left: 5px; font-size: 11px; color: rgb(var(--c-ink3)); letter-spacing: 0; }
 .service-status { font-size: 11.5px; margin-top: 4px; color: rgb(var(--status)); }
 .service-status::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.service-card[data-status=operational] { --status: 112 221 178; }
-.service-card[data-status=degraded] { --status: 251 193 103; }
-.service-card[data-status=blocked] { --status: 252 147 157; }
+.service-card[data-status=operational] { --status: var(--status-good, 112 221 178); }
+.service-card[data-status=degraded] { --status: var(--status-slow, 251 193 103); }
+.service-card[data-status=blocked] { --status: var(--status-bad, 252 147 157); }
 .service-card[data-status=blocked] .service-value { color: rgb(var(--c-ink4)); }
 .service-card .sparkline { margin-top: 6px; width: 100%; height: 22px; color: rgb(var(--sun-2)); }
 .service-card:is([data-status=checking],[data-status=blocked]) .sparkline { color: rgb(var(--c-ink4)); }
