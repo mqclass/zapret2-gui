@@ -7,11 +7,45 @@ pub fn background_launch(mut args: impl Iterator<Item = String>) -> bool {
     args.any(|a| a == "--minimized" || a == "--autostart")
 }
 
+// WebView2 keeps the target until explicitly changed. Let the hidden renderer
+// trim memory while the watchdog and in-flight work can still run scripts.
+#[cfg(windows)]
+pub fn set_view_visible(view: &tauri::Webview, visible: bool) -> tauri::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW as LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL as NORMAL,
+    };
+    use windows_core::Interface;
+
+    if visible {
+        view.show()?;
+    } else {
+        view.hide()?;
+    }
+    // SAFETY: Tauri runs this callback on the WebView's owning thread. Read
+    // current visibility there so a late callback cannot undo a quick restore.
+    // Older runtimes may lack _19. Visibility must still work in that case.
+    let _ = view.with_webview(|platform| unsafe {
+        let controller = platform.controller();
+        let mut shown = windows_core::BOOL::default();
+        if controller.IsVisible(&mut shown).is_err() {
+            return;
+        }
+        if let Ok(core) = controller
+            .CoreWebView2()
+            .and_then(|v| v.cast::<ICoreWebView2_19>())
+        {
+            let _ = core.SetMemoryUsageTargetLevel(if shown.as_bool() { NORMAL } else { LOW });
+        }
+    });
+    Ok(())
+}
+
 pub fn show(window: &WebviewWindow) {
     let _ = window.show();
     let _ = window.unminimize();
     #[cfg(windows)]
-    let _ = window.as_ref().show();
+    let _ = set_view_visible(window.as_ref(), true);
     let _ = window.set_focus();
 }
 
@@ -20,7 +54,7 @@ pub fn show(window: &WebviewWindow) {
 pub fn hide(window: &WebviewWindow) -> tauri::Result<()> {
     window.hide()?;
     #[cfg(windows)]
-    window.as_ref().hide()?;
+    set_view_visible(window.as_ref(), false)?;
     Ok(())
 }
 
@@ -41,14 +75,16 @@ pub fn track_minimize(window: &WebviewWindow) {
             return;
         }
         let parent = view.window();
-        let Ok(now) = parent.is_minimized() else { return };
+        let Ok(now) = parent.is_minimized() else {
+            return;
+        };
         if minimized.swap(now, Ordering::Relaxed) == now {
             return;
         }
         if now {
-            let _ = view.hide();
+            let _ = set_view_visible(&view, false);
         } else if parent.is_visible().unwrap_or(false) {
-            let _ = view.show();
+            let _ = set_view_visible(&view, true);
         }
     });
 }

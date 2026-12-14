@@ -92,6 +92,23 @@ pub struct CachedBinaries {
     pub resolved_at: Option<Instant>,
 }
 
+fn cached_binaries(cache: &parking_lot::RwLock<CachedBinaries>) -> Option<ZapretBinaries> {
+    {
+        let guard = cache.read();
+        if let (Some(binaries), Some(at)) = (&guard.resolved, guard.resolved_at) {
+            if at.elapsed() < BINARIES_CACHE_TTL {
+                return Some(binaries.clone());
+            }
+        }
+    }
+    let resolved = resolve_binaries().ok();
+    *cache.write() = CachedBinaries {
+        resolved: resolved.clone(),
+        resolved_at: Some(Instant::now()),
+    };
+    resolved
+}
+
 /// Retrieves the complete status snapshot of the application.
 #[tauri::command]
 pub async fn get_system_status(state: State<'_, AppState>) -> Result<SystemStatusResponse, String> {
@@ -100,28 +117,15 @@ pub async fn get_system_status(state: State<'_, AppState>) -> Result<SystemStatu
     let (supervisor, supervisor_fresh) = backend.status_with_freshness().await;
     let diag = state.diagnostics.get_report();
 
-    // Cache resolved binaries in memory to eliminate repeated disk traversals,
-    // re-resolving when the cache entry is older than BINARIES_CACHE_TTL.
-    let binaries = {
-        let guard = state.cached_binaries.read();
-        let fresh = match (&guard.resolved, guard.resolved_at) {
-            (Some(b), Some(at)) if at.elapsed() < BINARIES_CACHE_TTL => Some(b.clone()),
-            _ => None,
-        };
-        if let Some(b) = fresh {
-            Some(b)
-        } else {
-            drop(guard);
-            let resolved = resolve_binaries().ok();
-            *state.cached_binaries.write() = CachedBinaries {
-                resolved: resolved.clone(),
-                resolved_at: Some(Instant::now()),
-            };
-            resolved
-        }
-    };
-
-    let conflicts = platform_scan_conflicts(supervisor.pid);
+    // Filesystem and OS process/service enumeration are synchronous. Keep the
+    // async workers available for IPC even on slow disks and busy machines.
+    let cache = state.cached_binaries.clone();
+    let pid = supervisor.pid;
+    let (binaries, conflicts) = tokio::task::spawn_blocking(move || {
+        (cached_binaries(&cache), platform_scan_conflicts(pid))
+    })
+    .await
+    .map_err(|e| format!("system status task failed: {e}"))?;
 
     Ok(SystemStatusResponse {
         is_elevated: elevated,
@@ -154,7 +158,10 @@ pub async fn set_autostart_status(enable: bool) -> Result<bool, String> {
 /// Discovers and lists all Lua DPI bypass strategies available on the host.
 #[tauri::command]
 pub async fn list_strategies() -> Result<Vec<LuaStrategy>, String> {
-    discover_strategies().map_err(|e| e.to_string())
+    tokio::task::spawn_blocking(discover_strategies)
+        .await
+        .map_err(|e| format!("strategy discovery task failed: {e}"))?
+        .map_err(|e| e.to_string())
 }
 
 /// Lightweight heartbeat response: supervisor state + elevation only.
@@ -392,7 +399,9 @@ pub async fn kill_stray_processes(state: State<'_, AppState>) -> Result<usize, S
 pub async fn scan_conflicts(state: State<'_, AppState>) -> Result<Vec<ConflictItem>, String> {
     let backend = state.backend.read().clone();
     let pid = backend.get_status().await.pid;
-    Ok(platform_scan_conflicts(pid))
+    tokio::task::spawn_blocking(move || platform_scan_conflicts(pid))
+        .await
+        .map_err(|e| format!("conflict scan task failed: {e}"))
 }
 
 /// Terminates conflicting DPI bypass processes and stops conflicting Windows services.

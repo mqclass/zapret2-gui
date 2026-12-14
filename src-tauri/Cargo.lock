@@ -6120,7 +6120,9 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "webpki-roots 0.26.11",
+ "webview2-com",
  "windows 0.58.0",
+ "windows-core 0.62.2",
  "zip",
 ]
 

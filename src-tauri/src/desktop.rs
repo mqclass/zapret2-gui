@@ -147,7 +147,7 @@ async fn main() {
             {
                 gui_instance::track_minimize(&window);
                 if is_autostart {
-                    window.as_ref().hide()?;
+                    gui_instance::set_view_visible(window.as_ref(), false)?;
                 }
             }
             activation.ready(&window);
