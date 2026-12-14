@@ -194,7 +194,12 @@ export interface SystemStatusResponse {
   diagnostics: DiagnosticsReport;
   binaries: ZapretBinaries | null;
   conflicts: ConflictItem[];
-  autostart_enabled: boolean;
+}
+
+export interface AutostartStatus {
+  enabled: boolean;
+  requires_confirmation: boolean;
+  launcher_available: boolean;
 }
 
 /** Lightweight heartbeat response: supervisor state + elevation only. */

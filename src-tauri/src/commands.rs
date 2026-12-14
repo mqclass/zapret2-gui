@@ -38,7 +38,6 @@ pub struct SystemStatusResponse {
     pub diagnostics: DiagnosticsReport,
     pub binaries: Option<ZapretBinaries>,
     pub conflicts: Vec<ConflictItem>,
-    pub autostart_enabled: bool,
 }
 
 /// Shared application state managed by Tauri runtime.
@@ -123,7 +122,6 @@ pub async fn get_system_status(state: State<'_, AppState>) -> Result<SystemStatu
     };
 
     let conflicts = platform_scan_conflicts(supervisor_status.pid);
-    let autostart_enabled = crate::platform::autostart::is_autostart_enabled();
 
     Ok(SystemStatusResponse {
         is_elevated: elevated,
@@ -132,20 +130,24 @@ pub async fn get_system_status(state: State<'_, AppState>) -> Result<SystemStatu
         diagnostics: diag,
         binaries,
         conflicts,
-        autostart_enabled,
     })
 }
 
-/// Checks whether autostart on Windows logon is enabled.
+/// Account lookup and Task Scheduler COM calls can block. Don't hold up
+/// initial engine status or repeat them when listing running apps.
 #[tauri::command]
-pub async fn get_autostart_status() -> Result<bool, String> {
-    Ok(crate::platform::autostart::is_autostart_enabled())
+pub async fn get_autostart_status() -> Result<crate::platform::AutostartStatus, String> {
+    tokio::task::spawn_blocking(crate::platform::autostart_status)
+        .await
+        .map_err(|_| "AUTOSTART_NOT_VERIFIED".to_string())?
 }
 
 /// Enables or disables autostart on Windows logon.
 #[tauri::command]
 pub async fn set_autostart_status(enable: bool) -> Result<bool, String> {
-    crate::platform::autostart::set_autostart(enable)
+    tokio::task::spawn_blocking(move || crate::platform::set_autostart(enable))
+        .await
+        .map_err(|_| "AUTOSTART_NOT_VERIFIED".to_string())?
 }
 
 /// Discovers and lists all Lua DPI bypass strategies available on the host.

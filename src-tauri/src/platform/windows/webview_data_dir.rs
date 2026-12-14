@@ -88,24 +88,23 @@ fn session_user_sid() -> Option<Vec<u8>> {
     }
 }
 
-/// Scheduled tasks run as the process account. An over-the-shoulder UAC
-/// launch must not change the administrator's task on the user's behalf.
-pub(super) fn session_is_process_user() -> Option<bool> {
-    Some(session_user_sid()? == process_token_sid()?)
+/// The scheduler principal must follow the interactive account even when
+/// Windows asked for a different administrator's credentials at launch.
+pub(super) fn logon_accounts() -> Option<(String, String)> {
+    Some((
+        sid_to_string(&session_user_sid()?)?,
+        sid_to_string(&process_token_sid()?)?,
+    ))
 }
 
-pub(super) fn current_account_sid() -> Option<String> {
-    sid_to_string(&process_token_sid()?)
-}
-
-pub(super) fn account_is_process_user(account: &str) -> bool {
-    let Some(current) = process_token_sid() else {
-        return false;
-    };
+pub(super) fn account_matches_sid(account: &str, sid: &str) -> bool {
     if account.starts_with("S-1-") {
-        sid_to_string(&current).as_deref() == Some(account)
+        sid == account
     } else {
-        lookup_sid(account).as_ref() == Some(&current)
+        lookup_sid(account)
+            .and_then(|bytes| sid_to_string(&bytes))
+            .as_deref()
+            == Some(sid)
     }
 }
 

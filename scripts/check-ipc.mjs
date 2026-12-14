@@ -23,7 +23,7 @@ let checked = 0;
 for (const platform of ['windows', 'linux']) {
   const files = ['commands', 'engine/probes', 'engine/supervisor', 'engine/tgproxy', 'engine/transport',
     'engine/youtube_probe', 'engine/youtube_assets', 'engine/block_classifier', 'engine/speedtest',
-    'platform/windivert_common', ...['settings', 'updater', 'doctor', 'dns', 'lists', 'process', 'smart_hosts', 'conflicts']
+    'platform/mod', 'platform/windivert_common', ...['settings', 'updater', 'doctor', 'dns', 'lists', 'process', 'smart_hosts', 'conflicts']
       .map(name => `platform/${platform}/${name}`)];
   const rust = files.map(file => read(`src-tauri/src/${file}.rs`)).join('\n');
   const structs = new Map(Array.from(rust.matchAll(/^pub struct (\w+) \{([\s\S]*?)^\}/gm), m => [m[1], m[2]]));

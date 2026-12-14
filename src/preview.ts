@@ -143,13 +143,13 @@ mockIPC(async (command, payload) => {
     case 'window_close': return;
     case 'get_system_status':
     case 'get_supervisor_status':
-      return { is_elevated: true, admin_gate_applicable: false, autostart_enabled: autostart, conflicts: [],
+      return { is_elevated: true, admin_gate_applicable: false, conflicts: [],
         diagnostics: command === 'get_system_status' ? probes([]) : undefined,
         engine_revision: args?.live ? engineRevision : 0,
         supervisor: { state: active ? 'running' : 'stopped', active_strategy: active, active_custom_args: false,
           uptime_secs: active ? epoch() - started : 0, pid: active ? simulatedPid : null,
           active_transport: null, binary_path: null, last_engine_error: null, total_logs_buffered: logs.length } };
-    case 'get_autostart_status': return autostart;
+    case 'get_autostart_status': return { enabled: autostart, requires_confirmation: false, launcher_available: true };
     case 'set_autostart_status': return autostart = Boolean(args?.enable);
     case 'probe_strategy_screen':
     case 'probe_strategy': {

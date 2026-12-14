@@ -1,10 +1,9 @@
 //! Per-account Windows logon task. Read and write the same Task Scheduler
 //! definition without spawning a shell or passing XML through a temp file.
 
-use super::webview_data_dir::{
-    account_is_process_user, current_account_sid, session_is_process_user,
-};
-use std::path::{Path, PathBuf};
+use super::webview_data_dir::{account_matches_sid, logon_accounts};
+use crate::platform::AutostartStatus;
+use std::path::PathBuf;
 use windows::core::{Interface, BSTR, HRESULT, VARIANT};
 use windows::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, RPC_E_CHANGED_MODE, VARIANT_BOOL, VARIANT_FALSE, VARIANT_TRUE,
@@ -15,19 +14,63 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::TaskScheduler::{
     IExecAction, ILogonTrigger, ITaskDefinition, ITaskFolder, ITaskService, TaskScheduler,
     TASK_ACTION_EXEC, TASK_CREATE, TASK_INSTANCES_IGNORE_NEW, TASK_LOGON_INTERACTIVE_TOKEN,
-    TASK_RUNLEVEL_HIGHEST, TASK_TRIGGER_LOGON, TASK_UPDATE,
+    TASK_RUNLEVEL_HIGHEST, TASK_RUNLEVEL_LUA, TASK_RUNLEVEL_TYPE, TASK_TRIGGER_LOGON, TASK_UPDATE,
 };
 
 const TASK_NAME: &str = "Zapret2GUI";
 
-/// Determines the canonical production executable path for autostart.
-///
-/// SECURITY (M-3): this is exactly `current_exe()` — no search upward through
-/// parent directories. The old "look up to 4 parents for zapret2.exe" logic
-/// could have registered a planted executable in a writable parent dir as a
-/// HighestAvailable logon task, i.e. persistent admin-level code execution.
-fn resolve_autostart_exe_path() -> Result<PathBuf, String> {
-    std::env::current_exe().map_err(|e| e.to_string())
+struct LogonTask {
+    sid: String,
+    name: String,
+    exe: PathBuf,
+    prompt: bool,
+}
+
+impl LogonTask {
+    fn current() -> Result<Self, String> {
+        let (session, process) = logon_accounts().ok_or("AUTOSTART_SESSION_UNKNOWN")?;
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        Ok(Self::for_account(session, &process, exe))
+    }
+
+    fn for_account(sid: String, process: &str, exe: PathBuf) -> Self {
+        // Preserve the existing administrator task. A different signed-in
+        // user gets a separate, non-elevated task with their own trigger.
+        // Never search parent directories for either executable.
+        if sid == process {
+            Self {
+                sid,
+                name: TASK_NAME.into(),
+                exe,
+                prompt: false,
+            }
+        } else {
+            Self {
+                name: format!("{TASK_NAME}-{sid}"),
+                sid,
+                exe: exe.with_file_name("zapret2-logon.exe"),
+                prompt: true,
+            }
+        }
+    }
+
+    fn level(&self) -> TASK_RUNLEVEL_TYPE {
+        if self.prompt {
+            TASK_RUNLEVEL_LUA
+        } else {
+            TASK_RUNLEVEL_HIGHEST
+        }
+    }
+
+    fn launcher_available(&self) -> bool {
+        !self.prompt
+            || (self.exe.is_file()
+                && std::env::current_exe().is_ok_and(|path| {
+                    path.to_string_lossy().eq_ignore_ascii_case(
+                        &self.exe.with_file_name("zapret2.exe").to_string_lossy(),
+                    )
+                }))
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -66,36 +109,36 @@ fn with_scheduler<T>(
     }
 }
 
-fn read_task(folder: &ITaskFolder, exe: &Path) -> windows::core::Result<TaskState> {
+fn read_task(folder: &ITaskFolder, spec: &LogonTask) -> windows::core::Result<TaskState> {
     unsafe {
-        let task = match folder.GetTask(&BSTR::from(TASK_NAME)) {
+        let task = match folder.GetTask(&BSTR::from(spec.name.as_str())) {
             Ok(task) => task,
             Err(e) if e.code() == HRESULT::from_win32(ERROR_FILE_NOT_FOUND.0) => {
                 return Ok(TaskState::Missing);
             }
             Err(e) => return Err(e),
         };
-        inspect_definition(&task.Definition()?, task.Enabled()?.as_bool(), exe)
+        inspect_definition(&task.Definition()?, task.Enabled()?.as_bool(), spec)
     }
 }
 
 fn inspect_definition(
     definition: &ITaskDefinition,
     enabled: bool,
-    exe: &Path,
+    spec: &LogonTask,
 ) -> windows::core::Result<TaskState> {
     unsafe {
         let principal = definition.Principal()?;
         let mut user = BSTR::default();
         principal.UserId(&mut user)?;
-        if user.is_empty() || !account_is_process_user(&user.to_string()) {
+        if user.is_empty() || !account_matches_sid(&user.to_string(), &spec.sid) {
             return Ok(TaskState::OtherAccount);
         }
         let mut logon = Default::default();
         let mut level = Default::default();
         principal.LogonType(&mut logon)?;
         principal.RunLevel(&mut level)?;
-        if !enabled || logon != TASK_LOGON_INTERACTIVE_TOKEN || level != TASK_RUNLEVEL_HIGHEST {
+        if !enabled || logon != TASK_LOGON_INTERACTIVE_TOKEN || level != spec.level() {
             return Ok(TaskState::Inactive);
         }
 
@@ -113,7 +156,8 @@ fn inspect_definition(
             let mut account = BSTR::default();
             login.UserId(&mut account)?;
             if enabled.as_bool()
-                && (account.is_empty() || account_is_process_user(&account.to_string()))
+                && ((!spec.prompt && account.is_empty())
+                    || account_matches_sid(&account.to_string(), &spec.sid))
             {
                 on_login = true;
                 break;
@@ -130,7 +174,7 @@ fn inspect_definition(
         action.Path(&mut path)?;
         action.Arguments(&mut args)?;
         Ok(
-            if matches_launch(&path.to_string(), &args.to_string(), exe) {
+            if matches_launch(&path.to_string(), &args.to_string(), spec) {
                 TaskState::Enabled
             } else {
                 TaskState::Inactive
@@ -139,30 +183,34 @@ fn inspect_definition(
     }
 }
 
-fn matches_launch(path: &str, args: &str, exe: &Path) -> bool {
+fn matches_launch(path: &str, args: &str, spec: &LogonTask) -> bool {
     path.trim()
         .trim_matches('"')
-        .eq_ignore_ascii_case(&exe.to_string_lossy())
-        && args
-            .split_whitespace()
-            .any(|arg| arg == "--autostart" || arg == "--minimized")
+        .eq_ignore_ascii_case(&spec.exe.to_string_lossy())
+        && if spec.prompt {
+            args.trim().is_empty()
+        } else {
+            !args.trim().is_empty()
+                && args
+                    .split_whitespace()
+                    .all(|arg| matches!(arg, "--autostart" | "--minimized"))
+        }
 }
 
 fn logon_definition(
     scheduler: &ITaskService,
-    exe: &Path,
-    sid: &str,
+    spec: &LogonTask,
 ) -> windows::core::Result<ITaskDefinition> {
     unsafe {
         let definition = scheduler.NewTask(0)?;
-        let account = BSTR::from(sid);
+        let account = BSTR::from(spec.sid.as_str());
         let info = definition.RegistrationInfo()?;
         info.SetAuthor(&BSTR::from("zapret2-supervisor"))?;
         info.SetDescription(&BSTR::from("Start zapret2 in the system tray at sign-in"))?;
         let principal = definition.Principal()?;
         principal.SetUserId(&account)?;
         principal.SetLogonType(TASK_LOGON_INTERACTIVE_TOKEN)?;
-        principal.SetRunLevel(TASK_RUNLEVEL_HIGHEST)?;
+        principal.SetRunLevel(spec.level())?;
         let settings = definition.Settings()?;
         settings.SetEnabled(VARIANT_TRUE)?;
         settings.SetDisallowStartIfOnBatteries(VARIANT_FALSE)?;
@@ -181,27 +229,25 @@ fn logon_definition(
             .Actions()?
             .Create(TASK_ACTION_EXEC)?
             .cast::<IExecAction>()?;
-        action.SetPath(&BSTR::from(exe.to_string_lossy().as_ref()))?;
-        action.SetArguments(&BSTR::from("--autostart --minimized"))?;
-        if let Some(dir) = exe.parent() {
+        action.SetPath(&BSTR::from(spec.exe.to_string_lossy().as_ref()))?;
+        if !spec.prompt {
+            action.SetArguments(&BSTR::from("--autostart --minimized"))?;
+        }
+        if let Some(dir) = spec.exe.parent() {
             action.SetWorkingDirectory(&BSTR::from(dir.to_string_lossy().as_ref()))?;
         }
         Ok(definition)
     }
 }
 
-fn task_state(change: Option<bool>) -> Result<TaskState, String> {
-    match session_is_process_user() {
-        Some(true) => {}
-        Some(false) => return Ok(TaskState::OtherAccount),
-        None => return Err("AUTOSTART_SESSION_UNKNOWN".into()),
+fn task_state(spec: &LogonTask, change: Option<bool>) -> Result<TaskState, String> {
+    if change == Some(true) && !spec.launcher_available() {
+        return Err("AUTOSTART_LAUNCHER_MISSING".into());
     }
-    let exe = resolve_autostart_exe_path()?;
-    let sid = current_account_sid().ok_or("AUTOSTART_SESSION_UNKNOWN")?;
     with_scheduler(|scheduler| unsafe {
         let folder = scheduler.GetFolder(&BSTR::from(r"\"))?;
-        let state = read_task(&folder, &exe)?;
-        let name = BSTR::from(TASK_NAME);
+        let state = read_task(&folder, spec)?;
+        let name = BSTR::from(spec.name.as_str());
         match (change, &state) {
             (None, _)
             | (_, TaskState::OtherAccount)
@@ -210,7 +256,7 @@ fn task_state(change: Option<bool>) -> Result<TaskState, String> {
             // Deleting the registration leaves the current instance running.
             (Some(false), _) => folder.DeleteTask(&name, 0)?,
             (Some(true), _) => {
-                let definition = logon_definition(scheduler, &exe, &sid)?;
+                let definition = logon_definition(scheduler, spec)?;
                 let flag = if state == TaskState::Missing {
                     TASK_CREATE
                 } else {
@@ -221,14 +267,14 @@ fn task_state(change: Option<bool>) -> Result<TaskState, String> {
                     &name,
                     &definition,
                     flag.0,
-                    &empty,
+                    &VARIANT::from(BSTR::from(spec.sid.as_str())),
                     &empty,
                     TASK_LOGON_INTERACTIVE_TOKEN,
                     &empty,
                 )?;
             }
         }
-        read_task(&folder, &exe)
+        read_task(&folder, spec)
     })
     .map_err(|e| {
         eprintln!("Task Scheduler error for {TASK_NAME}: {e}");
@@ -236,12 +282,17 @@ fn task_state(change: Option<bool>) -> Result<TaskState, String> {
     })
 }
 
-pub fn is_autostart_enabled() -> bool {
-    matches!(task_state(None), Ok(TaskState::Enabled))
+pub fn autostart_status() -> Result<AutostartStatus, String> {
+    let spec = LogonTask::current()?;
+    Ok(AutostartStatus {
+        enabled: task_state(&spec, None)? == TaskState::Enabled,
+        requires_confirmation: spec.prompt,
+        launcher_available: spec.launcher_available(),
+    })
 }
 
 pub fn set_autostart(enable: bool) -> Result<bool, String> {
-    match task_state(Some(enable))? {
+    match task_state(&LogonTask::current()?, Some(enable))? {
         TaskState::Enabled if enable => Ok(true),
         TaskState::Missing if !enable => Ok(false),
         TaskState::OtherAccount => Err("AUTOSTART_OTHER_ACCOUNT".into()),
@@ -257,9 +308,13 @@ mod tests {
     fn logon_trigger_and_task_must_both_be_enabled() -> windows::core::Result<()> {
         // Build a definition entirely in memory. No task is ever registered.
         with_scheduler(|scheduler| unsafe {
-            let exe = Path::new(r"C:\Программы & Tools\zapret2.exe");
-            let sid = current_account_sid().unwrap();
-            let built = logon_definition(scheduler, exe, &sid)?;
+            let sid = "S-1-5-21-123-234-345-1001";
+            let spec = LogonTask::for_account(
+                sid.into(),
+                sid,
+                PathBuf::from(r"C:\Программы & Tools\zapret2.exe"),
+            );
+            let built = logon_definition(scheduler, &spec)?;
             let mut xml = BSTR::default();
             built.XmlText(&mut xml)?;
             let definition = scheduler.NewTask(0)?;
@@ -267,29 +322,29 @@ mod tests {
             let principal = definition.Principal()?;
             let trigger = definition.Triggers()?.get_Item(1)?;
             assert_eq!(
-                inspect_definition(&definition, true, exe)?,
+                inspect_definition(&definition, true, &spec)?,
                 TaskState::Enabled
             );
             assert_eq!(
-                inspect_definition(&definition, false, exe)?,
+                inspect_definition(&definition, false, &spec)?,
                 TaskState::Inactive
             );
             trigger.SetEnabled(VARIANT_FALSE)?;
             assert_eq!(
-                inspect_definition(&definition, true, exe)?,
+                inspect_definition(&definition, true, &spec)?,
                 TaskState::Inactive
             );
             trigger.SetEnabled(VARIANT_TRUE)?;
             let login = trigger.cast::<ILogonTrigger>()?;
             login.SetUserId(&BSTR::from("S-1-5-19"))?;
             assert_eq!(
-                inspect_definition(&definition, true, exe)?,
+                inspect_definition(&definition, true, &spec)?,
                 TaskState::Inactive
             );
-            login.SetUserId(&BSTR::from(sid.as_str()))?;
+            login.SetUserId(&BSTR::from(sid))?;
             principal.SetUserId(&BSTR::from("S-1-5-19"))?;
             assert_eq!(
-                inspect_definition(&definition, true, exe)?,
+                inspect_definition(&definition, true, &spec)?,
                 TaskState::OtherAccount
             );
             Ok(())
@@ -297,18 +352,80 @@ mod tests {
     }
 
     #[test]
+    fn standard_user_task_only_prompts_in_the_right_session() -> windows::core::Result<()> {
+        with_scheduler(|scheduler| unsafe {
+            let user = "S-1-5-21-123-234-345-1002";
+            let admin = "S-1-5-21-123-234-345-1001";
+            let exe = PathBuf::from(r"C:\Программы & Tools\zapret2.exe");
+            let spec = LogonTask::for_account(user.into(), admin, exe.clone());
+            let existing = LogonTask::for_account(admin.into(), admin, exe.clone());
+            assert_ne!(spec.name, existing.name);
+            assert!(spec.name.contains(user));
+            assert_eq!(spec.exe, exe.with_file_name("zapret2-logon.exe"));
+            let mut xml = BSTR::default();
+            logon_definition(scheduler, &spec)?.XmlText(&mut xml)?;
+            let definition = scheduler.NewTask(0)?;
+            definition.SetXmlText(&xml)?;
+            assert_eq!(
+                inspect_definition(&definition, true, &spec)?,
+                TaskState::Enabled
+            );
+            assert_eq!(
+                inspect_definition(&definition, true, &existing)?,
+                TaskState::OtherAccount
+            );
+            let principal = definition.Principal()?;
+            principal.SetRunLevel(TASK_RUNLEVEL_HIGHEST)?;
+            assert_eq!(
+                inspect_definition(&definition, true, &spec)?,
+                TaskState::Inactive
+            );
+            principal.SetRunLevel(TASK_RUNLEVEL_LUA)?;
+            let login = definition
+                .Triggers()?
+                .get_Item(1)?
+                .cast::<ILogonTrigger>()?;
+            login.SetUserId(&BSTR::from(admin))?;
+            assert_eq!(
+                inspect_definition(&definition, true, &spec)?,
+                TaskState::Inactive
+            );
+            login.SetUserId(&BSTR::from(user))?;
+            definition
+                .Actions()?
+                .get_Item(1)?
+                .cast::<IExecAction>()?
+                .SetPath(&BSTR::from(exe.to_string_lossy().as_ref()))?;
+            assert_eq!(
+                inspect_definition(&definition, true, &spec)?,
+                TaskState::Inactive
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
     fn task_must_launch_this_installation_in_background() {
-        let exe = std::path::Path::new(r"C:\Apps & Tools\zapret2.exe");
+        let spec = LogonTask::for_account(
+            "admin".into(),
+            "admin",
+            PathBuf::from(r"C:\Apps & Tools\zapret2.exe"),
+        );
         assert!(matches_launch(
             r#""c:\Apps & Tools\Zapret2.exe""#,
             "--autostart --minimized",
-            exe
+            &spec
         ));
-        assert!(!matches_launch(r"D:\old\zapret2.exe", "--autostart", exe));
+        assert!(!matches_launch(r"D:\old\zapret2.exe", "--autostart", &spec));
         assert!(!matches_launch(
             r"C:\Apps & Tools\zapret2.exe",
             "--autostart-disabled",
-            exe
+            &spec
+        ));
+        assert!(!matches_launch(
+            r"C:\Apps & Tools\zapret2.exe",
+            "--autostart --apply-update",
+            &spec
         ));
     }
 }

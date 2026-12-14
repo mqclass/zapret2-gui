@@ -9,7 +9,16 @@ fn main() {
         };
         println!("cargo:rerun-if-changed={profile}.manifest");
         println!("cargo:rerun-if-changed={profile}.rc");
-        embed_resource::compile(format!("{profile}.rc"), embed_resource::NONE);
+        embed_resource::compile_for(
+            format!("{profile}.rc"),
+            ["zapret2-supervisor", "zapret2-svc"],
+            embed_resource::NONE,
+        );
+        // The scheduler must be able to start the sign-in prompt as the
+        // interactive user, even when the GUI requires an administrator.
+        println!("cargo:rerun-if-changed=logon.manifest");
+        println!("cargo:rerun-if-changed=logon.rc");
+        embed_resource::compile_for("logon.rc", ["zapret2-logon"], embed_resource::NONE);
     }
 
     let windows_attrs = tauri_build::WindowsAttributes::new_without_app_manifest();

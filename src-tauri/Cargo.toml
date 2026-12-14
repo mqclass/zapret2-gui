@@ -10,6 +10,10 @@ default-run = "zapret2-supervisor"
 name = "zapret2-svc"
 path = "src/bin/svc.rs"
 
+[[bin]]
+name = "zapret2-logon"
+path = "src/logon.rs"
+
 [build-dependencies]
 tauri-build = { version = "2.0", features = [] }
 embed-resource = "2.5"

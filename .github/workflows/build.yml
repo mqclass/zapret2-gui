@@ -83,6 +83,23 @@ jobs:
           cargo build --release --bin zapret2-svc
           cargo build --release
 
+      - name: Verify Windows execution levels before packaging
+        shell: pwsh
+        run: |
+          $mt = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\mt.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$mt) { throw 'Windows SDK manifest tool not found' }
+          foreach ($bin in 'zapret2-logon','zapret2-supervisor','zapret2-svc') {
+            $exe = (Resolve-Path "src-tauri/target/release/$bin.exe").Path
+            $manifest = Join-Path $env:RUNNER_TEMP "$bin.manifest"
+            & $mt.FullName -nologo "-inputresource:$exe;#1" "-out:$manifest"
+            if ($LASTEXITCODE -ne 0) { throw "Cannot read manifest for $bin" }
+            $doc = [xml](Get-Content -Raw -LiteralPath $manifest)
+            $level = $doc.SelectSingleNode("//*[local-name()='requestedExecutionLevel']").level
+            $expected = if ($bin -eq 'zapret2-logon') { 'asInvoker' } else { 'requireAdministrator' }
+            if ($level -ne $expected) { throw "$bin requires $expected, found $level" }
+          }
+
       - name: Compute package version
         shell: pwsh
         run: |
@@ -100,6 +117,7 @@ jobs:
           
           Copy-Item src-tauri/target/release/zapret2-supervisor.exe "$pkgDir/zapret2.exe" -Force
           Copy-Item src-tauri/target/release/zapret2-svc.exe "$pkgDir/zapret2-svc.exe" -Force
+          Copy-Item src-tauri/target/release/zapret2-logon.exe "$pkgDir/zapret2-logon.exe" -Force
           Copy-Item -Path ./bin -Destination "$pkgDir/bin" -Recurse -Force
           Copy-Item -Path ./lists -Destination "$pkgDir/lists" -Recurse -Force
           if (Test-Path "strategies") { Copy-Item -Path ./strategies -Destination "$pkgDir/strategies" -Recurse -Force }

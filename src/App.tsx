@@ -13,6 +13,7 @@ import {
   ConflictItem,
   SplitTunnelMode,
   AppSettings,
+  AutostartStatus,
   SupervisorState,
   UpdateInfo,
   UpdateProgress,
@@ -175,8 +176,8 @@ const AppContent: React.FC = () => {
   const [errorAlert, setErrorAlert] = useState<string | null>(null);
   const [successAlert, setSuccessAlert] = useState<string | null>(null);
   const [isRefreshingProbes, setIsRefreshingProbes] = useState<boolean>(false);
-  const [isAutostart, setIsAutostart] = useState<boolean>(false);
-  const [isTogglingAutostart, setIsTogglingAutostart] = useState<boolean>(false);
+  const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
+  const [isTogglingAutostart, setIsTogglingAutostart] = useState(true);
   const [notificationsOn, setNotificationsOn] = useState<boolean>(true);
   const [isTogglingNotifications, setIsTogglingNotifications] = useState<boolean>(false);
   // Wait for the saved preference before arming the first watchdog tick.
@@ -239,25 +240,50 @@ const AppContent: React.FC = () => {
     }
   }, [status.state]);
 
-  const handleToggleAutostart = useCallback(async () => {
-    setIsTogglingAutostart(true);
+  const readAutostart = useCallback(async () => {
     try {
-      const nextState = !isAutostart;
+      setAutostart(await invoke<AutostartStatus>('get_autostart_status'));
+      return true;
+    } catch {
+      setAutostart(null);
+      return false;
+    } finally {
+      setIsTogglingAutostart(false);
+    }
+  }, []);
+  useEffect(() => { void readAutostart(); }, [readAutostart]);
+
+  const handleToggleAutostart = useCallback(async () => {
+    if (isTogglingAutostart) return;
+    setIsTogglingAutostart(true);
+    setErrorAlert(null);
+    setSuccessAlert(null);
+    // A failed query must never turn the next click into an unintentional
+    // write. Only retry the read until we know which action is appropriate.
+    if (!autostart || (!autostart.launcher_available && !autostart.enabled)) {
+      if (!await readAutostart()) setErrorAlert(t.header.autostartUnverified);
+      return;
+    }
+    try {
+      const nextState = !autostart.enabled;
       const res = await invoke<boolean>("set_autostart_status", { enable: nextState });
-      setIsAutostart(res);
+      setAutostart({ ...autostart, enabled: res });
       setSuccessAlert(
-        res ? t.header.autostartSuccessEnabled : t.header.autostartSuccessDisabled
+        res ? [t.header.autostartSuccessEnabled, autostart.requires_confirmation && t.header.autostartPrompt].filter(Boolean).join(' ')
+          : t.header.autostartSuccessDisabled
       );
     } catch (err: any) {
       const message = formatErrorMessage(err);
       if (message === 'AUTOSTART_OTHER_ACCOUNT') setErrorAlert(t.header.autostartOtherAccount);
+      else if (message === 'AUTOSTART_LAUNCHER_MISSING') setErrorAlert(t.header.autostartMissing);
       else if (message === 'AUTOSTART_SESSION_UNKNOWN' || message === 'AUTOSTART_NOT_VERIFIED') {
         setErrorAlert(t.header.autostartUnverified);
       } else setErrorAlert(message);
+      await readAutostart();
     } finally {
       setIsTogglingAutostart(false);
     }
-  }, [isAutostart, t]);
+  }, [autostart, isTogglingAutostart, readAutostart, t]);
 
   const handleToggleNotifications = useCallback(async () => {
     setIsTogglingNotifications(true);
@@ -749,7 +775,6 @@ const AppContent: React.FC = () => {
         if (res.diagnostics) {
           setDiagnostics(res.diagnostics);
         }
-        setIsAutostart(res.autostart_enabled);
       })
       .catch((err) => {
         console.error("Failed to query initial system status:", err);
@@ -1345,7 +1370,7 @@ const AppContent: React.FC = () => {
             activeTab={activeTab}
             isElevated={isElevated}
             onRelaunchElevated={handleRelaunchElevated}
-            isAutostart={isAutostart}
+            autostart={autostart}
             onToggleAutostart={handleToggleAutostart}
             isTogglingAutostart={isTogglingAutostart}
             onKillStray={handleKillStray}
@@ -1475,7 +1500,7 @@ const AppContent: React.FC = () => {
                 status.state === "running" || status.state === "starting"
               }
               onRelaunchElevated={handleRelaunchElevated}
-              isAutostart={isAutostart}
+              autostart={autostart}
               onToggleAutostart={handleToggleAutostart}
               isTogglingAutostart={isTogglingAutostart}
               onKillStray={handleKillStray}

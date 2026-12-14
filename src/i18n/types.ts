@@ -22,6 +22,9 @@ export interface Translations {
     autostartSuccessDisabled: string;
     autostartOtherAccount: string;
     autostartUnverified: string;
+    autostartPrompt: string;
+    autostartMissing: string;
+    autostartRetry: string;
     langRu: string;
     langEn: string;
     langUk: string;

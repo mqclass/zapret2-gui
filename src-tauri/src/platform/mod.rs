@@ -24,6 +24,15 @@ pub mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::*;
 
+/// A registered sign-in task can still be disabled by the user if its
+/// companion executable is missing from the installation.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct AutostartStatus {
+    pub enabled: bool,
+    pub requires_confirmation: bool,
+    pub launcher_available: bool,
+}
+
 /// Default game-filter port range: the whole high-port space. This is the
 /// default of Flowseal's `GameFilterTCPRange` / `GameFilterUDPRange` and of
 /// the program's own `game_filter_tcp` / `game_filter_udp` settings.

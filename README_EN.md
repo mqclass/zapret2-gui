@@ -36,7 +36,7 @@ Everything on this list is already in the current version.
 - **Your own DNS in one click.** Cloudflare, Google, Quad9 and others instead of the provider's, plus a split mode: one DNS for blocked domains, another for the rest. The same screen has a YouTube speed test right in the program, so you can see that the bypass is not throttling your video.
 - **Diagnostics in one button.** The "Doctor" checks the network, finds conflicts with other bypass tools (GoodbyeDPI and the like), tidies up stuck processes and resets the site addresses the system has memorized (the DNS cache).
 - **It doesn't die with the window.** When you close it, the program folds into the tray, and a separate background service keeps the bypass running. Close the window through Task Manager and the bypass carries on. Stop the service, and it leaves no stuck drivers and no broken internet behind: stuck drivers and a dead network after shutdown are the eternal disease of tools like this, here the service cleans up after itself.
-- **Starts together with Windows.** Set it up once and forget it: when you sign in, the bypass turns itself on, with no extra windows or confirmations.
+- **Starts with Windows.** On your own administrator account, zapret2 starts automatically in the tray. For a standard account, Windows requests administrator approval at each sign-in. Cancelling the prompt skips that launch.
 - **Your own sites and configs.** A site you need still won't open? Add its domain to the list right from the window. Other people's configs are imported from .bat files, and there is a [config guide](CONFIG_GUIDE.md).
 - **Interface in three languages:** Russian, English, Ukrainian.
 
@@ -60,6 +60,7 @@ By default, media follows the same route as messages. You can send media directl
 
 - `zapret2.exe` is the program window: settings, strategies, diagnostics.
 - `zapret2-svc.exe` is the background service. It keeps the bypass on while the window is closed and makes sure the network stays clean after shutdown.
+- `zapret2-logon.exe` opens the Windows approval prompt at sign-in for standard accounts. Keep it alongside `zapret2.exe` in a folder both users can access. Only Windows receives the administrator password.
 - `winws2.exe` / `winws.exe` are the bypass engine by bol-van. It is the one that processes the traffic.
 - Strategies and domain lists are the ready-made bypass recipes: Flowseal presets and zapret2 Lua presets, plus the lists of which sites to send through the bypass.
 - `WinDivert` is the traffic interception driver. That is why the program needs administrator rights. The hidden-driver (Monkey) mode builds its renamed DLL from the WinDivert sources; see [docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md).

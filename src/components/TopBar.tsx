@@ -9,12 +9,13 @@ import { NavTab } from "./Sidebar";
 import { handleTitleMouseDown, toggleMaximizeWindow } from "../utils/windowDrag";
 import { THEMES, useTheme } from "../utils/theme";
 import { ThemeSwatch } from "./ThemeSwatch";
+import type { AutostartStatus } from '../types';
 
 interface TopBarProps {
   activeTab: NavTab;
   isElevated: boolean;
   onRelaunchElevated: () => void;
-  isAutostart: boolean;
+  autostart: AutostartStatus | null;
   onToggleAutostart: () => void;
   isTogglingAutostart: boolean;
   onKillStray: () => void;
@@ -77,7 +78,7 @@ export const TopBar: React.FC<TopBarProps> = React.memo(
     activeTab,
     isElevated,
     onRelaunchElevated,
-    isAutostart,
+    autostart,
     onToggleAutostart,
     isTogglingAutostart,
     onKillStray,
@@ -85,6 +86,11 @@ export const TopBar: React.FC<TopBarProps> = React.memo(
     onOpenPalette,
   }) => {
     const { language, setLanguage, t } = useI18n();
+    const isAutostart = autostart?.launcher_available && autostart.enabled;
+    const autostartHint = !autostart ? (isTogglingAutostart ? t.diagnostics.checking : t.header.autostartUnverified)
+      : !autostart.launcher_available ? t.header.autostartMissing
+      : autostart.requires_confirmation ? `${isAutostart ? t.header.autostartOnTitle : t.header.autostartOffTitle}. ${t.header.autostartPrompt}`
+      : isAutostart ? t.header.autostartEnabledTooltip : t.header.autostartDisabledTooltip;
     const { theme, setTheme } = useTheme();
     const [langOpen, setLangOpen] = useState(false);
     const [themeOpen, setThemeOpen] = useState(false);
@@ -155,10 +161,12 @@ export const TopBar: React.FC<TopBarProps> = React.memo(
             aria-pressed={isAutostart}
             disabled={isTogglingAutostart}
             className={`t-link ${isAutostart ? "t-link-on" : ""}`}
-            title={isAutostart ? t.header.autostartEnabledTooltip : t.header.autostartDisabledTooltip}
+            title={autostartHint}
+            aria-label={`${t.header.autostart}. ${autostartHint}`}
           >
             <span>{t.header.autostart}</span>
-            {isTogglingAutostart ? <RefreshCw className="h-3 w-3 animate-spin" /> : <Switch on={isAutostart} />}
+            {isTogglingAutostart ? <RefreshCw className="h-3 w-3 animate-spin" />
+              : !autostart?.launcher_available ? <ShieldAlert className="h-3.5 w-3.5 text-warn" /> : <Switch on={!!isAutostart} />}
           </button>
 
           <span className="mx-2 h-4 w-px bg-line" />

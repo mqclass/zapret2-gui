@@ -7,6 +7,7 @@
 #
 #   portable\zapret2.exe        GUI (renamed from zapret2-supervisor.exe)
 #   portable\zapret2-svc.exe    headless service, must sit next to the GUI
+#   portable\zapret2-logon.exe  sign-in prompt for standard Windows users
 #   portable\bin\               engine + driver + payloads (lists/ NOT wiped)
 #   portable\bin\lists\         WORKING lists - user edits, learned domains
 #   portable\lists\             curated domain lists (fallback resolution)
@@ -30,7 +31,8 @@ $Out = Join-Path $Root "portable"
 
 $Gui = Join-Path $Release "zapret2-supervisor.exe"
 $Svc = Join-Path $Release "zapret2-svc.exe"
-foreach ($Exe in @($Gui, $Svc)) {
+$Logon = Join-Path $Release "zapret2-logon.exe"
+foreach ($Exe in @($Gui, $Svc, $Logon)) {
     if (-not (Test-Path $Exe)) {
         throw "Missing $Exe - run 'cargo build --release' in src-tauri first."
     }
@@ -77,6 +79,7 @@ function Copy-AddOnly($Src, $Dst) {
 New-Item -ItemType Directory -Path $Out -Force | Out-Null
 Copy-Item $Gui (Join-Path $Out "zapret2.exe") -Force
 Copy-Item $Svc (Join-Path $Out "zapret2-svc.exe") -Force
+Copy-Item $Logon (Join-Path $Out "zapret2-logon.exe") -Force
 
 Copy-Product (Join-Path $Root "bin") (Join-Path $Out "bin")
 Copy-AddOnly (Join-Path $Root "bin\lists") (Join-Path $Out "bin\lists")

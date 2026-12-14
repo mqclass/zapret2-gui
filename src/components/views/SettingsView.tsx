@@ -27,6 +27,7 @@ import { Language } from "../../i18n/types";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  AutostartStatus,
   UpdateInfo,
   WindivertDriverStatus,
   WindivertRepairResult,
@@ -67,7 +68,7 @@ interface SettingsViewProps {
       a working bypass. The check stays available. */
   engineRunning?: boolean;
   onRelaunchElevated: () => void;
-  isAutostart: boolean;
+  autostart: AutostartStatus | null;
   onToggleAutostart: () => void;
   isTogglingAutostart: boolean;
   onKillStray: () => void;
@@ -117,7 +118,7 @@ export const SettingsView: React.FC<SettingsViewProps> = React.memo(
     adminGateApplicable,
     engineRunning = false,
     onRelaunchElevated,
-    isAutostart,
+    autostart,
     onToggleAutostart,
     isTogglingAutostart,
     onKillStray,
@@ -687,16 +688,19 @@ engineDebug,
                   <span className="text-xs font-semibold text-ink">{t.settingsTab.autostartTitle}</span>
                   <span
                     className={`rounded-chip px-1.5 py-0.5 text-[10px] font-medium ${
-                      isAutostart
+                      autostart?.enabled && autostart.launcher_available
                         ? "bg-accent-wash text-accent-soft border border-accent-line"
                         : "bg-hovert text-ink4"
                     }`}
                   >
-                    {isAutostart ? t.settingsTab.autostartOn : t.settingsTab.autostartOff}
+                    {isTogglingAutostart ? t.diagnostics.checking : !autostart?.launcher_available ? '—'
+                      : autostart.enabled ? t.settingsTab.autostartOn : t.settingsTab.autostartOff}
                   </span>
                 </div>
                 <p className="text-[11px] text-ink4 max-w-lg leading-relaxed">
-                  {t.settingsTab.autostartDesc}
+                  {!autostart ? (isTogglingAutostart ? t.diagnostics.checking : t.header.autostartUnverified)
+                    : !autostart.launcher_available ? t.header.autostartMissing
+                    : autostart.requires_confirmation ? t.header.autostartPrompt : t.settingsTab.autostartDesc}
                 </p>
               </div>
 
@@ -705,7 +709,7 @@ engineDebug,
                 onClick={onToggleAutostart}
                 disabled={isTogglingAutostart}
                 className={`flex items-center justify-center gap-2 rounded-control px-3.5 py-2 text-xs font-semibold transition-all cursor-pointer disabled:opacity-50 shrink-0 ${
-                  isAutostart
+                  autostart?.enabled
                     ? "bg-accent-wash hover:bg-accent-wash text-accent-soft border border-accent-line"
                     : "bg-hovert hover:bg-hovert text-ink2 border border-line"
                 }`}
@@ -715,7 +719,8 @@ engineDebug,
                 ) : (
                   <Rocket className="h-3.5 w-3.5 text-accent" />
                 )}
-                <span>{isAutostart ? t.settingsTab.autostartDisable : t.settingsTab.autostartEnable}</span>
+                <span>{autostart?.enabled ? t.settingsTab.autostartDisable
+                  : autostart?.launcher_available ? t.settingsTab.autostartEnable : t.header.autostartRetry}</span>
               </button>
             </div>
 

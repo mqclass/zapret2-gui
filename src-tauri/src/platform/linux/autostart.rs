@@ -9,8 +9,12 @@
 
 /// Checks whether autostart is currently enabled. It never is in phase 1:
 /// no user unit is installed by this build.
-pub fn is_autostart_enabled() -> bool {
-    false
+pub fn autostart_status() -> Result<crate::platform::AutostartStatus, String> {
+    Ok(crate::platform::AutostartStatus {
+        enabled: false,
+        requires_confirmation: false,
+        launcher_available: true,
+    })
 }
 
 /// Enables or disables autostart.
