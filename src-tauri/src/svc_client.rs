@@ -94,12 +94,8 @@ pub async fn svc_is_alive() -> bool {
 /// Connected client to a running svc instance. Commands are serialized
 /// through a mutex: one in-flight request at a time.
 pub struct SvcClient {
-    io: Mutex<BufReader<SvcStream>>,
-    /// Set when a roundtrip times out: the connection may still deliver the
-    /// late response, which would be misread as the answer to the NEXT
-    /// request. A desynchronized client refuses further roundtrips instead
-    /// of corrupting the protocol; recovery is a fresh attach.
-    desynced: AtomicBool,
+    // An interrupted exchange leaves the slot empty until a fresh attach.
+    io: Mutex<Option<BufReader<SvcStream>>>,
     /// Last successfully fetched status + when. Returned on transient pipe
     /// failures so the UI doesn't fabricate an "Error" state (which prompts
     /// users to hammer the start button). Expires after 30s so a dead svc
@@ -125,8 +121,7 @@ impl SvcClient {
     pub async fn connect() -> io::Result<Self> {
         let client = open_svc_stream().await?;
         Ok(Self {
-            io: Mutex::new(BufReader::new(client)),
-            desynced: AtomicBool::new(false),
+            io: Mutex::new(Some(BufReader::new(client))),
             last_good: Mutex::new(None),
         })
     }
@@ -160,50 +155,32 @@ impl SvcClient {
         }
     }
 
-    /// One request/response exchange with the svc.
-    ///
-    /// The exchange itself is bounded by a 30s timeout (see roundtrip_io):
-    /// without it a single wedged svc operation would hold the io mutex
-    /// forever and block every command and status poll queued behind it.
-    /// Waiting for the mutex is NOT part of the timeout, so a caller queued
-    /// behind a slow-but-healthy operation is never failed (or worse, marks
-    /// the connection desynchronized) for an exchange it never made.
+    /// One request/response exchange with the svc. The timeout excludes queue time.
     async fn roundtrip(&self, msg: &ClientMessage) -> io::Result<ServerMessage> {
-        if self.desynced.load(Ordering::SeqCst) {
-            return Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "svc connection desynchronized after a timeout; re-attach required",
-            ));
-        }
-        self.roundtrip_io(msg).await
+        Self::roundtrip_io(&self.io, msg).await
     }
 
-    async fn roundtrip_io(&self, msg: &ClientMessage) -> io::Result<ServerMessage> {
-        let mut io = self.io.lock().await;
-        // The timer starts only now that the lock is held and the exchange
-        // is really ours: on expiry we HAVE written a request whose reply
-        // may still arrive late and be misread as the next response, so the
-        // connection is genuinely desynchronized and gets poisoned.
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(30),
-            self.exchange(&mut io, msg),
-        )
-        .await
-        {
-            Ok(res) => res,
-            Err(_) => {
-                self.desynced.store(true, Ordering::SeqCst);
-                Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "svc did not answer within 30s",
-                ))
-            }
-        }
+    async fn roundtrip_io<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+        connection: &Mutex<Option<BufReader<S>>>,
+        msg: &ClientMessage,
+    ) -> io::Result<ServerMessage> {
+        // No request IDs on this stream. Take it only after acquiring the
+        // lock, and return it only after reading a complete reply. This also
+        // covers a caller dropping its future (e.g. Quit's shorter deadline)
+        // while another request is already queued on the same mutex.
+        let mut slot = connection.lock().await;
+        let mut io = slot.take().ok_or_else(|| io::Error::new(
+            io::ErrorKind::BrokenPipe, "svc connection interrupted; re-attach required",
+        ))?;
+        let reply = tokio::time::timeout(Duration::from_secs(30), Self::exchange(&mut io, msg))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "svc did not answer within 30s"))??;
+        *slot = Some(io);
+        Ok(reply)
     }
 
-    async fn exchange(
-        &self,
-        io: &mut BufReader<SvcStream>,
+    async fn exchange<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+        io: &mut BufReader<S>,
         msg: &ClientMessage,
     ) -> io::Result<ServerMessage> {
         let mut line = serde_json::to_string(msg)
@@ -212,8 +189,8 @@ impl SvcClient {
         io.get_mut().write_all(line.as_bytes()).await?;
         io.get_mut().flush().await?;
         let mut resp = String::new();
-        let n = io.read_line(&mut resp).await?;
-        if n == 0 {
+        io.read_line(&mut resp).await?;
+        if !resp.ends_with('\n') {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "svc closed the connection",
@@ -1143,6 +1120,41 @@ pub async fn ensure_svc_attached(timeout: Duration) -> Result<Arc<SvcClient>, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancelled_exchange_cannot_lend_its_reply_to_a_waiter() {
+        let (client, server) = tokio::io::duplex(512);
+        let connection = Mutex::new(Some(BufReader::new(client)));
+        let mut server = BufReader::new(server);
+        let mut command = String::new();
+        let mut first = Box::pin(SvcClient::roundtrip_io(&connection, &ClientMessage::GetStatus));
+        tokio::select! {
+            result = &mut first => panic!("no response sent: {result:?}"),
+            read = server.read_line(&mut command) => assert!(read.unwrap() > 0),
+        }
+        let mut queued = Box::pin(SvcClient::roundtrip_io(&connection, &ClientMessage::Stop));
+        tokio::select! {
+            biased;
+            result = &mut queued => panic!("request not serialized: {result:?}"),
+            _ = std::future::ready(()) => {}
+        }
+        server.get_mut().write_all(b"{\"type\":\"response\",\"ok\":true}\n").await.unwrap();
+        drop(first);
+        assert_eq!(queued.await.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        command.clear();
+        assert_eq!(server.read_line(&mut command).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn service_rejection_preserves_the_next_exchange() {
+        let (client, mut server) = tokio::io::duplex(512);
+        let connection = Mutex::new(Some(BufReader::new(client)));
+        server.write_all(b"{\"type\":\"response\",\"ok\":false,\"error\":\"busy\"}\n{\"type\":\"response\",\"ok\":true}\n").await.unwrap();
+        let first = SvcClient::roundtrip_io(&connection, &ClientMessage::GetStatus).await.unwrap();
+        assert_eq!(SvcClient::into_response(first).unwrap_err(), "busy");
+        let second = SvcClient::roundtrip_io(&connection, &ClientMessage::GetStatus).await.unwrap();
+        assert!(SvcClient::into_response(second).is_ok());
+    }
 
     #[test]
     fn stale_when_svc_older() {
