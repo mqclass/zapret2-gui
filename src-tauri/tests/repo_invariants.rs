@@ -94,7 +94,9 @@ fn lua_presets_in_bin_match_strategies_byte_for_byte() {
 #[test]
 fn bin_has_no_orphan_lua_presets() {
     let root = repo_root();
-    let strategies: BTreeSet<String> = file_stems(&root.join("strategies"), "lua").into_keys().collect();
+    let strategies: BTreeSet<String> = file_stems(&root.join("strategies"), "lua")
+        .into_keys()
+        .collect();
     let bin: BTreeSet<String> = file_stems(&root.join("bin"), "lua").into_keys().collect();
 
     assert!(!bin.is_empty(), "no Lua files in bin/");
@@ -120,7 +122,11 @@ fn registered_commands(desktop_rs: &str) -> BTreeSet<String> {
     };
     let block = &rest[..end];
     for piece in block.split(',') {
-        let name: String = piece.rsplit("::").next().unwrap().trim()
+        let name: String = piece
+            .rsplit("::")
+            .next()
+            .unwrap()
+            .trim()
             .chars()
             .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
             .collect();
@@ -168,7 +174,11 @@ fn every_frontend_invoke_has_a_backend_handler() {
             if !is_ts {
                 continue;
             }
-            let registry = if path.starts_with(&mac_src) { &mac } else { &handlers };
+            let registry = if path.starts_with(&mac_src) {
+                &mac
+            } else {
+                &handlers
+            };
             let text = read(&path).unwrap();
             for name in invoke_names(&text) {
                 if !registry.contains(&name) {
@@ -278,13 +288,17 @@ fn locales_have_no_empty_translation_strings() {
         for (line_no, line) in text.lines().enumerate() {
             let trimmed = line.trim();
             // Entries look like: key: "value",  (or 'value')
-            let Some(colon) = trimmed.find(':') else { continue };
+            let Some(colon) = trimmed.find(':') else {
+                continue;
+            };
             let key = trimmed[..colon].trim();
             if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
                 continue;
             }
             let rest = trimmed[colon + 1..].trim_start();
-            let Some(first) = rest.chars().next() else { continue };
+            let Some(first) = rest.chars().next() else {
+                continue;
+            };
             if first != '"' && first != '\'' && first != '`' {
                 continue;
             }
@@ -336,7 +350,10 @@ mod invoke_parser_tests {
             ])
         "#;
         let set = registered_commands(src);
-        assert!(registered_commands("generate_handler![macos_status, macos_stop]").contains("macos_status"));
+        assert!(
+            registered_commands("generate_handler![macos_status, macos_stop]")
+                .contains("macos_status")
+        );
         assert_eq!(set.len(), 3);
         assert!(set.contains("beta_two"));
     }
