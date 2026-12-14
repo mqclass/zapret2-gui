@@ -12,7 +12,7 @@
 //! 7. Custom Target Ping: User-specified domain or URL probing.
 
 use std::cmp::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -357,6 +357,9 @@ impl ProbeTarget {
 #[derive(Default)]
 struct ReportCache {
     generation: u64,
+    // A pooled connection carries the path of the engine that established
+    // it. Discard the pools together with measurements on every transition.
+    clients: Arc<ProbeClients>,
     completed: [Option<Instant>; ProbeTarget::ALL.len()],
     last_deep: Option<Instant>,
     report: DiagnosticsReport,
@@ -391,40 +394,46 @@ impl ReportCache {
     }
 }
 
+#[derive(Default)]
+struct ProbeClients {
+    standard: OnceLock<reqwest::Client>,
+    limited: OnceLock<reqwest::Client>,
+}
+
 /// Diagnostics service managing active network probes.
+#[derive(Default)]
 pub struct DiagnosticsService {
-    cache: Arc<RwLock<ReportCache>>,
-    measuring: Arc<tokio::sync::Mutex<()>>,
-    client: reqwest::Client,
-    /// Redirect-limited client for IPC-supplied (untrusted) probe targets (M-6).
-    untrusted_client: reqwest::Client,
+    cache: RwLock<ReportCache>,
+    measuring: tokio::sync::Mutex<()>,
+    invalidated: tokio::sync::Notify,
 }
 
 impl DiagnosticsService {
-    /// Creates a new instance with optimized timeouts and safe connection pooling.
     pub fn new() -> Self {
-        let client = Self::client_builder().build().unwrap_or_default();
-        // Untrusted probe targets get at most 2 redirects.
-        let untrusted_client = Self::client_builder()
+        Self::default()
+    }
+
+    // Build lazily outside the cache lock. A rapid stop/start or a tuning
+    // cycle may invalidate several generations without a single panel read.
+    fn client(&self) -> reqwest::Client {
+        let clients = self.cache.read().clients.clone();
+        clients.standard.get_or_init(|| Self::client_builder().build().unwrap_or_default()).clone()
+    }
+
+    fn untrusted_client(&self) -> reqwest::Client {
+        let clients = self.cache.read().clients.clone();
+        clients.limited.get_or_init(|| Self::client_builder()
             .redirect(reqwest::redirect::Policy::limited(2))
-            .build().unwrap_or_default();
-        Self {
-            cache: Arc::default(),
-            measuring: Arc::default(),
-            client,
-            untrusted_client,
-        }
+            .build().unwrap_or_default()).clone()
     }
 
     /// A separate connection pool for each measured launch. Never reuse a
     /// previous strategy's HTTP/2 session or route through a system proxy.
     pub fn for_strategy(&self) -> Result<Self, reqwest::Error> {
-        Ok(Self {
-            cache: self.cache.clone(),
-            measuring: self.measuring.clone(),
-            client: Self::client_builder().no_proxy().build()?,
-            untrusted_client: self.untrusted_client.clone(),
-        })
+        let client = Self::client_builder().no_proxy().build()?;
+        let service = Self::new();
+        service.cache.read().clients.standard.get_or_init(|| client);
+        Ok(service)
     }
 
     fn client_builder() -> reqwest::ClientBuilder {
@@ -445,6 +454,7 @@ impl DiagnosticsService {
     pub fn invalidate(&self) {
         let mut cache = self.cache.write();
         *cache = ReportCache { generation: cache.generation.wrapping_add(1), ..Default::default() };
+        self.invalidated.notify_waiters();
     }
 
     /// Measures DNS lookup and time to HTTP headers separately.
@@ -455,7 +465,7 @@ impl DiagnosticsService {
         port: u16,
         url: &str,
     ) -> ProbeMetric {
-        self.measure_endpoint_with(&self.client, name, host, port, url, ResponseCheck::Headers)
+        self.measure_endpoint_with(&self.client(), name, host, port, url, ResponseCheck::Headers)
             .await
     }
 
@@ -470,7 +480,7 @@ impl DiagnosticsService {
         port: u16,
         url: &str,
     ) -> ProbeMetric {
-        self.measure_endpoint_with(&self.untrusted_client, name, host, port, url, ResponseCheck::Headers)
+        self.measure_endpoint_with(&self.untrusted_client(), name, host, port, url, ResponseCheck::Headers)
             .await
     }
 
@@ -642,7 +652,7 @@ impl DiagnosticsService {
     /// Probes YouTube Web, without streaming video.
     pub async fn probe_youtube(&self) -> ProbeMetric {
         self.measure_endpoint_with(
-            &self.client,
+            &self.client(),
             "YouTube Web",
             "www.youtube.com",
             443,
@@ -662,7 +672,7 @@ impl DiagnosticsService {
     /// ~140 MB/day and risks tripping YouTube's bot defenses).
     pub async fn probe_youtube_deep(&self) -> ProbeMetric {
         self.measure_endpoint_with(
-            &self.client,
+            &self.client(),
             "YouTube Web",
             "www.youtube.com",
             443,
@@ -679,7 +689,7 @@ impl DiagnosticsService {
     /// Probes Discord Gateway.
     pub async fn probe_discord(&self) -> ProbeMetric {
         self.measure_endpoint_with(
-            &self.client,
+            &self.client(),
             "Discord Gateway",
             "discord.com",
             443,
@@ -692,7 +702,7 @@ impl DiagnosticsService {
     /// its HTTP response says nothing about a client's UDP voice connection.
     pub async fn probe_discord_cdn(&self) -> ProbeMetric {
         self.measure_endpoint_with(
-            &self.client,
+            &self.client(),
             "Discord CDN",
             "cdn.discordapp.com",
             443,
@@ -817,7 +827,7 @@ impl DiagnosticsService {
             }
         }
 
-        self.measure_endpoint_with(&self.untrusted_client, &host, &host, port, &url_str, ResponseCheck::Headers)
+        self.measure_endpoint_with(&self.untrusted_client(), &host, &host, port, &url_str, ResponseCheck::Headers)
             .await
     }
 
@@ -836,8 +846,21 @@ impl DiagnosticsService {
     }
 
     async fn measure_report(&self, targets: &[ProbeTarget], deep: bool) -> Result<DiagnosticsReport, String> {
+        // A stale deep check can otherwise hold the next run's panel behind
+        // DNS and body deadlines. Drop both pending and in-flight work.
+        let (generation, invalidated) = {
+            let cache = self.cache.read();
+            (cache.generation, self.invalidated.notified())
+        };
+        tokio::select! {
+            biased;
+            _ = invalidated => Err("ENGINE_CHANGED".into()),
+            result = self.measure_generation(targets, deep, generation) => result,
+        }
+    }
+
+    async fn measure_generation(&self, targets: &[ProbeTarget], deep: bool, generation: u64) -> Result<DiagnosticsReport, String> {
         let requested = Instant::now();
-        let generation = self.cache.read().generation;
         let _guard = self.measuring.lock().await;
         let (pending, mut report) = {
             let cache = self.cache.read();
@@ -1023,6 +1046,57 @@ mod tests {
         assert_eq!(serde_json::from_str::<ProbeTarget>(r#""discord_voice""#).unwrap(), DiscordVoice);
     }
 
+    #[tokio::test]
+    async fn engine_change_releases_queued_checks_before_the_previous_request_finishes() {
+        let service = DiagnosticsService::new();
+        let busy = service.measuring.lock().await;
+        let mut queued = Box::pin(service.run_probes_now_deep());
+        tokio::select! {
+            biased;
+            _ = &mut queued => panic!("the first measurement is still in progress"),
+            _ = std::future::ready(()) => {}
+        }
+        service.invalidate();
+        let result = tokio::time::timeout(Duration::from_secs(1), queued).await.unwrap();
+        assert_eq!(result.unwrap_err(), "ENGINE_CHANGED");
+        drop(busy);
+        assert!(service.visible_report(Some(vec![])).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn connection_reuse_stops_at_an_engine_change() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (sent, mut seen) = tokio::sync::mpsc::channel(4);
+        let server = tokio::spawn(async move {
+            for id in 1u32.. {
+                let (stream, _) = listener.accept().await.unwrap();
+                let sent = sent.clone();
+                tokio::spawn(async move {
+                    let (read, mut write) = stream.into_split();
+                    let mut lines = BufReader::new(read).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        if !line.is_empty() { continue; }
+                        if sent.send(id).await.is_err() { break; }
+                        if write.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").await.is_err() { break; }
+                    }
+                });
+            }
+        });
+        let service = DiagnosticsService::new();
+        let url = format!("http://{addr}/");
+        let mut connections = Vec::new();
+        for i in 0..4 {
+            if i == 2 { service.invalidate(); }
+            let metric = service.measure_endpoint("test", "127.0.0.1", addr.port(), &url).await;
+            assert_eq!(metric.http_status, Some(204));
+            connections.push(tokio::time::timeout(Duration::from_secs(1), seen.recv()).await.unwrap().unwrap());
+        }
+        server.abort();
+        assert_eq!(connections, [1, 1, 2, 2]);
+    }
+
     /// Behaviors for the local test HTTP server (one connection).
     enum TestBody {
         Payload(&'static [u8]),
@@ -1102,7 +1176,7 @@ mod tests {
         ] {
             let addr = spawn_test_server(TestBody::Payload(body)).await;
             let metric = diag.measure_endpoint_with(
-                &diag.client, "CDN", "127.0.0.1", addr.port(), &format!("http://{addr}/"),
+                &diag.client(), "CDN", "127.0.0.1", addr.port(), &format!("http://{addr}/"),
                 super::ResponseCheck::Avatar,
             ).await;
             assert_eq!(metric.http_status, Some(200));
@@ -1191,7 +1265,7 @@ mod tests {
     async fn deep_metric_from(addr: std::net::SocketAddr) -> super::ProbeMetric {
         let diag = DiagnosticsService::new();
         diag.measure_endpoint_with(
-            &diag.client,
+            &diag.client(),
             "test",
             "127.0.0.1",
             addr.port(),
