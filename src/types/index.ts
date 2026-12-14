@@ -160,6 +160,8 @@ export interface LuaStrategy {
 
 export interface LogEntry {
   timestamp: number;
+  /** Stable across snapshot and event delivery, absent on older services. */
+  sequence?: number | null;
   level: "stdout" | "stderr" | "info" | "warn" | "error" | "tgproxy";
   message: string;
   /** Client-side monotonic id for stable React keys (assigned at ingest, not from backend). */

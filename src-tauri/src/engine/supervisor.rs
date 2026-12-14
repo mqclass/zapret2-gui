@@ -21,7 +21,7 @@ use crate::engine::events::{EventSink, SinkSlot};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc::{channel, unbounded_channel, Receiver, Sender, UnboundedReceiver, UnboundedSender};
-use tokio::time::interval;
+use tokio::sync::oneshot;
 
 use crate::engine::logger::FileLogger;
 use crate::platform::job_object::JobObject;
@@ -33,7 +33,7 @@ use crate::platform::process::{
 };
 
 /// Maximum log capacity in RAM to ensure memory consumption stays well below 20 MB.
-const MAX_LOG_CAPACITY: usize = 1_000;
+pub(crate) const MAX_LOG_CAPACITY: usize = 1_000;
 
 /// Auto-hostlist file name inside the user lists directory. One file
 /// shared by every strategy: what was learned about the user's
@@ -303,6 +303,15 @@ pub struct LogEntry {
     pub timestamp: u64,
     pub level: String, // "stdout", "stderr", "info", "warn", "error"
     pub message: String,
+    /// Assigned by the ring's sole writer, shared by snapshots and live events.
+    #[serde(default)]
+    pub sequence: Option<u64>,
+}
+
+#[derive(Debug)]
+enum LogCommand {
+    Line(LogEntry),
+    Clear(oneshot::Sender<u64>),
 }
 
 /// Snapshot of the supervisor status for UI rendering.
@@ -402,7 +411,7 @@ pub struct Supervisor {
     job_object: Arc<JobObject>,
 
     ring_buffer: Arc<Mutex<VecDeque<LogEntry>>>,
-    log_tx: Sender<LogEntry>,
+    log_tx: Sender<LogCommand>,
     file_logger: Arc<FileLogger>,
 
     sink: SinkSlot,
@@ -449,7 +458,7 @@ impl Supervisor {
         let ring_buffer = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_LOG_CAPACITY)));
         let file_logger = Arc::new(FileLogger::new());
 
-        let (log_tx, log_rx) = channel::<LogEntry>(2_000);
+        let (log_tx, log_rx) = channel(2_000);
         let (recovery_tx, recovery_rx) = unbounded_channel::<(u64, Option<String>, Option<Vec<String>>)>();
 
         let supervisor = Self {
@@ -482,17 +491,7 @@ impl Supervisor {
         // Spawn high-throughput micro-batching engine
         supervisor.spawn_micro_batching_worker(log_rx);
 
-        // Let the flush task exit as soon as the last writer is gone.
-        let file_logger_flush = Arc::downgrade(&file_logger);
-        tokio::spawn(async move {
-            let mut ticker = interval(Duration::from_secs(5));
-            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                ticker.tick().await;
-                let Some(logger) = file_logger_flush.upgrade() else { break };
-                logger.flush();
-            }
-        });
+        file_logger.spawn_flush_worker();
 
         supervisor.log("info", "zapret2 v1.0.9 initialized. WinDivert and WFP subsystem ready.");
         supervisor.log("info", "Ready to start DPI bypass. Select a strategy to begin.");
@@ -505,43 +504,54 @@ impl Supervisor {
         self.sink.set(sink);
     }
 
-    // Idle workers sleep on the channel. The deadline starts at the first
-    // entry and never moves, even under a continuous stream of messages.
-    async fn read_log_batch(rx: &mut Receiver<LogEntry>, batch: &mut Vec<LogEntry>) -> bool {
-        batch.clear();
-        let Some(first) = rx.recv().await else { return false };
-        batch.push(first);
-        let deadline = tokio::time::sleep(Duration::from_millis(BATCH_FLUSH_INTERVAL_MS));
-        tokio::pin!(deadline);
-        while batch.len() < 100 {
-            tokio::select! {
-                biased;
-                _ = &mut deadline => break,
-                entry = rx.recv() => match entry {
-                    Some(entry) => batch.push(entry),
-                    None => break,
-                }
-            }
-        }
-        true
+    fn spawn_micro_batching_worker(&self, log_rx: Receiver<LogCommand>) {
+        tokio::spawn(Self::run_log_worker(log_rx, self.ring_buffer.clone(), self.sink.clone()));
     }
 
-    fn spawn_micro_batching_worker(&self, mut log_rx: Receiver<LogEntry>) {
-        let ring_buffer = self.ring_buffer.clone();
-        let sink = self.sink.clone();
-
-        tokio::spawn(async move {
-            let mut batch = Vec::with_capacity(100);
-            while Self::read_log_batch(&mut log_rx, &mut batch).await {
-                {
-                    let mut buffer = ring_buffer.lock();
-                    let overflow = (buffer.len() + batch.len()).saturating_sub(MAX_LOG_CAPACITY);
-                    buffer.drain(..overflow);
-                    buffer.extend(batch.iter().cloned());
+    // One ordered queue for appends and clears. A clear discards even the
+    // partially collected batch and acknowledges only after the ring is empty.
+    async fn run_log_worker(
+        mut rx: Receiver<LogCommand>, ring: Arc<Mutex<VecDeque<LogEntry>>>, sink: SinkSlot,
+    ) {
+        let mut batch = Vec::with_capacity(100);
+        // Start a new range on service restart. Unix microseconds fit exactly in JS.
+        let mut sequence = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_micros() as u64;
+        while let Some(first) = rx.recv().await {
+            let deadline = tokio::time::sleep(Duration::from_millis(BATCH_FLUSH_INTERVAL_MS));
+            tokio::pin!(deadline);
+            let mut command = first;
+            loop {
+                match command {
+                    LogCommand::Clear(done) => {
+                        batch.clear();
+                        ring.lock().clear();
+                        sink.emit_logs_cleared(sequence);
+                        let _ = done.send(sequence);
+                        break;
+                    }
+                    LogCommand::Line(mut entry) => {
+                        sequence += 1;
+                        entry.sequence = Some(sequence);
+                        batch.push(entry);
+                    }
                 }
-                sink.emit_log_batch(&batch);
+                if batch.len() == 100 { break; }
+                command = tokio::select! {
+                    biased;
+                    _ = &mut deadline => break,
+                    next = rx.recv() => match next { Some(next) => next, None => break },
+                };
             }
-        });
+            if batch.is_empty() { continue; }
+            {
+                let mut buffer = ring.lock();
+                let overflow = (buffer.len() + batch.len()).saturating_sub(MAX_LOG_CAPACITY);
+                buffer.drain(..overflow);
+                buffer.extend(batch.iter().cloned());
+            }
+            sink.emit_log_batch(&batch);
+            batch.clear();
+        }
     }
 
     /// Emits a structured log event into the supervisor pipeline.
@@ -557,9 +567,10 @@ impl Supervisor {
             timestamp: now,
             level: level.to_string(),
             message: message.to_string(),
+            sequence: None,
         };
 
-        let _ = self.log_tx.try_send(entry);
+        let _ = self.log_tx.try_send(LogCommand::Line(entry));
     }
 
     /// Opens the logs folder in Windows Explorer. Returns the opened path
@@ -640,15 +651,17 @@ impl Supervisor {
         }
     }
 
-    /// Retrieves all buffered log entries currently stored in the ring buffer.
-    pub fn get_all_logs(&self) -> Vec<LogEntry> {
-        self.ring_buffer.lock().iter().cloned().collect()
+    /// Clone only the requested tail, in chronological order.
+    pub fn recent_logs(&self, limit: usize) -> Vec<LogEntry> {
+        let buffer = self.ring_buffer.lock();
+        buffer.range(buffer.len().saturating_sub(limit)..).cloned().collect()
     }
 
     /// Clears the log ring buffer.
-    pub fn clear_logs(&self) {
-        self.ring_buffer.lock().clear();
-        self.sink.emit_logs_cleared();
+    pub async fn clear_logs(&self) -> Result<u64, String> {
+        let (done, cleared) = oneshot::channel();
+        self.log_tx.send(LogCommand::Clear(done)).await.map_err(|_| "log worker stopped")?;
+        cleared.await.map_err(|_| "log worker stopped".to_owned())
     }
 
     /// User-initiated start (UI, tray, autostart). Bumps the generation and
@@ -1340,11 +1353,12 @@ impl Supervisor {
                         .duration_since(UNIX_EPOCH)
                         .unwrap_or_default()
                         .as_secs();
-                    let _ = log_tx_stdout.try_send(LogEntry {
+                    let _ = log_tx_stdout.try_send(LogCommand::Line(LogEntry {
                         timestamp: now,
                         level: "stdout".into(),
                         message: line,
-                    });
+                        sequence: None,
+                    }));
                 }
             });
         }
@@ -1381,11 +1395,12 @@ impl Supervisor {
                         .duration_since(UNIX_EPOCH)
                         .unwrap_or_default()
                         .as_secs();
-                    let _ = log_tx_stderr.try_send(LogEntry {
+                    let _ = log_tx_stderr.try_send(LogCommand::Line(LogEntry {
                         timestamp: now,
                         level: "stderr".into(),
                         message: line,
-                    });
+                        sequence: None,
+                    }));
                 }
             });
         }
@@ -3588,20 +3603,37 @@ impl Supervisor {
 mod tests {
     use super::*;
 
+    fn log_line(timestamp: u64) -> LogCommand {
+        LogCommand::Line(LogEntry { timestamp, level: "info".into(), message: String::new(), sequence: None })
+    }
+
     #[tokio::test]
     async fn log_batches_preserve_order_and_flush_on_close() {
-        let (tx, mut rx) = channel(105);
-        for timestamp in 0..105 {
-            tx.try_send(LogEntry { timestamp, level: "info".into(), message: String::new() }).unwrap();
-        }
+        let (tx, rx) = channel(1105);
+        let ring = Arc::default();
+        for timestamp in 0..1105 { tx.try_send(log_line(timestamp)).unwrap(); }
         drop(tx);
-        let mut batch = Vec::new();
-        let mut received = Vec::new();
-        while Supervisor::read_log_batch(&mut rx, &mut batch).await {
-            assert!((1..=100).contains(&batch.len()));
-            received.extend(batch.iter().map(|e| e.timestamp));
-        }
-        assert_eq!(received, (0..105).collect::<Vec<_>>());
+        Supervisor::run_log_worker(rx, Arc::clone(&ring), SinkSlot::new()).await;
+        let logs = ring.lock();
+        assert_eq!(logs.iter().map(|e| e.timestamp).collect::<Vec<_>>(), (105..1105).collect::<Vec<_>>());
+        assert_eq!(logs.back().unwrap().sequence.unwrap() - logs.front().unwrap().sequence.unwrap(), 999);
+    }
+
+    #[tokio::test]
+    async fn clearing_queued_logs_keeps_only_entries_after_the_barrier() {
+        let (tx, rx) = channel(110);
+        let (done, cleared) = oneshot::channel();
+        let ring = Arc::default();
+        for timestamp in 0..105 { tx.try_send(log_line(timestamp)).unwrap(); }
+        tx.try_send(LogCommand::Clear(done)).unwrap();
+        tx.try_send(log_line(105)).unwrap();
+        drop(tx);
+        Supervisor::run_log_worker(rx, Arc::clone(&ring), SinkSlot::new()).await;
+        let through = cleared.await.unwrap();
+        let logs = ring.lock();
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0].timestamp, 105);
+        assert_eq!(logs[0].sequence, Some(through + 1));
     }
 
     #[test]

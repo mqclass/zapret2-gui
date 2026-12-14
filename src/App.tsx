@@ -8,7 +8,6 @@ import {
   EngineSnapshot,
   DiagnosticsReport,
   LuaStrategy,
-  LogEntry,
   SystemStatusResponse,
   SupervisorStatusResponse,
   ConflictItem,
@@ -50,6 +49,7 @@ import {
   readDraftAccent,
 } from "./utils/accent";
 import { useWatchdog } from "./utils/useWatchdog";
+import { useEngineLogs } from './utils/useEngineLogs';
 import { isProbeCycleRunning, onProbeCycleEnd } from "./utils/watchdog";
 import { save } from "@tauri-apps/plugin-dialog";
 
@@ -59,11 +59,6 @@ const DiagnosticsLogsView = React.lazy(() => import("./components/views/Diagnost
 const SettingsView = React.lazy(() => import("./components/views/SettingsView").then(m => ({ default: m.SettingsView })));
 
 const EXPERT_MODE_STORAGE_KEY = "zapret2.expert_mode";
-const LOG_LIMIT = 1000;
-function appendLogs(previous: LogEntry[], incoming: LogEntry[]) {
-  if (incoming.length >= LOG_LIMIT) return incoming.slice(-LOG_LIMIT);
-  return previous.slice(Math.max(0, previous.length + incoming.length - LOG_LIMIT)).concat(incoming);
-}
 
 const EASE_OUT = [0.22, 1, 0.36, 1] as const;
 const pageVariants = {
@@ -156,7 +151,6 @@ const AppContent: React.FC = () => {
 
   const [strategies, setStrategies] = useState<LuaStrategy[]>([]);
   const [selectedStrategyId, setSelectedStrategyId] = useState<string>("flowseal-alt");
-  const [logs, setLogs] = useState<LogEntry[]>([]);
   const [conflicts, setConflicts] = useState<ConflictItem[]>([]);
   const [isResolvingConflicts, setIsResolvingConflicts] = useState<boolean>(false);
   const [isStrayCleaning, setIsStrayCleaning] = useState<boolean>(false);
@@ -670,35 +664,12 @@ const AppContent: React.FC = () => {
   }, [handleRefreshProbes, invalidateMetrics]);
   useEffect(() => () => window.clearTimeout(refreshTimer.current), []);
 
-  // Keep the bounded buffer live while other screens are open, without
-  // re-rendering the shell for batches those screens never display.
-  const pendingLogsRef = useRef<LogEntry[]>([]);
   const showLogs = activeTab === 'diagnostics' || activeTab === 'telegram' ||
     (activeTab === 'dashboard' && expertMode && !expertLayout.hidden.includes('logs'));
-  const logsVisible = useRef(showLogs);
+  const { logs, handleRefreshLogs, isRefreshingLogs, handleClearLogs, addWarning } = useEngineLogs(showLogs, setErrorAlert);
 
   // A slow attach must not let a heartbeat re-enable the controls mid-command.
   const engineTransitionRef = useRef(false);
-
-  // Monotonic client-side ids for stable React keys (backend entries have none).
-  const logSeqRef = useRef(0);
-  const assignLogIds = useCallback((entries: LogEntry[]): LogEntry[] => {
-    return (entries.length > LOG_LIMIT ? entries.slice(-LOG_LIMIT) : entries).map((e) =>
-      e.id != null ? e : { ...e, id: logSeqRef.current++ }
-    );
-  }, []);
-
-  const flushLogs = useCallback(() => {
-    if (document.hidden || !logsVisible.current || !pendingLogsRef.current.length) return;
-    const batch = assignLogIds(pendingLogsRef.current);
-    pendingLogsRef.current = [];
-    setLogs(prev => appendLogs(prev, batch));
-  }, [assignLogIds]);
-
-  React.useLayoutEffect(() => {
-    logsVisible.current = showLogs;
-    if (showLogs) flushLogs();
-  }, [showLogs, flushLogs]);
 
   // Only the dashboard and diagnostics consume periodic light measurements.
   // Manual deep checks and the watchdog have independent schedules.
@@ -759,7 +730,6 @@ const AppContent: React.FC = () => {
   // Initial data loading and event subscriptions
   useEffect(() => {
     let disposed = false;
-    let flushTimer: number | undefined;
     // Avoid dispatching a shell update at all when only the clocks or the
     // backend log count changed. Commands and events invalidate this snapshot
     // even when the next heartbeat returns to the same state as the last one.
@@ -890,29 +860,7 @@ const AppContent: React.FC = () => {
         console.error("Failed to discover Lua strategies:", err);
       });
 
-    // 3. Initial logs query
-    invoke<LogEntry[]>("get_logs")
-      .then((initialLogs) => {
-        if (!disposed) setLogs(assignLogIds(initialLogs));
-      })
-      .catch((err) => console.error("Failed to fetch initial logs:", err));
-
-    // 4. Listen for micro-batched logs from Rust supervisor and buffer them
-    const unlistenLogsPromise = listen<LogEntry[]>("log-batch", (event) => {
-      if (disposed || !event.payload.length) return;
-      const buffer = pendingLogsRef.current;
-      if (event.payload.length >= LOG_LIMIT) pendingLogsRef.current = event.payload.slice(-LOG_LIMIT);
-      else {
-        const overflow = buffer.length + event.payload.length - LOG_LIMIT;
-        if (overflow > 0) buffer.splice(0, overflow);
-        buffer.push(...event.payload);
-      }
-      if (logsVisible.current && !document.hidden && flushTimer === undefined) {
-        flushTimer = window.setTimeout(() => { flushTimer = undefined; flushLogs(); }, 200);
-      }
-    });
-
-    // 5. Listen for supervisor state transitions
+    // 3. Listen for supervisor state transitions
     const unlistenStatePromise = listen<SupervisorState>("state-changed", (event) => {
       if (disposed) return;
       statusRevision.current++;
@@ -920,12 +868,6 @@ const AppContent: React.FC = () => {
       setStatus(prev => prev.state === event.payload ? prev : { ...prev, state: event.payload });
       if (event.payload === 'starting' || event.payload === 'stopping') invalidateMetrics();
       else scheduleRefresh();
-    });
-
-    // 7. Listen for logs-cleared event
-    const unlistenClearPromise = listen<void>("logs-cleared", () => {
-      pendingLogsRef.current = [];
-      setLogs([]);
     });
 
     // Lightweight heartbeat: supervisor state + elevation only (no process snapshot).
@@ -969,7 +911,6 @@ const AppContent: React.FC = () => {
     const onVisibility = () => {
       scheduleForeground();
       if (document.hidden) return;
-      flushLogs();
       pollStatus();
       if (performance.now() - lastScan >= 60000) scanConflicts();
     };
@@ -979,16 +920,12 @@ const AppContent: React.FC = () => {
     return () => {
       disposed = true;
       document.removeEventListener("visibilitychange", onVisibility);
-      window.clearTimeout(flushTimer);
-      pendingLogsRef.current = [];
       clearInterval(heartbeat);
       clearInterval(conflictsTimer);
-      unlistenLogsPromise.then((unlisten) => unlisten());
       unlistenStatePromise.then((unlisten) => unlisten());
       unlistenProbesPromise.then((unlisten) => unlisten());
-      unlistenClearPromise.then((unlisten) => unlisten());
     };
-  }, [assignLogIds, flushLogs, invalidateMetrics, scheduleRefresh, uptime]);
+  }, [invalidateMetrics, scheduleRefresh, uptime]);
 
   // Auto-dismiss alerts after timeout
   useEffect(() => {
@@ -1256,37 +1193,6 @@ const AppContent: React.FC = () => {
     }
   }, [quicToTcpOn, strategies, status.state, status.active_strategy, status.active_custom_args, handleStop, handleStartStrategy]);
 
-  const [isRefreshingLogs, setIsRefreshingLogs] = useState(false);
-
-  // Manual log refresh (user-initiated): the live `log-batch` event stream is the
-  // single continuous source — no competing poller (that caused lost/duplicated lines).
-  const handleRefreshLogs = useCallback(async () => {
-    setIsRefreshingLogs(true);
-    try {
-      const refreshed = await invoke<LogEntry[]>("get_logs");
-      if (refreshed) {
-        // Buffered entries are a subset of the ring buffer: drop them to avoid dupes.
-        pendingLogsRef.current = [];
-        setLogs(assignLogIds(refreshed));
-      }
-    } catch (err: any) {
-      console.error("Failed to refresh logs:", err);
-      setErrorAlert(formatErrorMessage(err));
-    } finally {
-      setIsRefreshingLogs(false);
-    }
-  }, [assignLogIds]);
-
-  const handleClearLogs = useCallback(async () => {
-    try {
-      await invoke("clear_logs");
-      pendingLogsRef.current = [];
-      setLogs([]);
-    } catch (err: any) {
-      console.error("Failed to clear logs:", err);
-    }
-  }, []);
-
   const handleRelaunchElevated = useCallback(async () => {
     try {
       await invoke("relaunch_elevated");
@@ -1301,14 +1207,8 @@ const AppContent: React.FC = () => {
     try {
       const count = await invoke<number>("kill_stray_processes");
       if (count > 0) {
-        const entry: LogEntry = {
-          id: logSeqRef.current++,
-          timestamp: Math.floor(Date.now() / 1000),
-          level: "warn",
-          message: `Terminated ${count} orphaned winws2.exe process(es)`,
-        };
         setSuccessAlert(`${t.alerts.strayTerminated} ${count}`);
-        setLogs((prev) => appendLogs(prev, [entry]));
+        addWarning(`Terminated ${count} orphaned winws2.exe process(es)`);
       }
     } catch (err: any) {
       console.error("Failed to kill stray processes:", err);
@@ -1316,7 +1216,7 @@ const AppContent: React.FC = () => {
     } finally {
       setIsStrayCleaning(false);
     }
-  }, [t.alerts.strayTerminated]);
+  }, [t.alerts.strayTerminated, addWarning]);
 
   const handleResolveConflicts = useCallback(async () => {
     setIsResolvingConflicts(true);

@@ -24,6 +24,7 @@ import {
 import { TgProxyStatus, LogEntry, SupervisorState, TelegramRoutes } from "../../types";
 import { useI18n } from "../../i18n";
 import { notifyUser } from "../../utils/notify";
+import { isTelegramLog } from '../../utils/telegramLog';
 import { createEngineUptime } from '../EngineUptime';
 import './telegram.css';
 const QRCodeSVG = React.lazy(() => import("qrcode.react").then(m => ({ default: m.QRCodeSVG })));
@@ -380,7 +381,7 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
     }
   }, [status, fail]);
 
-  const tgLogs = React.useMemo(() => logs?.filter(l => l.level === 'tgproxy' || l.message.startsWith('[tg-bridge]')).slice(-60) ?? [], [logs]);
+  const tgLogs = React.useMemo(() => logs?.filter(isTelegramLog).slice(-60) ?? [], [logs]);
 
   const state = unavailable ? 'error' : status?.state ?? 'stopped';
   const isRunning = state === "running";

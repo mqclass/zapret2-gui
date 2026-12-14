@@ -145,7 +145,8 @@ async fn main() {
     );
 
     // Broadcast engine events to pipe clients.
-    let (event_tx, _rx) = broadcast::channel(256);
+    // Only real subscriptions should retain batches in the broadcast queue.
+    let (event_tx, _) = broadcast::channel(256);
     let sink: Arc<dyn EventSink> = Arc::new(PipeSink::new(event_tx.clone()));
     supervisor.set_event_sink(sink.clone());
 

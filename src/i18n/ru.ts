@@ -341,7 +341,7 @@ export const ru: Translations = {
     autoScroll: "Автопрокрутка",
     clear: "Очистить",
     empty: "Журнал пуст. Включите обход, чтобы просмотреть вывод winws2.",
-    showingLatest: "Показаны последние 500 записей",
+    showingLatest: "Показаны последние {count} записей",
     openFolder: "Папка с логами",
     openFolderErrorTitle: "Не удалось открыть папку с логами",
     openFolderErrorBody: "Ошибка: {error}",

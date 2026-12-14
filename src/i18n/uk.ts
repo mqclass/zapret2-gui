@@ -341,7 +341,7 @@ export const uk: Translations = {
     autoScroll: "Автопрокрутка",
     clear: "Очистити",
     empty: "Журнал порожній. Увімкніть обхід, щоб переглянути вивід winws2.",
-    showingLatest: "Показано останні 500 записів",
+    showingLatest: "Показано останні {count} записів",
     openFolder: "Папка з логами",
     openFolderErrorTitle: "Не вдалося відкрити папку з логами",
     openFolderErrorBody: "Помилка: {error}",

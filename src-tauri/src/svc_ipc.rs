@@ -140,6 +140,9 @@ pub enum ServerMessage {
         status: Option<SupervisorStatus>,
         #[serde(skip_serializing_if = "Option::is_none")]
         logs: Option<Vec<LogEntry>>,
+        /// Same sequence as the event on the independent subscription stream.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cleared_through: Option<u64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         tgproxy_status: Option<TgProxyStatus>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -158,17 +161,22 @@ pub enum SvcEvent {
     LogBatch { batch: Vec<LogEntry> },
     StateChanged { state: SupervisorState },
     ProbeUpdate { report: DiagnosticsReport },
-    LogsCleared,
+    LogsCleared { #[serde(default)] through: Option<u64> },
     TgproxyState { state: SupervisorState },
 }
 
 impl ServerMessage {
     pub fn ok() -> Self {
+        Self::acknowledge(None)
+    }
+
+    pub fn acknowledge(cleared_through: Option<u64>) -> Self {
         Self::Response {
             ok: true,
             error: None,
             status: None,
             logs: None,
+            cleared_through,
             tgproxy_status: None,
             secret: None,
             rtt_ms: None,
@@ -181,6 +189,7 @@ impl ServerMessage {
             error: Some(msg.into()),
             status: None,
             logs: None,
+            cleared_through: None,
             tgproxy_status: None,
             secret: None,
             rtt_ms: None,
@@ -191,6 +200,18 @@ impl ServerMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_clear_can_arrive_on_either_stream_including_legacy_peers() {
+        let old = r#"{"type":"event","event":"logs-cleared"}"#;
+        assert!(matches!(serde_json::from_str(old), Ok(ServerMessage::Event(SvcEvent::LogsCleared { through: None }))));
+        let old = r#"{"type":"response","ok":true}"#;
+        assert!(matches!(serde_json::from_str(old), Ok(ServerMessage::Response { cleared_through: None, .. })));
+        let through = Some(1_800_000_000_000_001);
+        let event = ServerMessage::Event(SvcEvent::LogsCleared { through });
+        let reply = ServerMessage::acknowledge(through);
+        assert_eq!(serde_json::to_value(event).unwrap()["through"], serde_json::to_value(reply).unwrap()["cleared_through"]);
+    }
 
     #[test]
     fn only_explicit_probe_starts_are_temporary() {

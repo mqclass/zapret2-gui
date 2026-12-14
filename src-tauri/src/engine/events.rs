@@ -24,7 +24,7 @@ pub trait EventSink: Send + Sync {
     /// The supervisor lifecycle state changed.
     fn emit_state_changed(&self, state: SupervisorState);
     /// The in-memory log buffer was cleared.
-    fn emit_logs_cleared(&self);
+    fn emit_logs_cleared(&self, through: u64);
     /// The Telegram bridge state changed.
     fn emit_tgproxy_state(&self, state: SupervisorState);
 }
@@ -36,7 +36,7 @@ pub struct NullSink;
 impl EventSink for NullSink {
     fn emit_log_batch(&self, _batch: &[LogEntry]) {}
     fn emit_state_changed(&self, _state: SupervisorState) {}
-    fn emit_logs_cleared(&self) {}
+    fn emit_logs_cleared(&self, _through: u64) {}
     fn emit_tgproxy_state(&self, _state: SupervisorState) {}
 }
 
@@ -59,8 +59,8 @@ impl EventSink for TauriSink {
     fn emit_state_changed(&self, state: SupervisorState) {
         let _ = self.handle.emit("state-changed", state);
     }
-    fn emit_logs_cleared(&self) {
-        let _ = self.handle.emit("logs-cleared", ());
+    fn emit_logs_cleared(&self, through: u64) {
+        let _ = self.handle.emit("logs-cleared", through);
     }
     fn emit_tgproxy_state(&self, state: SupervisorState) {
         let _ = self.handle.emit("tgproxy-state", state);
@@ -92,8 +92,8 @@ impl SinkSlot {
     pub fn emit_state_changed(&self, state: SupervisorState) {
         self.inner.read().emit_state_changed(state);
     }
-    pub fn emit_logs_cleared(&self) {
-        self.inner.read().emit_logs_cleared();
+    pub fn emit_logs_cleared(&self, through: u64) {
+        self.inner.read().emit_logs_cleared(through);
     }
     pub fn emit_tgproxy_state(&self, state: SupervisorState) {
         self.inner.read().emit_tgproxy_state(state);

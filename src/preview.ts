@@ -74,7 +74,8 @@ const hosts: SmartHostsStatus = {
   youtube_blocked_count: 0, youtube_asset_healing_enabled: false, youtube_asset_fixed_count: 0,
 };
 const epoch = () => Math.floor(Date.now() / 1000);
-const logs = [{ timestamp: epoch(), level: 'info', message: 'Демо • Сеть и настройки Windows не изменяются' }];
+let logSequence = 0;
+const logs = [{ sequence: ++logSequence, timestamp: epoch(), level: 'info', message: 'Демо • Сеть и настройки Windows не изменяются' }];
 function snapshot(): EngineSnapshot {
   return { engine_revision: engineRevision, state: active ? 'running' : 'stopped',
     pid: active ? simulatedPid : null, active_strategy: active, active_custom_args: false };
@@ -169,7 +170,7 @@ mockIPC(async (command, payload) => {
       else engineRevision++;
       changeEngine(command === 'stop_supervisor' ? null : String(args?.strategyId || settings.last_strategy_id || strategies[0].id));
       if (active) settings.last_strategy_id = active;
-      const entry = { timestamp: epoch(), level: 'info', message: `Демо • ${active || 'OFF'}` };
+      const entry = { sequence: ++logSequence, timestamp: epoch(), level: 'info', message: `Демо • ${active || 'OFF'}` };
       logs.push(entry);
       if (logs.length > 1000) logs.shift();
       await emit('state-changed', active ? 'running' : 'stopped');
@@ -177,7 +178,12 @@ mockIPC(async (command, payload) => {
       return;
     }
     case 'get_logs': return logs.slice();
-    case 'clear_logs': logs.length = 0; return;
+    case 'clear_logs': {
+      const through = logSequence;
+      logs.length = 0;
+      await emit('logs-cleared', through);
+      return through;
+    }
     case 'list_strategies': return strategies;
     case 'list_domain_files': case 'read_domain_list': return [];
     case 'get_app_split_config': return { mode: 'disabled', apps: [] };
@@ -234,7 +240,7 @@ mockIPC(async (command, payload) => {
       tgStarted = epoch();
       telegram.state = command === 'start_tgproxy' ? 'running' : 'stopped';
       telegram.secret ||= '0'.repeat(32);
-      const entry = { timestamp: tgStarted, level: 'tgproxy', message: `[tg-bridge] Демо • ${telegram.state}` };
+      const entry = { sequence: ++logSequence, timestamp: tgStarted, level: 'tgproxy', message: `[tg-bridge] Демо • ${telegram.state}` };
       logs.push(entry);
       if (logs.length > 1000) logs.shift();
       await emit('log-batch', [entry]);

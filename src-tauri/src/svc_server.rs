@@ -56,6 +56,7 @@ impl PipeSink {
 
 impl EventSink for PipeSink {
     fn emit_log_batch(&self, batch: &[LogEntry]) {
+        if self.tx.receiver_count() == 0 { return; }
         let _ = self.tx.send(SvcEvent::LogBatch {
             batch: batch.to_vec(),
         });
@@ -63,8 +64,8 @@ impl EventSink for PipeSink {
     fn emit_state_changed(&self, state: SupervisorState) {
         let _ = self.tx.send(SvcEvent::StateChanged { state });
     }
-    fn emit_logs_cleared(&self) {
-        let _ = self.tx.send(SvcEvent::LogsCleared);
+    fn emit_logs_cleared(&self, through: u64) {
+        let _ = self.tx.send(SvcEvent::LogsCleared { through: Some(through) });
     }
     fn emit_tgproxy_state(&self, state: SupervisorState) {
         let _ = self.tx.send(SvcEvent::TgproxyState { state });
@@ -140,6 +141,7 @@ async fn handle_client<S>(
                             error: None,
                             status: Some(supervisor.status()),
                             logs: None,
+                            cleared_through: None,
                             tgproxy_status: None,
                             secret: None,
                             rtt_ms: None,
@@ -174,23 +176,24 @@ async fn handle_client<S>(
                         let _ = write_msg(&writer, &reply).await;
                     }
                     ClientMessage::GetLogs { limit } => {
-                        let mut logs = supervisor.get_all_logs();
-                        if logs.len() > limit {
-                            logs = logs.split_off(logs.len() - limit);
-                        }
+                        let logs = supervisor.recent_logs(limit);
                         let _ = write_msg(&writer, &ServerMessage::Response {
                             ok: true,
                             error: None,
                             status: None,
                             logs: Some(logs),
+                            cleared_through: None,
                             tgproxy_status: None,
                             secret: None,
                             rtt_ms: None,
                         }).await;
                     }
                     ClientMessage::ClearLogs => {
-                        supervisor.clear_logs();
-                        let _ = write_msg(&writer, &ServerMessage::ok()).await;
+                        let reply = match supervisor.clear_logs().await {
+                            Ok(through) => ServerMessage::acknowledge(Some(through)),
+                            Err(e) => ServerMessage::err(e),
+                        };
+                        let _ = write_msg(&writer, &reply).await;
                     }
                     ClientMessage::Subscribe => {
                         if event_rx.is_none() {
@@ -234,6 +237,7 @@ async fn handle_client<S>(
                             error: None,
                             status: None,
                             logs: None,
+                            cleared_through: None,
                             tgproxy_status: Some(tgproxy.get_status()),
                             secret: None,
                             rtt_ms: None,
@@ -253,6 +257,7 @@ async fn handle_client<S>(
                                 error: None,
                                 status: None,
                                 logs: None,
+                                cleared_through: None,
                                 tgproxy_status: None,
                                 secret: Some(secret),
                                 rtt_ms: None,
@@ -282,6 +287,7 @@ async fn handle_client<S>(
                                 error: None,
                                 status: None,
                                 logs: None,
+                                cleared_through: None,
                                 tgproxy_status: None,
                                 secret: None,
                                 rtt_ms: Some(rtt.as_millis() as u64),

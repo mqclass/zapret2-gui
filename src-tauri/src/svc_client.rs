@@ -314,12 +314,15 @@ impl SvcClient {
         }
     }
 
-    pub async fn clear_logs(&self) -> Result<(), String> {
+    pub async fn clear_logs(&self) -> Result<Option<u64>, String> {
         let msg = self
             .roundtrip(&ClientMessage::ClearLogs)
             .await
             .map_err(|e| e.to_string())?;
-        Self::into_response(msg).map(|_| ())
+        match Self::into_response(msg)? {
+            ServerMessage::Response { cleared_through, .. } => Ok(cleared_through),
+            _ => Err("unexpected clear response".into()),
+        }
     }
 
     pub async fn tgproxy_start(&self) -> Result<(), String> {
@@ -445,8 +448,9 @@ impl SvcClient {
         let _ = io.get_mut().write_all(sub.as_bytes()).await;
         let _ = io.get_mut().flush().await;
 
+        let mut line = String::new();
         loop {
-            let mut line = String::new();
+            line.clear();
             match io.read_line(&mut line).await {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {}
@@ -457,6 +461,12 @@ impl SvcClient {
             };
             let ev = match msg {
                 ServerMessage::Event(e) => e,
+                // Subscribe is the only command on this stream. Its reply
+                // closes the gap between switching backends and live events.
+                ServerMessage::Response { ok: true, .. } => {
+                    let _ = app.emit("logs-source-changed", ());
+                    continue;
+                }
                 _ => continue,
             };
             match ev {
@@ -469,8 +479,8 @@ impl SvcClient {
                 SvcEvent::ProbeUpdate { report } => {
                     let _ = app.emit("probe-update", report);
                 }
-                SvcEvent::LogsCleared => {
-                    let _ = app.emit("logs-cleared", ());
+                SvcEvent::LogsCleared { through } => {
+                    let _ = app.emit("logs-cleared", through);
                 }
                 SvcEvent::TgproxyState { state } => {
                     let _ = app.emit("tgproxy-state", state);
@@ -550,19 +560,17 @@ impl SupervisorBackend {
         }
     }
 
-    pub async fn get_all_logs(&self) -> Vec<LogEntry> {
+    pub async fn recent_logs(&self, limit: usize) -> Result<Vec<LogEntry>, String> {
         match self {
-            Self::Local(s) => s.get_all_logs(),
-            Self::Remote(c) => c.get_logs(1000).await.unwrap_or_default(),
+            Self::Local(s) => Ok(s.recent_logs(limit)),
+            Self::Remote(c) => c.get_logs(limit).await,
         }
     }
 
-    pub async fn clear_logs(&self) {
+    pub async fn clear_logs(&self) -> Result<Option<u64>, String> {
         match self {
-            Self::Local(s) => s.clear_logs(),
-            Self::Remote(c) => {
-                let _ = c.clear_logs().await;
-            }
+            Self::Local(s) => s.clear_logs().await.map(Some),
+            Self::Remote(c) => c.clear_logs().await,
         }
     }
 
@@ -1168,6 +1176,28 @@ mod tests {
             last_good: Mutex::new(None),
         };
         (svc, BufReader::new(server))
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn log_failures_are_distinct_from_empty_or_cleared_logs() {
+        let (client, mut peer) = pair().await;
+        let backend = SupervisorBackend::Remote(Arc::new(client));
+        let answer = async {
+            let mut line = String::new();
+            peer.read_line(&mut line).await.unwrap();
+            assert!(matches!(serde_json::from_str(&line), Ok(ClientMessage::GetLogs { limit: 200 })));
+            peer.get_mut().write_all(b"{\"type\":\"response\",\"ok\":false,\"error\":\"unavailable\"}\n").await.unwrap();
+            line.clear();
+            peer.read_line(&mut line).await.unwrap();
+            assert!(matches!(serde_json::from_str(&line), Ok(ClientMessage::ClearLogs)));
+            drop(peer);
+        };
+        let requests = async {
+            assert_eq!(backend.recent_logs(200).await.unwrap_err(), "unavailable");
+            assert!(backend.clear_logs().await.is_err());
+        };
+        tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(answer, requests) }).await.unwrap();
     }
 
     #[cfg(windows)]

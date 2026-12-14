@@ -341,7 +341,7 @@ export const en: Translations = {
     autoScroll: "Auto-scroll",
     clear: "Clear",
     empty: "Log buffer is empty. Enable bypass to see winws2 output.",
-    showingLatest: "Showing latest 500 entries",
+    showingLatest: "Showing latest {count} entries",
     openFolder: "Open Logs Folder",
     openFolderErrorTitle: "Could not open logs folder",
     openFolderErrorBody: "Error: {error}",

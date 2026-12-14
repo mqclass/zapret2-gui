@@ -13,6 +13,7 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { useI18n } from "../i18n";
 import { notifyUser } from "../utils/notify";
+import { isTelegramLog } from "../utils/telegramLog";
 
 interface LogViewerProps {
   logs: LogEntry[];
@@ -37,6 +38,28 @@ const formatLogLine = (log: LogEntry) =>
 export const formatLogsForClipboard = (logs: LogEntry[]) =>
   logs.map(formatLogLine).join("\n");
 
+const DISPLAY_LIMIT = 800;
+const levelStyles: Record<LogEntry["level"], string> = {
+  stderr: "text-rose-400 bg-rose-500/10 border-rose-500/20",
+  error: "text-rose-400 bg-rose-500/10 border-rose-500/20",
+  warn: "text-amber-400 bg-amber-500/10 border-amber-500/20",
+  info: "text-accent bg-accent-wash border-accent-line",
+  tgproxy: "text-accent bg-accent-wash border-accent-line",
+  stdout: "text-emerald-400 bg-emerald-500/10 border-emerald-500/20",
+};
+
+// A batch normally replaces only a few of the visible rows. Keep the date
+// formatting and the other rows out of the hot path, including on refresh.
+const LogRow = React.memo(({ timestamp, level, message }: LogEntry) => (
+  <div className="flex items-start gap-2.5 py-1 hover:bg-raise rounded-chip px-1.5 transition-colors">
+    <span className="text-ink5 shrink-0 select-none font-mono">{formatLogTime(timestamp)}</span>
+    <span className={`rounded-chip border px-1.5 py-0.5 text-[9px] uppercase font-bold shrink-0 ${levelStyles[level] ?? levelStyles.stdout}`}>
+      {level}
+    </span>
+    <span className="text-ink2 break-all select-text font-mono">{message}</span>
+  </div>
+));
+
 export const LogViewer: React.FC<LogViewerProps> = React.memo(
   ({ logs, onClearLogs, onRefreshLogs, isRefreshing = false, fullHeight = false }) => {
     const { t } = useI18n();
@@ -56,46 +79,24 @@ export const LogViewer: React.FC<LogViewerProps> = React.memo(
       };
     }, []);
 
-    // PERFORMANCE OPTIMIZATION: Memoize filtered and sliced log entries up to 800 lines
     const { filteredCount, displayLogs } = useMemo(() => {
       const term = searchTerm.trim().toLowerCase();
-      const filtered = logs.filter((log) => {
-        if (filterLevel !== "all" && log.level !== filterLevel) {
-          return false;
-        }
-        if (term && !log.message.toLowerCase().includes(term)) {
-          return false;
-        }
-        return true;
-      });
+      const filtered = !term && filterLevel === "all" ? logs : logs.filter(log =>
+        (filterLevel === "tgproxy" ? isTelegramLog(log) : filterLevel === "all" || log.level === filterLevel) &&
+        (!term || log.message.toLowerCase().includes(term))
+      );
       return {
         filteredCount: filtered.length,
-        displayLogs: filtered.slice(-800),
+        displayLogs: filtered.length > DISPLAY_LIMIT ? filtered.slice(-DISPLAY_LIMIT) : filtered,
       };
     }, [logs, filterLevel, searchTerm]);
 
+    const lastRow = displayLogs[displayLogs.length - 1];
     useEffect(() => {
       if (autoScroll && logContainerRef.current) {
         logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
       }
-    }, [displayLogs.length, autoScroll]);
-
-    const getLevelStyle = (level: string) => {
-      switch (level) {
-        case "stderr":
-        case "error":
-          return "text-rose-400 bg-rose-500/10 border border-rose-500/20";
-        case "warn":
-          return "text-amber-400 bg-amber-500/10 border border-amber-500/20";
-        case "info":
-          return "text-accent bg-accent-wash border border-accent-line";
-        case "tgproxy":
-          return "border border-accent-line bg-accent-wash text-accent";
-        case "stdout":
-        default:
-          return "text-emerald-400 bg-emerald-500/10 border border-emerald-500/20";
-      }
-    };
+    }, [lastRow, displayLogs.length, autoScroll]);
 
     const handleOpenFolder = async () => {
       try {
@@ -134,11 +135,11 @@ export const LogViewer: React.FC<LogViewerProps> = React.memo(
             </div>
             <h2 className="text-sm font-bold text-ink">{t.logs.title}</h2>
             <span className="rounded-chip bg-raise border border-line px-2 py-0.5 text-[11px] font-mono text-ink3">
-              {logs.length} {t.logs.lines}
+              {filteredCount !== logs.length && `${filteredCount} / `}{logs.length} {t.logs.lines}
             </span>
-            {filteredCount > 800 && (
+            {filteredCount > DISPLAY_LIMIT && (
               <span className="text-[10px] text-ink5">
-                ({t.logs.showingLatest})
+                ({t.logs.showingLatest.replace("{count}", String(DISPLAY_LIMIT))})
               </span>
             )}
           </div>
@@ -151,6 +152,7 @@ export const LogViewer: React.FC<LogViewerProps> = React.memo(
                 type="text"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
+                aria-label={t.logs.searchPlaceholder}
                 placeholder={t.logs.searchPlaceholder}
                 className="h-8 w-36 rounded-panel border border-line bg-cardin pl-8 pr-2.5 text-xs text-ink2 placeholder-ink5 focus:border-accent-line focus:outline-none transition-all"
               />
@@ -158,6 +160,7 @@ export const LogViewer: React.FC<LogViewerProps> = React.memo(
 
             {/* Level Filter */}
             <select
+              aria-label={t.logs.allLevels}
               value={filterLevel}
               onChange={(e) => setFilterLevel(e.target.value)}
               className="h-8 rounded-panel border border-line bg-cardin px-2.5 text-xs text-ink3 focus:border-accent-line focus:outline-none cursor-pointer"
@@ -168,6 +171,7 @@ export const LogViewer: React.FC<LogViewerProps> = React.memo(
               <option value="info">info</option>
               <option value="warn">warn</option>
               <option value="error">error</option>
+              <option value="tgproxy">Telegram</option>
             </select>
 
             {/* Manual Refresh Button */}
@@ -216,6 +220,7 @@ export const LogViewer: React.FC<LogViewerProps> = React.memo(
             <button
               type="button"
               onClick={() => setAutoScroll(!autoScroll)}
+              aria-pressed={autoScroll}
               className={`flex h-8 items-center gap-1.5 rounded-panel border px-2.5 text-xs transition-all cursor-pointer ${
                 autoScroll
                   ? "border-accent-line bg-accent-wash text-accent-soft"
@@ -252,14 +257,15 @@ export const LogViewer: React.FC<LogViewerProps> = React.memo(
               <div className="flex h-12 w-12 items-center justify-center rounded-card bg-raise border border-line text-ink5">
                 <Terminal className="h-6 w-6" />
               </div>
-              <p className="text-xs font-semibold text-ink4">{t.logs.emptyTitle}</p>
-              <p className="text-[11px] text-ink5 max-w-sm">
+              <p className="text-xs font-semibold text-ink4">{logs.length ? t.palette.noResults : t.logs.emptyTitle}</p>
+              {!logs.length && <p className="text-[11px] text-ink5 max-w-sm">
                 {t.logs.emptyDesc}
-              </p>
-              {onRefreshLogs && (
+              </p>}
+              {!logs.length && onRefreshLogs && (
                 <button
                   type="button"
                   onClick={onRefreshLogs}
+                  disabled={isRefreshing}
                   className="mt-2 flex items-center gap-1.5 rounded-control border border-accent-line bg-accent-wash px-3 py-1 text-xs font-semibold text-accent-soft hover:bg-accent-fill/20 transition-all cursor-pointer"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
@@ -269,24 +275,8 @@ export const LogViewer: React.FC<LogViewerProps> = React.memo(
             </div>
           ) : (
             displayLogs.map((log) => (
-              <div
-                key={log.id ?? `${log.timestamp}-${log.message}`}
-                className="flex items-start gap-2.5 py-1 hover:bg-raise rounded-chip px-1.5 transition-colors"
-              >
-                <span className="text-ink5 shrink-0 select-none font-mono">
-                  {formatLogTime(log.timestamp)}
-                </span>
-                <span
-                  className={`rounded-chip px-1.5 py-0.5 text-[9px] uppercase font-bold shrink-0 ${getLevelStyle(
-                    log.level
-                  )}`}
-                >
-                  {log.level}
-                </span>
-                <span className="text-ink2 break-all select-text font-mono">
-                  {log.message}
-                </span>
-              </div>
+              <LogRow key={log.sequence ?? log.id ?? `${log.timestamp}-${log.message}`}
+                timestamp={log.timestamp} level={log.level} message={log.message} />
             ))
           )}
         </div>

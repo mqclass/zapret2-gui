@@ -346,15 +346,14 @@ pub async fn refresh_probes(state: State<'_, AppState>) -> Result<DiagnosticsRep
 #[tauri::command]
 pub async fn get_logs(state: State<'_, AppState>) -> Result<Vec<LogEntry>, String> {
     let backend = state.backend.read().clone();
-    Ok(backend.get_all_logs().await)
+    backend.recent_logs(crate::engine::supervisor::MAX_LOG_CAPACITY).await
 }
 
 /// Clears the log ring buffer.
 #[tauri::command]
-pub async fn clear_logs(state: State<'_, AppState>) -> Result<(), String> {
+pub async fn clear_logs(state: State<'_, AppState>) -> Result<Option<u64>, String> {
     let backend = state.backend.read().clone();
-    backend.clear_logs().await;
-    Ok(())
+    backend.clear_logs().await
 }
 
 /// Relaunches the application with UAC Administrator privileges.
@@ -1285,6 +1284,77 @@ pub async fn validate_transport_config(
     crate::engine::transport::validate_transport_config_json(&transport_id, &config_json)
         .map_err(|e| e.to_string())}
 
+// Keep this list explicit. AppSettings also contains decrypted credentials,
+// arbitrary transport JSON, personal file paths and custom network addresses.
+fn diagnostic_settings(s: &crate::platform::settings::AppSettings) -> serde_json::Value {
+    let dns_provider = match s.dns_provider.as_str() {
+        id @ ("system" | "cloudflare" | "comss" | "google" | "quad9") => id,
+        id if id.starts_with("custom:") => "custom",
+        _ => "unknown",
+    };
+    let transport = s.active_transport_id.as_deref().map(|id| {
+        crate::engine::global_registry().get(id).map_or("unknown", |t| t.id())
+    });
+    serde_json::json!({
+        "split_tunnel_mode": s.split_tunnel_mode,
+        "app_split_mode": s.app_split_mode,
+        "app_split_count": s.app_split_list.len(),
+        "dns_scope": s.dns_scope,
+        "dns_provider": dns_provider,
+        "dns_split_custom_count": s.dns_split_custom_domains.len(),
+        "auto_start_bypass": s.auto_start_bypass,
+        "notifications_enabled": s.notifications_enabled,
+        "auto_update_enabled": s.auto_update_enabled,
+        "tgproxy_enabled": s.tgproxy_enabled,
+        "tgproxy_mode": crate::engine::tgproxy::normalize_mode(&s.tgproxy_mode),
+        "tgproxy_lan": s.tgproxy_lan,
+        "tgproxy_media": s.tgproxy_routes.media,
+        "tgproxy_worker_count": s.tgproxy_routes.workers.len(),
+        "active_transport_id": transport,
+        "smart_hosts_enabled": s.smart_hosts_enabled,
+        "smart_hosts_entry_count": s.smart_hosts_entry_count,
+        "smart_hosts_last_update": s.smart_hosts_last_update,
+        "smart_hosts_partial_or_failed": s.smart_hosts_last_error.is_some(),
+        "youtube_throttle_enabled": s.youtube_throttle_enabled,
+        "youtube_asset_healing_enabled": s.youtube_asset_healing_enabled,
+        "watchdog_enabled": s.watchdog_enabled,
+        "watchdog_interval_minutes": s.watchdog_interval_minutes,
+        "auto_hostlist_enabled": s.auto_hostlist_enabled,
+        "engine_debug": s.engine_debug,
+        "monkey_driver": s.monkey_driver,
+        "quic_to_tcp": s.quic_to_tcp,
+    })
+}
+
+fn diagnostic_log_message(message: &str) -> String {
+    // Include neither the expanded launch line nor old Telegram links or
+    // raw key material that can remain in logs across a key rotation.
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("bypass parameters:") || lower.contains("tg://") || lower.contains("secret=")
+        || lower.contains("token=") || lower.contains("api_key=") || lower.contains("api-key=")
+        || lower.contains("password=") || lower.contains("authorization:") || lower.contains("bearer ")
+        || lower.split(|c: char| !c.is_ascii_hexdigit()).any(|s| s.len() >= 32)
+    {
+        return "[redacted]".into();
+    }
+    redact_local_paths(&message.replace(['\r', '\n'], " "))
+}
+
+fn redact_local_paths(message: &str) -> String {
+    // Unquoted paths may include spaces, punctuation and non-ASCII names.
+    // Preserve the diagnostic prefix only. A URL scheme isn't a drive letter.
+    for (index, ch) in message.char_indices() {
+        let rest = &message[index..];
+        let drive = ch.is_ascii_alphabetic()
+            && (rest[1..].starts_with(":\\") || rest[1..].starts_with(":/"))
+            && !rest[1..].starts_with("://");
+        if drive || rest.starts_with(r"\\") || rest.starts_with("/home/") || rest.starts_with("/Users/") {
+            return format!("{}[path]", &message[..index]);
+        }
+    }
+    message.to_owned()
+}
+
 /// Exports a diagnostic bundle for bug reports: app/system info, settings,
 /// active strategy, recent engine logs and the latest probe report.
 /// Writes a single UTF-8 text file to `path` and returns the path on success.
@@ -1318,9 +1388,10 @@ pub async fn export_diagnostics_bundle(
     );
     let _ = writeln!(out);
 
-    // 1. Settings (no secrets are stored in AppSettings).
+    // 1. One shared settings snapshot for the entire report.
     let _ = writeln!(out, "----- settings -----");
-    match serde_json::to_string_pretty(&crate::platform::settings::load_settings()) {
+    let settings = crate::platform::settings::settings_snapshot();
+    match serde_json::to_string_pretty(&diagnostic_settings(&settings)) {
         Ok(json) => {
             let _ = writeln!(out, "{}", json);
         }
@@ -1330,47 +1401,26 @@ pub async fn export_diagnostics_bundle(
     }
     let _ = writeln!(out);
 
-    // 2. Active strategy details.
-    let _ = writeln!(out, "----- active strategy -----");
-    let settings = crate::platform::settings::load_settings();
-    let active_id = settings.last_strategy_id.clone().unwrap_or_default();
-    let _ = writeln!(
-        out,
-        "last_strategy_id: {}",
-        if active_id.is_empty() {
-            "<none>"
-        } else {
-            &active_id
+    // 2. A saved preference may differ from the running process during tuning.
+    let _ = writeln!(out, "----- supervisor -----");
+    let backend = state.backend.read().clone();
+    let _ = writeln!(out, "last_strategy_id: {}", settings.last_strategy_id.as_deref().unwrap_or("<none>"));
+    match live_probe_status(&backend).await {
+        Ok(status) => {
+            let _ = writeln!(out, "state: {:?}", status.state);
+            let _ = writeln!(out, "pid: {:?}", status.pid);
+            let active = if status.active_custom_args { "<custom arguments>" }
+                else { status.active_strategy.as_deref().unwrap_or("<none>") };
+            let _ = writeln!(out, "active_strategy: {active}");
+            let _ = writeln!(out, "last_engine_error: {:?}", status.last_engine_error);
+            let _ = writeln!(out, "app_split_enforced: {}", status.app_split_enforced);
+            let _ = writeln!(out, "split_tunnel_applied_mode: {:?}", status.split_tunnel_applied_mode);
         }
-    );
-    match crate::platform::process::discover_strategies() {
-        Ok(strategies) => {
-            if let Some(s) = strategies.iter().find(|s| s.id == active_id) {
-                let _ = writeln!(out, "name: {}", s.name);
-                let _ = writeln!(out, "engine: {}", s.engine);
-                let _ = writeln!(out, "category: {}", s.category);
-                let _ = writeln!(out, "file: {}", s.filename);
-                let _ = writeln!(out, "description: {}", s.description);
-            } else {
-                let _ = writeln!(out, "<strategy not found among discovered>");
-            }
-            let _ = writeln!(out, "discovered_count: {}", strategies.len());
-        }
-        Err(e) => {
-            let _ = writeln!(out, "<failed to discover strategies: {}>", e);
-        }
+        Err(_) => { let _ = writeln!(out, "<live status unavailable>"); }
     }
     let _ = writeln!(out);
 
-    // 3. Supervisor state.
-    let _ = writeln!(out, "----- supervisor -----");
-    let backend = state.backend.read().clone();
-    let status = backend.get_status().await;
-    let _ = writeln!(out, "state: {:?}", status.state);
-    let _ = writeln!(out, "pid: {:?}", status.pid);
-    let _ = writeln!(out);
-
-    // 4. Latest probe report (cached; does not trigger a new probe run).
+    // 3. Latest probe report (cached; does not trigger a new probe run).
     let _ = writeln!(out, "----- probes (cached) -----");
     match serde_json::to_string_pretty(&state.diagnostics.get_report()) {
         Ok(json) => {
@@ -1382,18 +1432,15 @@ pub async fn export_diagnostics_bundle(
     }
     let _ = writeln!(out);
 
-    // 5. Recent engine logs (last 200 entries).
+    // 4. Request only the tail, including over the service pipe.
     let _ = writeln!(out, "----- engine logs (last 200) -----");
-    let backend = state.backend.read().clone();
-    let logs = backend.get_all_logs().await;
-    let tail: Vec<_> = logs.iter().rev().take(200).collect();
-    if tail.is_empty() {
-        let _ = writeln!(out, "<no logs buffered>");
-    } else {
-        for entry in tail.iter().rev() {
-            let single_line = entry.message.replace('\n', " ");
+    match backend.recent_logs(200).await {
+        Err(_) => { let _ = writeln!(out, "<log service unavailable>"); }
+        Ok(logs) if logs.is_empty() => { let _ = writeln!(out, "<no logs buffered>"); }
+        Ok(logs) => for entry in logs {
+            let single_line = diagnostic_log_message(&entry.message);
             let _ = writeln!(out, "[{}] [{}] {}", entry.timestamp, entry.level, single_line);
-        }
+        },
     }
 
     std::fs::write(&path, out).map_err(|e| format!("Failed to write bundle: {}", e))?;
@@ -2182,6 +2229,35 @@ pub async fn restore_classifier_session_at_startup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_bundle_omits_private_settings_and_old_bridge_keys() {
+        let mut settings = crate::platform::settings::AppSettings::default();
+        settings.tgproxy_secret = "private-current-key".into();
+        settings.tgproxy_routes.workers.push("private-worker.test".into());
+        settings.app_split_list.push("private-program.exe".into());
+        settings.dns_provider = "custom:private-server".into();
+        settings.active_transport_id = Some("private-transport".into());
+        settings.dns_split_custom_domains.push("private-host.test".into());
+        settings.transport_configs.insert("demo".into(), serde_json::from_value(
+            serde_json::json!({"options": {"key": "private-config"}})
+        ).unwrap());
+        let exported = diagnostic_settings(&settings);
+        assert!(!exported.to_string().contains("private-"));
+        assert_eq!(exported["tgproxy_worker_count"], 1);
+        assert_eq!(exported["app_split_count"], 1);
+        assert_eq!(exported["dns_provider"], "custom");
+        for message in ["Bypass parameters: --path=private", "TG://proxy?server=private",
+                        "old key dd0123456789ABCDEF0123456789ABCDEF", "header Authorization: Bearer private"] {
+            assert_eq!(diagnostic_log_message(message), "[redacted]");
+        }
+        assert_eq!(diagnostic_log_message("Error 177\nStopped"), "Error 177 Stopped");
+        assert_eq!(redact_local_paths(r"failed at C:\Users\Alice\zapret2\config.json"), "failed at [path]");
+        assert_eq!(redact_local_paths("failed at /home/alice/zapret2/config.json"), "failed at [path]");
+        assert_eq!(redact_local_paths(r"Ошибка 5 в C:\Users\Иван Петров\data"), "Ошибка 5 в [path]");
+        assert_eq!(redact_local_paths(r"Failed at \\nas\Alice Smith\data"), "Failed at [path]");
+        assert_eq!(redact_local_paths("HTTP 503 https://example.org/"), "HTTP 503 https://example.org/");
+    }
 
     #[test]
     fn engine_snapshot_rejects_manual_changes_even_with_the_same_pid() {
