@@ -71,8 +71,8 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
   // otherwise become the containing block for `fixed` and confine the
   // backdrop to the card instead of the window (see CustomProfileModal).
   return createPortal(
-    <div className="fixed inset-0 z-[210] flex bg-overlay backdrop-blur-md p-4 modal-backdrop-enter">
-      <div className="m-auto w-full max-w-lg rounded-card border border-line bg-card p-6 shadow-2xl modal-panel-enter">
+    <div className="fixed inset-0 z-[210] flex overflow-y-auto bg-overlay backdrop-blur-md p-4 modal-backdrop-enter">
+      <div role="dialog" aria-modal="true" aria-label={t.update.dialogTitle} className="m-auto min-w-0 w-full max-w-lg rounded-card border border-line bg-card p-6 shadow-2xl modal-panel-enter">
         {/* Header */}
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -148,7 +148,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
               </span>
               <span className="font-mono text-ink4">{progress?.percent ?? 0}%</span>
             </div>
-            <div className="h-2 overflow-hidden rounded-full bg-hovert">
+            <div role="progressbar" aria-label={t.update.downloading} aria-valuenow={progress?.percent} className="h-2 overflow-hidden rounded-full bg-hovert">
               <div
                 className="h-full rounded-full bg-accent transition-all duration-200"
                 style={{ width: `${progress?.percent ?? 0}%` }}
@@ -173,7 +173,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
         {phase === "error" && error && (
           <div className="mt-3 flex items-start gap-2 rounded-panel border border-danger-line bg-danger-wash p-3">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-            <p className="text-[11px] leading-relaxed text-ink3">{error}</p>
+            <p role="alert" className="min-w-0 break-words text-[11px] leading-relaxed text-ink3">{error}</p>
           </div>
         )}
 

@@ -31,9 +31,9 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -137,9 +137,24 @@ struct CheckedRelease {
 
 static LAST_CHECKED: RwLock<Option<CheckedRelease>> = RwLock::new(None);
 
-/// Cooperative cancellation flag for `download_update`, set by the
-/// `cancel_update_download` IPC command.
-static CANCEL_DOWNLOAD: AtomicBool = AtomicBool::new(false);
+// A new subscriber sees only future cancellations. Even a blocked read wakes
+// immediately, and a second click cannot clear the first download's cancel.
+static DOWNLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static CANCEL_DOWNLOAD: LazyLock<tokio::sync::watch::Sender<()>> =
+    LazyLock::new(|| tokio::sync::watch::channel(()).0);
+const CANCELLED: &str = "DOWNLOAD_CANCELLED: download cancelled by user";
+
+// Remove only the work directory allocated for this attempt. File handles are
+// dropped before the guard, including on network, write and extraction errors.
+struct PendingDownload(PathBuf);
+
+impl Drop for PendingDownload {
+    fn drop(&mut self) {
+        if !self.0.as_os_str().is_empty() {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+}
 
 /// Counter mixed into the work-dir name so two downloads in the same
 /// nanosecond still get distinct directories.
@@ -170,7 +185,8 @@ fn parse_semver(tag: &str) -> Option<(u64, u64, u64)> {
 
 fn build_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(30))
         .user_agent(USER_AGENT)
         .build()
         .map_err(|e| format!("NETWORK: failed to build HTTP client: {e}"))
@@ -179,6 +195,7 @@ fn build_client() -> Result<reqwest::Client, String> {
 async fn fetch_latest_release(client: &reqwest::Client) -> Result<GhRelease, String> {
     let resp = client
         .get(GITHUB_API_LATEST)
+        .timeout(Duration::from_secs(20))
         .header("Accept", GITHUB_ACCEPT)
         .send()
         .await
@@ -264,7 +281,7 @@ fn update_work_dir() -> Result<PathBuf, String> {
         WORKDIR_COUNTER.fetch_add(1, Ordering::Relaxed)
     );
     let dir = std::env::temp_dir().join(format!("zapret2-update-{uniq}"));
-    fs::create_dir_all(&dir)
+    fs::create_dir(&dir)
         .map_err(|e| format!("Cannot create update work dir {}: {e}", dir.display()))?;
     restrict_dir_to_admins(&dir);
     Ok(dir)
@@ -400,7 +417,7 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     let mut file = fs::File::open(path)
         .map_err(|e| format!("Cannot open {} for verification: {e}", path.display()))?;
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; 1024 * 1024];
+    let mut buf = [0u8; 64 * 1024];
     loop {
         let n = file
             .read(&mut buf)
@@ -415,7 +432,18 @@ fn sha256_file(path: &Path) -> Result<String, String> {
 
 /// Requests cancellation of an in-flight `download_update`.
 pub fn cancel_download_update() {
-    CANCEL_DOWNLOAD.store(true, Ordering::SeqCst);
+    CANCEL_DOWNLOAD.send_replace(());
+}
+
+async fn cancellable<T>(
+    cancel: &mut tokio::sync::watch::Receiver<()>,
+    operation: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    tokio::select! {
+        biased;
+        _ = cancel.changed() => Err(CANCELLED.into()),
+        result = operation => result,
+    }
 }
 
 /// Downloads the release asset with streaming SHA256 verification.
@@ -435,12 +463,16 @@ pub fn cancel_download_update() {
 /// Returns the staging directory (informational — `install_update` re-verifies
 /// the zip and re-extracts into a fresh directory rather than trusting it).
 pub async fn download_update(app: AppHandle) -> Result<PathBuf, String> {
-    CANCEL_DOWNLOAD.store(false, Ordering::SeqCst);
+    let _download = DOWNLOAD.try_lock().map_err(|_| "DOWNLOAD_IN_PROGRESS")?;
+    let mut cancel = CANCEL_DOWNLOAD.subscribe();
+    if let Some(previous) = STAGED_UPDATE.write().take() {
+        discard_staged(&previous);
+    }
     cleanup_stale_work_dirs();
 
     let client = build_client()?;
 
-    let release = fetch_latest_release(&client).await?;
+    let release = cancellable(&mut cancel, fetch_latest_release(&client)).await?;
     let tag = release.tag_name.trim().to_string();
 
     match LAST_CHECKED.read().clone() {
@@ -473,52 +505,60 @@ pub async fn download_update(app: AppHandle) -> Result<PathBuf, String> {
         })?
         .to_lowercase();
 
-    let work_dir = update_work_dir()?;
+    let mut pending = PendingDownload(update_work_dir()?);
+    let work_dir = &pending.0;
     let tmp_path = work_dir.join(format!("{}.part", asset.name));
     let final_path = work_dir.join(&asset.name);
 
-    let mut resp = client
-        .get(&asset.browser_download_url)
-        .send()
-        .await
-        .map_err(|e| format!("NETWORK: download failed: {e}"))?;
+    let mut resp = cancellable(&mut cancel, async {
+        client
+            .get(&asset.browser_download_url)
+            .send()
+            .await
+            .map_err(|e| format!("NETWORK: download failed: {}", e.without_url()))
+    })
+    .await?;
     if !resp.status().is_success() {
-        let _ = fs::remove_dir_all(&work_dir);
         return Err(format!(
             "NETWORK: asset download returned HTTP {}",
             resp.status()
         ));
     }
-    let total = resp.content_length().unwrap_or(0);
+    let total = asset.size;
+    if total == 0 || resp.content_length().is_some_and(|len| len != total) {
+        return Err("NETWORK: unexpected archive size".into());
+    }
 
     let mut file = fs::File::create(&tmp_path)
         .map_err(|e| format!("Cannot write {}: {e}", tmp_path.display()))?;
     let mut hasher = Sha256::new();
     let mut downloaded: u64 = 0;
+    let mut last_event = None::<Instant>;
 
     // Chunked streaming (see engine/speedtest.rs): the whole archive is never
     // buffered in RAM, and the hash is incremental. File writes are small and
     // network-bound; the heavy extraction below runs in spawn_blocking.
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| format!("NETWORK: download interrupted: {e}"))?
+    while let Some(chunk) = cancellable(&mut cancel, async {
+        resp.chunk()
+            .await
+            .map_err(|e| format!("NETWORK: download interrupted: {}", e.without_url()))
+    })
+    .await?
     {
-        if CANCEL_DOWNLOAD.load(Ordering::SeqCst) {
-            drop(file);
-            let _ = fs::remove_dir_all(&work_dir);
-            *STAGED_UPDATE.write() = None;
-            return Err("DOWNLOAD_CANCELLED: download cancelled by user".to_string());
+        if chunk.len() as u64 > total - downloaded {
+            return Err("NETWORK: archive larger than the release metadata".into());
         }
         hasher.update(&chunk);
         file.write_all(&chunk)
             .map_err(|e| format!("Cannot write {}: {e}", tmp_path.display()))?;
         downloaded += chunk.len() as u64;
-        let percent = if total > 0 {
-            ((downloaded * 100 / total).min(100)) as u8
-        } else {
-            0
-        };
+        // A fast connection can deliver thousands of chunks per second.
+        // Always send the first and last chunk, cap intermediate UI updates.
+        if downloaded < total && last_event.is_some_and(|t| t.elapsed() < Duration::from_millis(100)) {
+            continue;
+        }
+        last_event = Some(Instant::now());
+        let percent = (downloaded.saturating_mul(100) / total) as u8;
         let _ = app.emit(
             "update-download-progress",
             UpdateProgress {
@@ -529,10 +569,12 @@ pub async fn download_update(app: AppHandle) -> Result<PathBuf, String> {
         );
     }
     drop(file);
+    if downloaded != total {
+        return Err("NETWORK: download interrupted before the end of the archive".into());
+    }
 
     let actual_hex = hex::encode(hasher.finalize());
     if actual_hex != expected_hex {
-        let _ = fs::remove_dir_all(&work_dir);
         return Err(format!(
             "SHA256 mismatch for {}: expected {expected_hex}, got {actual_hex}. \
              The temporary files were deleted; the update was NOT installed.",
@@ -549,13 +591,18 @@ pub async fn download_update(app: AppHandle) -> Result<PathBuf, String> {
     // Extraction is CPU/disk-heavy (tens of MB) — keep it off the async worker.
     let ez_path = final_path.clone();
     let ez_dest = staging.clone();
-    tokio::task::spawn_blocking(move || extract_zip(&ez_path, &ez_dest))
+    // Do not remove the work directory until the blocking worker releases it.
+    let extracted = tokio::task::spawn_blocking(move || extract_zip(&ez_path, &ez_dest))
         .await
-        .map_err(|e| format!("Extraction task failed: {e}"))??;
+        .map_err(|e| format!("Extraction task failed: {e}"))?;
+    if cancel.has_changed().unwrap_or(true) {
+        return Err(CANCELLED.into());
+    }
+    extracted?;
 
     *STAGED_UPDATE.write() = Some(StagedRecord {
         zip_path: final_path,
-        work_dir,
+        work_dir: std::mem::take(&mut pending.0),
         expected_sha256: expected_hex,
         tag,
     });
@@ -1139,6 +1186,40 @@ mod tests {
     };
     use std::fs;
     use std::path::Path;
+
+    #[tokio::test]
+    async fn cancel_interrupts_a_stalled_download_without_cancelling_the_retry() {
+        let (sender, mut receiver) = tokio::sync::watch::channel(());
+        let blocked = super::cancellable::<()>(&mut receiver, std::future::pending());
+        let signal = async {
+            tokio::task::yield_now().await;
+            sender.send_replace(());
+        };
+        let (outcome, _) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            tokio::join!(blocked, signal)
+        })
+        .await
+        .unwrap();
+        assert_eq!(outcome.unwrap_err(), super::CANCELLED);
+        let mut retry = sender.subscribe();
+        assert_eq!(super::cancellable(&mut retry, async { Ok(42) }).await, Ok(42));
+    }
+
+    #[test]
+    fn failed_download_removes_partial_files_and_leaves_siblings_alone() {
+        let dir = std::env::temp_dir().join(format!("zapret-part-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let partial = dir.join("attempt");
+        fs::create_dir(&partial).unwrap();
+        fs::write(dir.join("keep"), b"previous").unwrap();
+        {
+            let _work = super::PendingDownload(partial.clone());
+            let _file = fs::File::create(partial.join("asset.part")).unwrap();
+        }
+        assert!(!partial.exists());
+        assert_eq!(fs::read(dir.join("keep")).unwrap(), b"previous");
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn semver_parses_v_prefixed_tags() {
