@@ -24,6 +24,7 @@ import {
 import { TgProxyStatus, LogEntry, SupervisorState, TelegramRoutes } from "../../types";
 import { useI18n } from "../../i18n";
 import { notifyUser } from "../../utils/notify";
+import { createEngineUptime } from '../EngineUptime';
 import './telegram.css';
 const QRCodeSVG = React.lazy(() => import("qrcode.react").then(m => ({ default: m.QRCodeSVG })));
 
@@ -48,18 +49,36 @@ function normalizeSecretInput(raw: string): string {
   return s.length === 34 && s.startsWith("dd") ? s.slice(2) : s;
 }
 
-const formatUptime = (secs: number, h: string, m: string, s: string) => {
+function BridgeUptime({ clock }: { clock: ReturnType<typeof createEngineUptime> }) {
+  const secs = React.useSyncExternalStore(clock.subscribe, clock.read);
+  const { t } = useI18n();
+  if (!secs) return null;
+  const { uptimeH: h, uptimeM: m, uptimeS: s } = t.telegram;
   const hrs = Math.floor(secs / 3600);
   const mins = Math.floor((secs % 3600) / 60);
   const sec = secs % 60;
-  if (hrs > 0) return `${hrs}${h} ${mins}${m} ${sec}${s}`;
-  if (mins > 0) return `${mins}${m} ${sec}${s}`;
-  return `${sec}${s}`;
-};
+  return <span className="font-mono text-ink3" title={t.telegram.uptime}>
+    {`${hrs ? `${hrs}${h} ` : ''}${hrs || mins ? `${mins}${m} ` : ''}${sec}${s}`}
+  </span>;
+}
+
+type BridgeStatus = Omit<TgProxyStatus, 'uptime_secs'>;
+
+// IPC deserializes a fresh object on every poll. Routes are the only nested
+// data. Compare their contents so a clock tick leaves the QR and logs alone.
+function sameBridgeStatus(prev: BridgeStatus, next: BridgeStatus): boolean {
+  const a = prev.routes, b = next.routes;
+  if (a !== b && (!a || !b || a.media !== b.media || a.workers.length !== b.workers.length ||
+    a.workers.some((worker, i) => worker !== b.workers[i]))) return false;
+  const keys = Object.keys(next) as (keyof BridgeStatus)[];
+  return keys.length === Object.keys(prev).length && keys.every(key => key === 'routes' || prev[key] === next[key]);
+}
 
 export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant = "full", logs, onOpen, onRefreshLogs }) => {
   const { t } = useI18n();
-  const [status, setStatus] = useState<TgProxyStatus | null>(null);
+  const [clock] = useState(createEngineUptime);
+  const [status, setStatus] = useState<BridgeStatus | null>(null);
+  const lastStatus = useRef<BridgeStatus | null>(null);
   const [busy, setBusy] = useState<BusyKind>("idle");
   const [portDraft, setPortInput] = useState<string>();
   const [secretDraft, setSecretInput] = useState<string>();
@@ -72,6 +91,7 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
   const [routesSaved, setRoutesSaved] = useState(false);
   const routesDirty = workerDraft !== undefined || mediaDraft !== undefined;
   const request = useRef(0);
+  const toggling = useRef(false);
   const pendingToggle = useRef<'running' | 'stopped' | null>(null);
   const testRevision = useRef(0);
   const [unavailable, setUnavailable] = useState(false);
@@ -115,15 +135,19 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
   const refresh = useCallback(async () => {
     const id = ++request.current;
     try {
-      const s = await invoke<TgProxyStatus>("get_tgproxy_status");
+      const { uptime_secs, ...s } = await invoke<TgProxyStatus>("get_tgproxy_status");
       if (request.current === id) {
-        setStatus(s);
+        clock.publish(s.state === 'running' ? uptime_secs : 0);
+        if (!lastStatus.current || !sameBridgeStatus(lastStatus.current, s)) {
+          lastStatus.current = s;
+          setStatus(s);
+        }
         setUnavailable(false);
       }
     } catch {
       if (request.current === id) setUnavailable(true);
     }
-  }, []);
+  }, [clock]);
 
   // A successful start command only queues the listener. Wait for a live
   // state after the command, including when the bind fails asynchronously.
@@ -147,7 +171,7 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
 
   useEffect(() => {
     let disposed = false;
-    const poll = () => { if (!disposed && !document.hidden) void refresh(); };
+    const poll = () => { if (!disposed && !document.hidden && !toggling.current) void refresh(); };
     const unlistenPromise = listen<SupervisorState>("tgproxy-state", poll);
     poll();
     document.addEventListener("visibilitychange", poll);
@@ -168,7 +192,7 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
       window.clearTimeout(timer);
       if (disposed || document.hidden) return;
       timer = window.setTimeout(async () => {
-        if (!document.hidden) await refresh();
+        if (!document.hidden && !toggling.current) await refresh();
         schedule();
       }, !unavailable && status?.state === 'stopped' ? 30000 : 5000);
     };
@@ -191,7 +215,11 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
   );
 
   const handleToggle = useCallback(async () => {
-    if (!status || (busy !== 'idle' && busy !== 'test')) return;
+    if (toggling.current || !status || (busy !== 'idle' && busy !== 'test')) return;
+    // A command can emit both transitional and final events before it
+    // returns. Read once after it completes, then accept later events again.
+    toggling.current = true;
+    request.current++;
     testRevision.current++;
     const running = status.state === "running";
     setBusy("toggle");
@@ -200,12 +228,12 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
       if (running) await invoke('stop_tgproxy');
       else await invoke('start_tgproxy');
       pendingToggle.current = running ? 'stopped' : 'running';
-      await refresh();
     } catch (e) {
       pendingToggle.current = null;
       fail(e);
-      await refresh();
     } finally {
+      toggling.current = false;
+      await refresh();
       setBusy("idle");
     }
   }, [status, busy, refresh, fail]);
@@ -242,7 +270,7 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
     [busy, status, refresh, fail]
   );
 
-  const [testResult, setTestResult] = useState<string | null>(null);
+  const [testResult, setTestResult] = useState<number | null>(null);
   useEffect(() => {
     setTestResult(null);
     setBusy(prev => prev === 'test' ? 'idle' : prev);
@@ -256,7 +284,7 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
     setTestResult(null);
     try {
       const ms = await invoke<number>("test_tgproxy_connection");
-      if (revision === testRevision.current) setTestResult(t.telegram.testOk.replace("{ms}", String(ms)));
+      if (revision === testRevision.current) setTestResult(ms);
     } catch (e) {
       if (revision === testRevision.current) fail(e);
     } finally {
@@ -265,7 +293,7 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
         if (!document.hidden) void refresh();
       }
     }
-  }, [busy, fail, refresh, t]);
+  }, [busy, fail, refresh]);
 
   async function saveRoutes() {
     const routes: TelegramRoutes = { workers: workers.split(/[\s,]+/).filter(Boolean), media };
@@ -488,9 +516,7 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
 
   const proxyStatus = <span className="proxy-state" data-state={state}>
     <span role="status">{stateLabel}</span>
-    {isRunning && !!status?.uptime_secs && <span className="font-mono text-ink3" title={t.telegram.uptime}>
-      {formatUptime(status.uptime_secs, t.telegram.uptimeH, t.telegram.uptimeM, t.telegram.uptimeS)}
-    </span>}
+    {isRunning && <BridgeUptime clock={clock} />}
   </span>;
   const toggle = unavailable ? <button type="button" onClick={refresh} className="t-btn t-btn-ghost proxy-retry">
     <RefreshCw size={15}/>{t.telegram.retryStatus}
@@ -641,8 +667,8 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
                 {t.telegram.testButton}
               </button>
             )}
-            {isRunning && testResult && (
-              <span className="text-xs text-accent">{testResult}</span>
+            {isRunning && testResult !== null && !status?.degraded_reason && !status?.telegram_unreachable && (
+              <span className="text-xs text-accent" role="status">{t.telegram.testOk.replace('{ms}', String(testResult))}</span>
             )}
           </div>
         </div>

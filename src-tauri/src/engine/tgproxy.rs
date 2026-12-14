@@ -581,29 +581,40 @@ struct BridgeChecks {
     cancelled: tokio::sync::Notify,
 }
 
+struct BridgeCheck<'a> {
+    result: Arc<tokio::sync::OnceCell<BridgeProbeResult>>,
+    cancelled: tokio::sync::futures::Notified<'a>,
+}
+
 impl BridgeChecks {
     fn cancel(&self) {
-        *self.pending.lock() = std::sync::Weak::new();
+        let mut pending = self.pending.lock();
+        *pending = std::sync::Weak::new();
         self.cancelled.notify_waiters();
     }
 
+    // Register synchronously while the caller still holds the running-state
+    // read lock. notify_waiters also reaches an unpolled Notified future.
+    fn begin(&self) -> BridgeCheck<'_> {
+        let mut pending = self.pending.lock();
+        let result = pending.upgrade().unwrap_or_else(|| {
+            let cell = Arc::new(tokio::sync::OnceCell::new());
+            *pending = Arc::downgrade(&cell);
+            cell
+        });
+        BridgeCheck { result, cancelled: self.cancelled.notified() }
+    }
+}
+
+impl BridgeCheck<'_> {
     async fn measure(
-        &self,
+        self,
         probe: impl std::future::Future<Output = BridgeProbeResult>,
     ) -> Result<BridgeProbeResult, TgProxyError> {
-        let cancelled = self.cancelled.notified();
-        let check = {
-            let mut pending = self.pending.lock();
-            pending.upgrade().unwrap_or_else(|| {
-                let cell = Arc::new(tokio::sync::OnceCell::new());
-                *pending = Arc::downgrade(&cell);
-                cell
-            })
-        };
         tokio::select! {
             biased;
-            _ = cancelled => Err(TgProxyError::Bridge("проверка отменена".into())),
-            result = check.get_or_init(|| probe) => Ok(result.clone()),
+            _ = self.cancelled => Err(TgProxyError::Bridge("проверка отменена".into())),
+            result = self.result.get_or_init(|| probe) => Ok(result.clone()),
         }
     }
 }
@@ -662,9 +673,6 @@ impl TgProxyManager {
     }
 
     fn emit_state(&self, state: SupervisorState) {
-        if state != SupervisorState::Running {
-            self.checks.cancel();
-        }
         self.sink.emit_tgproxy_state(state);
     }
 
@@ -1142,26 +1150,23 @@ impl TgProxyManager {
             // dead secret after the user changes it. A stop() in flight
             // clears it again; the write is idempotent.
             *tg_link.write() = String::new();
-            match result {
-                Ok(()) => {
-                    let mut st = state.write();
-                    if *st == SupervisorState::Starting || *st == SupervisorState::Running {
-                        *st = SupervisorState::Stopped;
-                        drop(st);
-                        this.emit_state(SupervisorState::Stopped);
-                    }
-                }
+            let ended = match result {
+                Ok(()) => SupervisorState::Stopped,
                 Err(e) => {
                     let msg = this.redact_secret(&format!("{e}"));
                     supervisor.log("error", &format!("[tg-bridge] Мост завершён с ошибкой: {msg}"));
                     *last_error.write() = Some(msg);
-                    let mut st = state.write();
-                    if *st != SupervisorState::Stopping && *st != SupervisorState::Stopped {
-                        *st = SupervisorState::Error;
-                        drop(st);
-                        this.emit_state(SupervisorState::Error);
-                    }
+                    SupervisorState::Error
                 }
+            };
+            let mut st = state.write();
+            if matches!(*st, SupervisorState::Starting | SupervisorState::Running) {
+                *st = ended;
+                this.checks.cancel();
+                *this.start_time.write() = None;
+                *this.degraded_reason.write() = None;
+                drop(st);
+                this.emit_state(ended);
             }
         });
 
@@ -1212,6 +1217,7 @@ impl TgProxyManager {
             }
         }
         *self.state.write() = SupervisorState::Stopping;
+        self.checks.cancel();
         self.emit_state(SupervisorState::Stopping);
         self.supervisor.log("info", "[tg-bridge] Остановка моста…");
         let previous_check = self.health_task.lock().take();
@@ -1367,12 +1373,15 @@ impl TgProxyManager {
         &self,
         log_result: bool,
     ) -> Result<std::time::Duration, TgProxyError> {
-        let started = *self.start_time.read();
-        if *self.state.read() != SupervisorState::Running {
-            return Err(TgProxyError::Bridge(
-                "мост не запущен — сначала включите его".to_string(),
-            ));
-        }
+        let (started, check) = {
+            let state = self.state.read();
+            if *state != SupervisorState::Running {
+                return Err(TgProxyError::Bridge(
+                    "мост не запущен — сначала включите его".to_string(),
+                ));
+            }
+            (*self.start_time.read(), self.checks.begin())
+        };
         let settings = crate::platform::settings::settings_snapshot();
         let port = Self::normalize_port(settings.tgproxy_port);
         let secret = settings.tgproxy_secret.clone();
@@ -1389,7 +1398,7 @@ impl TgProxyManager {
             .map_err(|e| TgProxyError::Bridge(format!("bad listener address: {e}")))?;
         // DC 2: a representative data centre, same as the library's own
         // --check-listener probe. dc_idx 0 is not a documented "pick for me".
-        let result = self.checks.measure(tg_ws_proxy_rs::check::probe_bridge_listener(
+        let result = check.measure(tg_ws_proxy_rs::check::probe_bridge_listener(
             addr,
             &raw,
             2,
@@ -1450,8 +1459,8 @@ mod tests {
     #[tokio::test]
     async fn overlapping_checks_share_one_probe_and_stop_cancels_both() {
         let checks = BridgeChecks::default();
-        let mut manual = Box::pin(checks.measure(std::future::pending()));
-        let mut periodic = Box::pin(checks.measure(async { panic!("duplicate network check") }));
+        let mut manual = Box::pin(checks.begin().measure(std::future::pending()));
+        let mut periodic = Box::pin(checks.begin().measure(async { panic!("duplicate network check") }));
         tokio::select! {
             biased;
             _ = &mut manual => panic!("manual check should wait"),
@@ -1459,12 +1468,24 @@ mod tests {
             _ = std::future::ready(()) => {}
         }
         checks.cancel();
-        let next = checks.measure(async { BridgeProbeResult::Ok(Duration::from_millis(25)) });
+        let next = checks.begin().measure(async { BridgeProbeResult::Ok(Duration::from_millis(25)) });
         tokio::time::timeout(Duration::from_secs(1), async {
             let (fresh, old, timer) = tokio::join!(next, manual, periodic);
             assert!(matches!(fresh, Ok(BridgeProbeResult::Ok(d)) if d == Duration::from_millis(25)));
             assert!(old.is_err() && timer.is_err());
         }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stopped_before_first_poll_cannot_probe_the_restarted_listener() {
+        let checks = BridgeChecks::default();
+        let old = checks.begin();
+        checks.cancel();
+        let fresh = checks.begin();
+        assert!(old.measure(async { panic!("old probe reached the listener") }).await.is_err());
+        let rtt = Duration::from_millis(37);
+        let result = fresh.measure(async { BridgeProbeResult::Ok(rtt) }).await;
+        assert!(matches!(result, Ok(BridgeProbeResult::Ok(d)) if d == rtt));
     }
 
     #[test]

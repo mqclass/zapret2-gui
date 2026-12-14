@@ -11,13 +11,18 @@ import type { AppSettings, DnsStatus, EngineSnapshot, ProbeMetric, SmartHostsSta
 document.title = 'zapret2 • Демо';
 // The preview adapter loads before the React views, only in the browser.
 // Keep these labels out of the desktop bundle and show them in both phases.
-for (const [locale, label, description] of [
-  [ru, 'Демо', 'Результаты смоделированы. Подбор не запускает движок и не меняет подключение.'],
-  [en, 'Demo', 'These results are simulated. Auto-tune does not start the engine or change your connection.'],
-  [uk, 'Демо', 'Результати змодельовано. Підбір не запускає рушій і не змінює підключення.'],
+for (const [locale, label, description, testHint, testOk] of [
+  [ru, 'Демо', 'Результаты смоделированы. Подбор не запускает движок и не меняет подключение.',
+    'Демонстрация без подключения к Telegram', 'Пример задержки в демо — {ms} мс'],
+  [en, 'Demo', 'These results are simulated. Auto-tune does not start the engine or change your connection.',
+    'Simulate a check without contacting Telegram', 'Simulated latency • {ms} ms'],
+  [uk, 'Демо', 'Результати змодельовано. Підбір не запускає рушій і не змінює підключення.',
+    'Демонстрація без підключення до Telegram', 'Приклад затримки в демо — {ms} мс'],
 ] as const) {
   locale.diagnostics.autoTuneModalTitle = `${label} • ${locale.diagnostics.autoTuneModalTitle}`;
   locale.diagnostics.autoTuneDesc = description;
+  locale.telegram.testHint = testHint;
+  locale.telegram.testOk = testOk;
 }
 mockWindows('main');
 const strategies = [
@@ -52,6 +57,7 @@ const telegram: TgProxyStatus = { state: 'stopped', host: '127.0.0.1', port: 144
   mode: 'auto', routes: { workers: [], media: 'inherit' }, last_error: null, lan_enabled: false, lan_ip: null,
   stale_secret_detected: false, secret_rotated: false, bad_handshake_count: 0, rotation_count: 0 };
 let tgStarted = 0;
+let tgRevision = 0;
 const dns: DnsStatus = {
   adapter_name: 'Демо', current_dns: ['192.0.2.1'], active_servers: ['192.0.2.1'], active_provider_id: 'system', dns_scope: 'full',
   available_providers: [
@@ -217,7 +223,14 @@ mockIPC(async (command, payload) => {
       telegram.routes = { ...routes, workers };
       return;
     }
+    case 'test_tgproxy_connection': {
+      const revision = tgRevision;
+      await new Promise(resolve => setTimeout(resolve, 450));
+      if (telegram.state !== 'running' || revision !== tgRevision) throw new Error('BRIDGE_STOPPED');
+      return 47;
+    }
     case 'start_tgproxy': case 'stop_tgproxy': {
+      tgRevision++;
       tgStarted = epoch();
       telegram.state = command === 'start_tgproxy' ? 'running' : 'stopped';
       telegram.secret ||= '0'.repeat(32);
