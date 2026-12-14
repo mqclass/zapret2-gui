@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
 import { useReducedMotion } from '../utils/useReducedMotion';
 
 interface HorizonSunProps {
@@ -27,7 +26,7 @@ const R = 52;
 const sun = (a = 1) => `rgb(var(--sun-2) / ${a})`;
 
 export const HorizonSun: React.FC<HorizonSunProps> = ({ on, busy, disabled, label, onToggle }) => {
-  const cy = on ? HY - 34 : busy ? HY - 18 : HY - 6;
+  const cy = HY - 34;
   const reduced = useReducedMotion();
   const [visible, setVisible] = useState(() => !document.hidden);
   useEffect(() => {
@@ -36,7 +35,6 @@ export const HorizonSun: React.FC<HorizonSunProps> = ({ on, busy, disabled, labe
     return () => document.removeEventListener('visibilitychange', sync);
   }, []);
   const animateSky = visible && !reduced;
-  const spring = animateSky ? { type: "spring" as const, stiffness: 105, damping: 19 } : { duration: 0 };
 
   // A ring rolls out once each time the sun rises (not on first paint).
   const [pulse, setPulse] = useState(0);
@@ -56,16 +54,14 @@ export const HorizonSun: React.FC<HorizonSunProps> = ({ on, busy, disabled, labe
   ];
 
   return (
-    <motion.button
+    <button
       type="button"
       onClick={onToggle}
       disabled={disabled}
       aria-label={label}
       title={label}
       aria-busy={busy}
-      whileHover={disabled || !animateSky ? undefined : { scale: 1.025 }}
-      whileTap={disabled || !animateSky ? undefined : { scale: 0.97 }}
-      transition={{ type: "spring", stiffness: 400, damping: 25 }}
+      data-motion={animateSky}
       className="sun-switch relative block cursor-pointer disabled:cursor-wait"
       style={{ width: 174, height: H, transformOrigin: `50% ${(HY / H) * 100}%` }}
     >
@@ -77,7 +73,7 @@ export const HorizonSun: React.FC<HorizonSunProps> = ({ on, busy, disabled, labe
             <stop offset="100%" style={{ stopColor: "rgb(var(--sun-3))" }} />
           </linearGradient>
           <clipPath id="sky-clip">
-            <rect x="-400" y="-400" width={W + 800} height={HY + 400} />
+            <rect x="-124" y="-170" width={W + 248} height={HY + 170} />
           </clipPath>
         </defs>
 
@@ -90,103 +86,47 @@ export const HorizonSun: React.FC<HorizonSunProps> = ({ on, busy, disabled, labe
           </defs>
           <ellipse cx={CX} cy={HY} rx="170" ry="130" fill="url(#sun-halo)" opacity={on ? 1 : 0.65} />
           {/* sunrise ring: rolls out once */}
-          <AnimatePresence>
-            {pulse > 0 && (
-              <motion.circle
-                key={pulse}
-                cx={CX}
-                cy={HY - 16}
-                fill="none"
-                strokeWidth={1}
-                style={{ stroke: sun(1) }}
-                initial={{ r: R, opacity: 0.7 }}
-                animate={{ r: R + 220, opacity: 0 }}
-                transition={{ duration: 1.15, ease: [0.16, 1, 0.3, 1] }}
-                onAnimationComplete={() => setPulse(0)}
-              />
-            )}
-          </AnimatePresence>
+          {pulse > 0 && animateSky && (
+            <circle key={pulse} className="sun-wave" cx={CX} cy={HY - 16} r={R} fill="none"
+              stroke={sun()} vectorEffect="non-scaling-stroke" onAnimationEnd={() => setPulse(0)} />
+          )}
 
-          {/* arcs above the sun */}
-          {[R + 12, R + 26, R + 44].map((r, i) => (
-            <motion.circle
-              key={r}
-              cx={CX}
-              fill="none"
-              strokeWidth={1}
-              strokeDasharray={i === 2 ? "2 6" : undefined}
-              initial={false}
-              animate={{
-                cy,
-                r: on ? r + 2 : r,
-                opacity: on ? 0.55 - i * 0.15 : busy && animateSky ? [0.1, 0.35, 0.1] : 0.25 - i * 0.07,
-                strokeDashoffset: on && animateSky && i === 2 ? -16 : 0,
-              }}
-              transition={!animateSky ? { duration: 0 } : {
-                cy: spring,
-                r: { duration: .45 },
-                opacity: busy
-                  ? { duration: 1.4, repeat: Infinity, delay: i * 0.2 }
-                  : { duration: .4, delay: on ? .12 + i * .06 : 0 },
-                strokeDashoffset: { duration: .8 },
-              }}
-              style={{ stroke: sun(1) }}
-            />
-          ))}
-
-          {/* outline (the set sun) */}
-          <motion.circle
-            cx={CX}
-            r={R - 0.5}
-            fill="none"
-            strokeWidth={1}
-            initial={false}
-            animate={{ cy, opacity: on ? 0 : 1 }}
-            transition={{ cy: spring, opacity: { duration: animateSky ? .4 : 0 } }}
-            className="transition-[stroke] duration-300"
-            style={{ stroke: "rgb(var(--sun-2) / 0.75)" }}
-          />
-          {/* filled disc (the risen sun) */}
-          <motion.circle
-            cx={CX}
-            r={R}
-            fill="url(#sun-fill)"
-            initial={false}
-            animate={{ cy, opacity: on ? 1 : busy ? 0.5 : 0.24 }}
-            transition={{ cy: spring, opacity: { duration: animateSky ? .55 : 0 } }}
-          />
-          <motion.g initial={false} animate={{ y: on ? HY - 42 : HY - 25 }} transition={spring}
-            stroke={on ? 'rgb(var(--c-app))' : 'rgb(var(--sun-1))'} strokeWidth="2.3" fill="none" strokeLinecap="round">
-            <path d="M150 -13 V-1 M143 -8 A11 11 0 1 0 157 -8" />
-          </motion.g>
+          {/* Move one group instead of redrawing five separate SVG paths per frame. */}
+          <g className="sun-disc" style={{ transform: `translateY(${on ? 0 : busy ? 16 : 28}px)` }}>
+            {[R + 12, R + 26, R + 44].map((r, i) => (
+              <circle key={r} className="sun-arc" cx={CX} cy={cy} r={on ? r + 2 : r}
+                fill="none" stroke={sun()} strokeDasharray={i === 2 ? '2 6' : undefined}
+                strokeDashoffset={on && i === 2 ? -16 : 0}
+                opacity={on ? .55 - i * .15 : .25 - i * .07}
+                style={{ animationDelay: `${i * .2}s` }} />
+            ))}
+            <circle cx={CX} cy={cy} r={R - .5} fill="none" stroke={sun(.75)} opacity={on ? 0 : 1} />
+            <circle cx={CX} cy={cy} r={R} fill="url(#sun-fill)" opacity={on ? 1 : busy ? .5 : .24} />
+          </g>
+          <path className="sun-power" style={{ transform: `translateY(${on ? HY - 42 : HY - 25}px)` }}
+            stroke={on ? 'rgb(var(--c-app))' : 'rgb(var(--sun-1))'} strokeWidth="2.3" fill="none"
+            strokeLinecap="round" d="M150 -13 V-1 M143 -8 A11 11 0 1 0 157 -8" />
         </g>
 
         {/* Reflection settles after the sun has risen. */}
         {reflections.map((l, i) => {
           const period = l.dash[0] + l.dash[1];
           return (
-            <motion.line
+            <line
               key={l.y}
               y1={l.y}
               y2={l.y}
               x1={CX - l.w / 2}
               x2={CX + l.w / 2}
-              initial={false}
-              animate={{
-                opacity: on ? 0.75 - i * 0.13 : 0,
-                strokeDashoffset: on && animateSky ? (i % 2 ? period : -period) : 0,
-              }}
-              transition={!animateSky ? { duration: 0 } : {
-                opacity: { duration: on ? .5 : .15, delay: on ? .18 + i * .055 : 0 },
-                strokeDashoffset: { duration: .72 + i * .05 },
-              }}
+              opacity={on ? .75 - i * .13 : 0}
+              strokeDashoffset={on ? (i % 2 ? period : -period) : 0}
               strokeWidth={2}
               strokeDasharray={l.dash.join(" ")}
-              style={{ stroke: sun(1) }}
+              style={{ stroke: sun(), transitionDelay: on ? `${.18 + i * .055}s, 0s` : '0s' }}
             />
           );
         })}
       </svg>
-    </motion.button>
+    </button>
   );
 };

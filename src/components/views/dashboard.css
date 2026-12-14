@@ -69,6 +69,28 @@
   font-weight: 450;
 }
 .sun-switch:focus-visible { outline: none; }
+.sun-switch[data-motion=false], .sun-switch[data-motion=false] * { transition-property: none !important; }
+.sun-switch[data-motion=true]:enabled:hover { transform: scale(1.025); }
+.sun-switch[data-motion=true]:enabled:active { transform: scale(.97); }
+.sun-switch[data-motion=true] :is(.sun-disc, .sun-power) {
+  transition: transform .64s cubic-bezier(.2,.82,.28,1.02);
+}
+.sun-switch[data-motion=true] .sun-disc circle {
+  transition: opacity .45s, r .45s, stroke-dashoffset .8s;
+}
+.sun-switch[data-motion=true][aria-busy=true] .sun-arc {
+  animation: sun-wait 1.4s ease-in-out infinite;
+}
+.sun-switch[data-motion=true] line { transition: opacity .5s, stroke-dashoffset .8s; }
+.sun-switch[data-motion=true] .sun-wave {
+  transform-origin: 150px 104px;
+  animation: sun-rise-wave 1.15s cubic-bezier(.16,1,.3,1) both;
+}
+@keyframes sun-wait { 0%, 100% { opacity: .1; } 50% { opacity: .35; } }
+@keyframes sun-rise-wave {
+  from { transform: scale(1); opacity: .7; }
+  to { transform: scale(5.23); opacity: 0; }
+}
 .sun-switch:focus-visible::after {
   content: '';
   position: absolute;
