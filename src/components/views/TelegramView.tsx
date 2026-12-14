@@ -75,7 +75,48 @@ function sameBridgeStatus(prev: BridgeStatus, next: BridgeStatus): boolean {
   return keys.length === Object.keys(prev).length && keys.every(key => key === 'routes' || prev[key] === next[key]);
 }
 
-export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant = "full", logs, onOpen, onRefreshLogs }) => {
+const TelegramLogRow = React.memo(({ timestamp, message }: Pick<LogEntry, 'timestamp' | 'message'>) => (
+  <div className="text-ink3 whitespace-pre-wrap break-all">
+    <span className="text-ink5">{new Date(timestamp * 1000).toTimeString().slice(0, 8)}</span>{" "}
+    {message}
+  </div>
+));
+
+// Only this panel consumes the log stream. Stop scanning once the visible tail is full.
+const TelegramLogs = React.memo(({ logs, onRefreshLogs }: Pick<TelegramViewProps, 'logs' | 'onRefreshLogs'>) => {
+  const { t } = useI18n();
+  const recent: LogEntry[] = [];
+  if (logs) {
+    for (let i = logs.length - 1; i >= 0 && recent.length < 60; i--) {
+      if (isTelegramLog(logs[i])) recent.push(logs[i]);
+    }
+    recent.reverse();
+  }
+  return <div className="t-card proxy-block space-y-3">
+    <div className="flex items-center justify-between">
+      <h2><Terminal/>{t.telegram.logsTitle}</h2>
+      <button type="button" onClick={onRefreshLogs} className="t-btn t-btn-ghost !px-2 !py-1"
+        title={t.logs.refreshNow} aria-label={t.logs.refreshNow}>
+        <RefreshCw className="h-3.5 w-3.5" />
+      </button>
+    </div>
+    <div className="rounded-panel border border-line bg-app p-3 min-h-16 max-h-56 overflow-y-auto select-text font-mono text-[11px] leading-relaxed">
+      {recent.length === 0 ? <span className="text-ink5">{t.telegram.noLogs}</span> : recent.map((line, i) => (
+        <TelegramLogRow key={line.sequence ?? line.id ?? i} timestamp={line.timestamp} message={line.message}/>
+      ))}
+    </div>
+  </div>;
+});
+
+export const TelegramView = React.memo(({ variant = 'full', logs, onOpen, onRefreshLogs }: TelegramViewProps) => {
+  if (variant === 'dashboard') return <TelegramControls variant={variant} onOpen={onOpen}/>;
+  return <div className="telegram-view space-y-4">
+    <TelegramControls variant={variant}/>
+    <TelegramLogs logs={logs} onRefreshLogs={onRefreshLogs}/>
+  </div>;
+});
+
+const TelegramControls = React.memo(({ variant, onOpen }: Pick<TelegramViewProps, 'variant' | 'onOpen'>) => {
   const { t } = useI18n();
   const [clock] = useState(createEngineUptime);
   const [status, setStatus] = useState<BridgeStatus | null>(null);
@@ -404,8 +445,6 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
     }
   }, [status, fail]);
 
-  const tgLogs = React.useMemo(() => logs?.filter(isTelegramLog).slice(-60) ?? [], [logs]);
-
   const state = unavailable ? 'error' : status?.state ?? 'stopped';
   const isRunning = state === "running";
   const isStarting = state === "starting";
@@ -590,7 +629,7 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
   }
 
   return (
-    <div className="telegram-view space-y-4">
+    <>
       {/* Header / status card */}
       <section className="t-card proxy-banner">
         <div className="proxy-heading">
@@ -858,29 +897,6 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
             <span>{t.telegram.parallelNote}</span>
           </div>
 
-          {/* Logs */}
-          <div className="t-card proxy-block space-y-3">
-            <div className="flex items-center justify-between">
-              <h2><Terminal/>{t.telegram.logsTitle}</h2>
-              <button onClick={onRefreshLogs} className="t-btn t-btn-ghost !px-2 !py-1" title={t.telegram.logsTitle}>
-                <RefreshCw className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <div className="rounded-panel border border-line bg-app p-3 min-h-16 max-h-56 overflow-y-auto select-text font-mono text-[11px] leading-relaxed">
-              {tgLogs.length === 0 ? (
-                <span className="text-ink5">{t.telegram.noLogs}</span>
-              ) : (
-                tgLogs.map((l, i) => (
-                  <div key={l.id ?? i} className="text-ink3 whitespace-pre-wrap break-all">
-                    <span className="text-ink5">
-                      {new Date(l.timestamp * 1000).toTimeString().split(" ")[0]}
-                    </span>{" "}
-                    {l.message}
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-    </div>
+    </>
   );
 });
