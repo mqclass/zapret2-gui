@@ -543,13 +543,20 @@ impl Supervisor {
                 };
             }
             if batch.is_empty() { continue; }
-            {
+            let listener = {
                 let mut buffer = ring.lock();
                 let overflow = (buffer.len() + batch.len()).saturating_sub(MAX_LOG_CAPACITY);
                 buffer.drain(..overflow);
+                // Check while holding the ring lock. A listener that registers
+                // just after this check must see this batch in its snapshot.
+                let Some(listener) = sink.log_listener() else {
+                    buffer.extend(batch.drain(..));
+                    continue;
+                };
                 buffer.extend(batch.iter().cloned());
-            }
-            sink.emit_log_batch(&batch);
+                listener
+            };
+            listener.emit_log_batch(&batch);
             batch.clear();
         }
     }

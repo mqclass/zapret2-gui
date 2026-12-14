@@ -93,8 +93,11 @@ export function useEngineLogs(visible: boolean, onError: (message: string) => vo
       cleared.current = null;
       let disposed = false;
       let timer: number | undefined;
+      let catchUp: number | undefined;
+      let streaming = false;
       const reset = () => {
         if (disposed) return;
+        window.clearTimeout(catchUp);
         source.current++;
         newest.current = 0;
         cleared.current = null;
@@ -146,14 +149,25 @@ export function useEngineLogs(visible: boolean, onError: (message: string) => vo
         listen('logs-source-changed', reset),
       ];
       const before = request.current;
-      void Promise.all(subscriptions).then(() => {
-        if (!disposed && request.current === before) void refresh();
+      void Promise.all(subscriptions).then(async () => {
+        if (disposed) return;
+        streaming = true;
+        const waitForService = await invoke<boolean>('set_log_stream_active', { active: true });
+        if (disposed || request.current !== before) return;
+        if (!waitForService) return refresh();
+        // A broken event connection must not strand the viewer. A later
+        // successful subscription will catch up again from the service ring.
+        catchUp = window.setTimeout(() => {
+          if (!disposed && request.current === before) void refresh();
+        }, 1500);
       }).catch(err => { if (!disposed) onError(formatErrorMessage(err)); });
       unsubscribe = () => {
         disposed = true;
         source.current++;
         request.current++;
         window.clearTimeout(timer);
+        window.clearTimeout(catchUp);
+        if (streaming) void invoke('set_log_stream_active', { active: false }).catch(console.error);
         pending.current = [];
         legacyClears.current = [];
         for (const sub of subscriptions) void sub.then(off => off()).catch(console.error);

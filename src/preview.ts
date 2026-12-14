@@ -177,6 +177,7 @@ mockIPC(async (command, payload) => {
       await emit('log-batch', [entry]);
       return;
     }
+    case 'set_log_stream_active': return false;
     case 'get_logs': return logs.slice();
     case 'take_classifier_restored': return null;
     case 'clear_logs': {

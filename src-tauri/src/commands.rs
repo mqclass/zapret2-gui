@@ -293,10 +293,7 @@ async fn start_with_attach(
                 // Re-check the local copy: it may have been (re)started
                 // while the attach was in flight.
                 tgproxy.stop_local_for_migration().await;
-                let app_clone = app.clone();
-                tokio::spawn(async move {
-                    crate::svc_client::SvcClient::forward_events(app_clone).await;
-                });
+                crate::svc_client::SvcClient::ensure_event_forwarder(app);
             }
             Err(e) => {
                 eprintln!("svc attach failed, falling back to in-process engine: {e}");
@@ -339,6 +336,19 @@ pub async fn get_probe_metrics(
 #[tauri::command]
 pub async fn refresh_probes(state: State<'_, AppState>) -> Result<DiagnosticsReport, String> {
     state.diagnostics.run_probes_now_deep().await
+}
+
+/// A live forwarder confirms activation via `logs-source-changed` after the
+/// service has subscribed. Local views can read their snapshot immediately.
+#[tauri::command]
+pub fn set_log_stream_active(active: bool) -> bool {
+    let stream = &crate::engine::events::LOG_STREAM;
+    let changed = stream.send_if_modified(|current| {
+        if *current == active { return false; }
+        *current = active;
+        true
+    });
+    active && changed && stream.receiver_count() != 0
 }
 
 /// Retrieves all buffered logs currently in the Ring Buffer.
@@ -1167,7 +1177,7 @@ async fn ensure_tgproxy_backend(state: &State<'_, AppState>, app: &tauri::AppHan
     if !matches!(&tgproxy, TgproxyBackend::Remote(old) if Arc::ptr_eq(old, &client)) {
         *state.tgproxy.write() = TgproxyBackend::Remote(client);
         // The bridge can be the first feature to attach to the service.
-        tauri::async_runtime::spawn(crate::svc_client::SvcClient::forward_events(app.clone()));
+        crate::svc_client::SvcClient::ensure_event_forwarder(app);
         // A local copy may have been (re)started while the attach ran.
         tgproxy.stop_local_for_migration().await;
     }

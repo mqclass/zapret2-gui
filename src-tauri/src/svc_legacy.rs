@@ -27,7 +27,6 @@ mod engine_api;
 use std::sync::Arc;
 
 use clap::Parser;
-use tokio::sync::broadcast;
 #[cfg(windows)]
 use windows::core::w;
 #[cfg(windows)]
@@ -144,10 +143,8 @@ async fn main() {
         Supervisor::new().expect("failed to initialize supervisor (Job Object)"),
     );
 
-    // Broadcast engine events to pipe clients.
-    // Only real subscriptions should retain batches in the broadcast queue.
-    let (event_tx, _) = broadcast::channel(256);
-    let sink: Arc<dyn EventSink> = Arc::new(PipeSink::new(event_tx.clone()));
+    let events = Arc::new(PipeSink::new());
+    let sink: Arc<dyn EventSink> = events.clone();
     supervisor.set_event_sink(sink.clone());
 
     // The Telegram MTProto→WebSocket bridge lives here, not in the GUI
@@ -183,7 +180,7 @@ async fn main() {
     let server_task = tokio::spawn(run_pipe_server(
         supervisor.clone(),
         tgproxy.clone(),
-        event_tx,
+        events,
     ));
 
     tokio::signal::ctrl_c().await.ok();

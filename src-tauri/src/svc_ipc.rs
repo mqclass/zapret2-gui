@@ -85,8 +85,9 @@ pub enum ClientMessage {
     GetLogs { limit: usize },
     /// Clear the in-memory log buffer.
     ClearLogs,
-    /// Start receiving [`ServerMessage::Event`] lines on this connection.
-    Subscribe,
+    /// Start or update a subscription. Protocol v2 peers without this flag
+    /// receive the full stream, including the log ring's clear markers.
+    Subscribe { #[serde(default)] state_only: bool },
     /// Graceful shutdown: stop the engine and terminate the svc process.
     /// Used by the updater/installer so the exe can be replaced.
     Shutdown,
@@ -154,15 +155,22 @@ pub enum ServerMessage {
     Event(SvcEvent),
 }
 
-/// Broadcast event; 1:1 with `EventSink` methods.
+/// Supervisor events and subscription recovery notifications.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "kebab-case")]
 pub enum SvcEvent {
     LogBatch { batch: Vec<LogEntry> },
+    LogSnapshotRequired,
     StateChanged { state: SupervisorState },
     ProbeUpdate { report: DiagnosticsReport },
     LogsCleared { #[serde(default)] through: Option<u64> },
     TgproxyState { state: SupervisorState },
+}
+
+impl SvcEvent {
+    pub fn is_log_event(&self) -> bool {
+        matches!(self, Self::LogBatch { .. } | Self::LogsCleared { .. } | Self::LogSnapshotRequired)
+    }
 }
 
 impl ServerMessage {
@@ -200,6 +208,17 @@ impl ServerMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subscription_keeps_both_directions_of_v2_compatibility() {
+        let old = r#"{"cmd":"subscribe"}"#;
+        assert!(matches!(serde_json::from_str(old), Ok(ClientMessage::Subscribe { state_only: false })));
+        #[derive(Deserialize)]
+        #[serde(tag = "cmd", rename_all = "kebab-case")]
+        enum OldClientMessage { Subscribe }
+        let new = serde_json::to_string(&ClientMessage::Subscribe { state_only: true }).unwrap();
+        assert!(matches!(serde_json::from_str(&new), Ok(OldClientMessage::Subscribe)));
+    }
 
     #[test]
     fn log_clear_can_arrive_on_either_stream_including_legacy_peers() {

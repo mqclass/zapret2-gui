@@ -221,9 +221,7 @@ async fn main() {
                                     }
                                 }
                             }
-                            tauri::async_runtime::spawn(
-                                crate::svc_client::SvcClient::forward_events(handle_clone),
-                            );
+                            crate::svc_client::SvcClient::ensure_event_forwarder(&handle_clone);
                         }
                         Ok(None) => {}
                         Err(e) => {
@@ -409,6 +407,7 @@ async fn main() {
             commands::stop_supervisor,
             commands::get_probe_metrics,
             commands::refresh_probes,
+            commands::set_log_stream_active,
             commands::get_logs,
             commands::clear_logs,
             commands::relaunch_elevated,

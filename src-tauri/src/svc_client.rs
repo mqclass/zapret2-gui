@@ -9,7 +9,6 @@
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tauri::AppHandle;
@@ -163,8 +162,10 @@ impl SvcClient {
     /// A status read may repair a broken command channel.
     /// Never spawn or restart a service, or replay an interrupted command.
     pub async fn reconnect_for_read(&self, app: &AppHandle) {
-        if self.reconnect(Self::connect()).await {
-            tauri::async_runtime::spawn(Self::forward_events(app.clone()));
+        // The subscription can break independently of the command pipe.
+        // Retry on the next ordinary read, with no background retry timer.
+        if self.reconnect(Self::connect()).await || self.io.try_lock().is_ok_and(|slot| slot.is_some()) {
+            Self::ensure_event_forwarder(app);
         }
     }
 
@@ -420,81 +421,91 @@ impl SvcClient {
         Self::into_response(msg).map(|_| ())
     }
 
-    /// Subscribes on a dedicated connection and re-emits every [`SvcEvent`]
-    /// as a Tauri frontend event using the exact channel names the UI
-    /// already listens to — the frontend needs no changes.
-    ///
-    /// Process-wide single-flight: concurrent attach paths share one forwarder.
-    pub async fn forward_events(app: AppHandle) {
-        if FORWARDER_RUNNING.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        Self::forward_events_inner(app).await;
-        FORWARDER_RUNNING.store(false, Ordering::SeqCst);
+    /// Concurrent attach paths share a single task. Dropping or cancelling
+    /// that task also releases the guard for the next foreground read.
+    pub fn ensure_event_forwarder(app: &AppHandle) {
+        static FORWARDER: Mutex<()> = Mutex::const_new(());
+        let Ok(guard) = FORWARDER.try_lock() else { return };
+        let app = app.clone();
+        let visibility = crate::engine::events::LOG_STREAM.subscribe();
+        tauri::async_runtime::spawn(async move {
+            let _guard = guard;
+            let Ok(stream) = open_svc_stream().await else { return };
+            let _ = Self::stream_events(stream, visibility, |ev| match ev {
+                SvcEvent::LogBatch { batch } => { let _ = app.emit("log-batch", batch); }
+                SvcEvent::LogSnapshotRequired => { let _ = app.emit("logs-source-changed", ()); }
+                SvcEvent::LogsCleared { through } => { let _ = app.emit("logs-cleared", through); }
+                SvcEvent::StateChanged { state } => { let _ = app.emit("state-changed", state); }
+                SvcEvent::ProbeUpdate { report } => { let _ = app.emit("probe-update", report); }
+                SvcEvent::TgproxyState { state } => { let _ = app.emit("tgproxy-state", state); }
+            }).await;
+        });
     }
 
-    /// One transport-agnostic implementation: the subscription rides the
-    /// same `open_svc_stream` as the command connection, so Windows and
-    /// Linux forward events identically.
-    async fn forward_events_inner(app: AppHandle) {
-        let client = match open_svc_stream().await {
-            Ok(c) => c,
-            Err(_) => return,
-        };
-        let mut io = BufReader::new(client);
-        let mut sub = serde_json::to_string(&ClientMessage::Subscribe).unwrap_or_default();
-        sub.push('\n');
-        // Best-effort subscribe; if it fails the loop below just ends.
-        let _ = io.get_mut().write_all(sub.as_bytes()).await;
-        let _ = io.get_mut().flush().await;
-
-        let mut line = String::new();
+    async fn stream_events<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+        stream: S, mut visibility: tokio::sync::watch::Receiver<bool>, mut emit: impl FnMut(SvcEvent),
+    ) -> io::Result<()> {
+        let mut io = BufReader::new(stream);
+        let mut line = Vec::new();
+        let mut subscribed = false;
+        visibility.mark_changed();
         loop {
-            line.clear();
-            match io.read_line(&mut line).await {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
-            }
-            let msg: ServerMessage = match serde_json::from_str(&line) {
-                Ok(m) => m,
-                Err(_) => continue,
-            };
-            let ev = match msg {
-                ServerMessage::Event(e) => e,
-                // Subscribe is the only command on this stream. Its reply
-                // closes the gap between switching backends and live events.
-                ServerMessage::Response { ok: true, .. } => {
-                    let _ = app.emit("logs-source-changed", ());
-                    continue;
+            tokio::select! {
+                biased;
+                change = visibility.changed() => {
+                    if change.is_err() { return Ok(()); }
+                    let active = *visibility.borrow_and_update();
+                    // Control events may arrive before the acknowledgement.
+                    // Changes during this exchange are coalesced by watch.
+                    tokio::time::timeout(Duration::from_secs(2), async {
+                        let mut cmd = serde_json::to_vec(&ClientMessage::Subscribe { state_only: !active })?;
+                        cmd.push(b'\n');
+                        io.get_mut().write_all(&cmd).await?;
+                        io.get_mut().flush().await?;
+                        loop {
+                            let msg = Self::read_event_message(&mut io, &mut line).await?;
+                            match msg {
+                                ServerMessage::Response { ok: true, .. } => return Ok::<_, io::Error>(()),
+                                ServerMessage::Event(event) if event.is_log_event() => (),
+                                ServerMessage::Event(event) => emit(event),
+                                _ => return Err(io::Error::other("service rejected subscription")),
+                            }
+                        }
+                    }).await??;
+                    subscribed = active;
+                    // Start the ring snapshot only after the service has a
+                    // live receiver. The same signal repairs a missed batch.
+                    if active && !visibility.has_changed().unwrap_or(true) {
+                        emit(SvcEvent::LogSnapshotRequired);
+                    }
                 }
-                _ => continue,
-            };
-            match ev {
-                SvcEvent::LogBatch { batch } => {
-                    let _ = app.emit("log-batch", batch);
-                }
-                SvcEvent::StateChanged { state } => {
-                    let _ = app.emit("state-changed", state);
-                }
-                SvcEvent::ProbeUpdate { report } => {
-                    let _ = app.emit("probe-update", report);
-                }
-                SvcEvent::LogsCleared { through } => {
-                    let _ = app.emit("logs-cleared", through);
-                }
-                SvcEvent::TgproxyState { state } => {
-                    let _ = app.emit("tgproxy-state", state);
+                message = Self::read_event_message(&mut io, &mut line) => {
+                    if let ServerMessage::Event(event) = message? {
+                        // Old v2 services ignore state_only and keep sending logs.
+                        if !subscribed && event.is_log_event() {
+                            continue;
+                        }
+                        emit(event);
+                    }
                 }
             }
         }
     }
 
+    async fn read_event_message(
+        io: &mut (impl tokio::io::AsyncBufRead + Unpin), line: &mut Vec<u8>,
+    ) -> io::Result<ServerMessage> {
+        loop {
+            // read_until retains a partial frame if visibility wins select!.
+            if io.read_until(b'\n', line).await? == 0 || !line.ends_with(b"\n") {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            let parsed = serde_json::from_slice(line);
+            line.clear();
+            if let Ok(msg) = parsed { return Ok(msg); }
+        }
+    }
 }
-
-/// Process-wide guard: only one event-forwarder task may run at a time.
-/// Prevents duplicate Tauri emissions when several attach paths race
-/// (setup probe vs. Start button vs. tray).
-static FORWARDER_RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// Where the supervisor engine actually runs.
 #[derive(Clone)]
@@ -1116,6 +1127,46 @@ pub async fn ensure_svc_attached(timeout: Duration) -> Result<Arc<SvcClient>, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn log_subscription_preserves_control_frames_and_waits_for_ack() {
+        use crate::engine::SupervisorState;
+        let (client, peer) = tokio::io::duplex(1024);
+        let mut peer = BufReader::new(peer);
+        let (visibility, view) = tokio::sync::watch::channel(false);
+        let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(SvcClient::stream_events(client, view, move |ev| events.send(ev).unwrap()));
+        let ack = b"{\"type\":\"response\",\"ok\":true}\n";
+        let clear = b"{\"type\":\"event\",\"event\":\"logs-cleared\",\"through\":9}\n";
+        let mut command = String::new();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            peer.read_line(&mut command).await.unwrap();
+            assert!(matches!(serde_json::from_str(&command), Ok(ClientMessage::Subscribe { state_only: true })));
+            peer.get_mut().write_all(ack).await.unwrap();
+            // An old service may still deliver logs while paused. The next
+            // lifecycle event is split across a change in visibility.
+            peer.get_mut().write_all(clear).await.unwrap();
+            peer.get_mut().write_all(b"{\"type\":\"event\",\"event\":\"state-changed\",\"state\":\"running\"}\n{\"type\":").await.unwrap();
+            assert!(matches!(received.recv().await, Some(SvcEvent::StateChanged { state: SupervisorState::Running })));
+            visibility.send(true).unwrap();
+            command.clear();
+            peer.read_line(&mut command).await.unwrap();
+            assert!(matches!(serde_json::from_str(&command), Ok(ClientMessage::Subscribe { state_only: false })));
+            peer.get_mut().write_all(b"\"event\",\"event\":\"tgproxy-state\",\"state\":\"stopped\"}\n").await.unwrap();
+            assert!(matches!(received.recv().await, Some(SvcEvent::TgproxyState { state: SupervisorState::Stopped })));
+            assert!(received.try_recv().is_err());
+            peer.get_mut().write_all(ack).await.unwrap();
+            peer.get_mut().write_all(clear).await.unwrap();
+            assert!(matches!(received.recv().await, Some(SvcEvent::LogSnapshotRequired)));
+            assert!(matches!(received.recv().await, Some(SvcEvent::LogsCleared { through: Some(9) })));
+            visibility.send(false).unwrap();
+            command.clear();
+            peer.read_line(&mut command).await.unwrap();
+            assert!(matches!(serde_json::from_str(&command), Ok(ClientMessage::Subscribe { state_only: true })));
+            peer.get_mut().write_all(b"{\"type\":\"response\",\"ok\":false}\n").await.unwrap();
+            assert!(task.await.unwrap().is_err());
+        }).await.unwrap();
+    }
 
     #[cfg(windows)]
     async fn pair() -> (SvcClient, BufReader<tokio::net::windows::named_pipe::NamedPipeServer>) {

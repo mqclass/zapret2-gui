@@ -16,9 +16,16 @@ use tauri::{AppHandle, Emitter};
 
 use super::supervisor::{LogEntry, SupervisorState};
 
+// The single desktop window starts without a log consumer. Retain its
+// preference even when a service is attached after the view has opened.
+pub(crate) static LOG_STREAM: std::sync::LazyLock<tokio::sync::watch::Sender<bool>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(false).0);
+
 /// Destination for engine UI events. All methods are fire-and-forget and must
 /// never block the engine or panic.
 pub trait EventSink: Send + Sync {
+    /// Whether the writer needs a copy of the batch outside the ring.
+    fn wants_logs(&self) -> bool;
     /// A micro-batch of freshly captured engine log lines.
     fn emit_log_batch(&self, batch: &[LogEntry]);
     /// The supervisor lifecycle state changed.
@@ -34,6 +41,7 @@ pub trait EventSink: Send + Sync {
 pub struct NullSink;
 
 impl EventSink for NullSink {
+    fn wants_logs(&self) -> bool { false }
     fn emit_log_batch(&self, _batch: &[LogEntry]) {}
     fn emit_state_changed(&self, _state: SupervisorState) {}
     fn emit_logs_cleared(&self, _through: u64) {}
@@ -53,6 +61,7 @@ impl TauriSink {
 }
 
 impl EventSink for TauriSink {
+    fn wants_logs(&self) -> bool { *LOG_STREAM.borrow() }
     fn emit_log_batch(&self, batch: &[LogEntry]) {
         let _ = self.handle.emit("log-batch", batch);
     }
@@ -86,8 +95,9 @@ impl SinkSlot {
         *self.inner.write() = sink;
     }
 
-    pub fn emit_log_batch(&self, batch: &[LogEntry]) {
-        self.inner.read().emit_log_batch(batch);
+    pub fn log_listener(&self) -> Option<Arc<dyn EventSink>> {
+        let sink = self.inner.read();
+        sink.wants_logs().then(|| Arc::clone(&sink))
     }
     pub fn emit_state_changed(&self, state: SupervisorState) {
         self.inner.read().emit_state_changed(state);
