@@ -10,6 +10,7 @@ import { macCopy } from "./copy";
 import { Confirmation, ErrorMessage } from "./MacFeedback";
 import { MacListEditor } from "./MacListEditor";
 import { MacLogs } from "./MacLogs";
+import { useVisiblePoll } from "./useVisiblePoll";
 
 type View = "overview" | "lists" | "logs";
 type Action = "engine" | "install" | "uninstall" | "autostart";
@@ -24,6 +25,7 @@ function MacAppContent() {
   const { language, setLanguage } = useI18n();
   const copy = macCopy[language];
   const [view, setView] = useState<View>("overview");
+  const [listsOpened, setListsOpened] = useState(false);
   const [status, setStatus] = useState<MacStatus | null>(null);
   const [statusError, setStatusError] = useState("");
   const [strategies, setStrategies] = useState<MacStrategy[]>([]);
@@ -42,7 +44,9 @@ function MacAppContent() {
     try {
       const next = await mac.status();
       if (request === statusRequest.current) {
-        setStatus(next);
+        setStatus(prev => prev && prev.helperInstalled === next.helperInstalled &&
+          prev.running === next.running && prev.strategy === next.strategy &&
+          prev.version === next.version && prev.error === next.error ? prev : next);
         setStatusError("");
       }
     } catch (error) {
@@ -68,22 +72,7 @@ function MacAppContent() {
     }
   }, []);
 
-  useEffect(() => {
-    let disposed = false;
-    let timer: number;
-    async function poll() {
-      await refreshStatus();
-      if (!disposed) timer = window.setTimeout(poll, 2000);
-    }
-    void poll();
-    window.addEventListener("focus", refreshStatus);
-    return () => {
-      disposed = true;
-      statusRequest.current++;
-      window.clearTimeout(timer);
-      window.removeEventListener("focus", refreshStatus);
-    };
-  }, [refreshStatus]);
+  useVisiblePoll(refreshStatus, 2000, true);
 
   useEffect(() => {
     void loadStrategies();
@@ -139,7 +128,10 @@ function MacAppContent() {
                 type="button"
                 aria-current={view === id ? "page" : undefined}
                 className={`t-btn ${view === id ? "t-btn-accent-soft" : "t-btn-ghost"}`}
-                onClick={() => setView(id)}
+                onClick={() => {
+                  if (id === "lists") setListsOpened(true);
+                  setView(id);
+                }}
               >
                 <Icon size={16} aria-hidden="true" />
                 {copy[id]}
@@ -274,9 +266,10 @@ function MacAppContent() {
           </>
         )}
 
-        <div hidden={view !== "lists"}>
+        {/* Delay reading the list until first use, then preserve unsaved edits. */}
+        {listsOpened && <div hidden={view !== "lists"}>
           <MacListEditor />
-        </div>
+        </div>}
         {view === "logs" && (
           helperOnline ? <MacLogs /> : (
             <section className="t-card space-y-3 p-5 sm:p-6">
