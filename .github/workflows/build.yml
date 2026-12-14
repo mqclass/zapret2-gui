@@ -105,7 +105,14 @@ jobs:
         run: |
           # Branch names may contain '/' (e.g. feature/linux-port), which is
           # not valid inside a file or artifact name; tag names are unaffected.
-          $ver = "${{ github.ref_name }}" -replace '[\\/]', '-'
+          $ver = $env:GITHUB_REF_NAME -replace '[\\/]', '-'
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $ver -cne "v$version") {
+            throw "Tag $ver does not match app version v$version"
+          }
+          if ($env:GITHUB_REF_NAME -eq 'dev' -and $version.Contains('-')) {
+            $ver = "v$version"
+          }
           if (-not $ver) { $ver = "latest" }
           "PKG_VER=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
 
@@ -121,7 +128,9 @@ jobs:
           Copy-Item -Path ./bin -Destination "$pkgDir/bin" -Recurse -Force
           Copy-Item -Path ./lists -Destination "$pkgDir/lists" -Recurse -Force
           if (Test-Path "strategies") { Copy-Item -Path ./strategies -Destination "$pkgDir/strategies" -Recurse -Force }
-          if (Test-Path "configs") { Copy-Item -Path ./configs -Destination "$pkgDir/configs" -Recurse -Force }
+          # Start with local settings even before the first custom profile is saved.
+          New-Item -ItemType Directory -Path "$pkgDir/configs" -Force | Out-Null
+          New-Item -ItemType File -Path "$pkgDir/configs/README.txt" -Value 'Local settings and custom profiles are saved here.' | Out-Null
           if (Test-Path "docs") { Copy-Item -Path ./docs -Destination "$pkgDir/docs" -Recurse -Force; Get-ChildItem "$pkgDir/docs" -Filter "BUGS_TO_FIX*" | Remove-Item -Force; Get-ChildItem "$pkgDir/docs" -Filter "BUG_HUNTER*" | Remove-Item -Force; Remove-Item "$pkgDir/docs/UI_REDESIGN_GUIDE.md" -Force -ErrorAction SilentlyContinue }
           
           # Root helper binaries
@@ -138,14 +147,17 @@ jobs:
           # Create launch bat
           "@echo off`r`ncd /d `"%~dp0`"`r`nstart `"`" `"zapret2.exe`"" | Set-Content -Path "$pkgDir/Запустить zapret2.bat" -Encoding ASCII
 
-          $ver = "${{ env.PKG_VER }}"
-          Compress-Archive -Path "$pkgDir/*" -DestinationPath "./zapret2-${ver}-windows-x64.zip" -CompressionLevel Optimal
+          # Actions archives the directory itself. Only Releases need a separate ZIP.
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            Compress-Archive -Path "$pkgDir/*" -DestinationPath "./zapret2-${env:PKG_VER}-windows-x64.zip" -CompressionLevel Optimal
+          }
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: zapret2-${{ env.PKG_VER }}-windows-x64
-          path: ./zapret2-*-windows-x64.zip
+          path: ./release-pkg/
+          if-no-files-found: error
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
@@ -155,7 +167,7 @@ jobs:
           files: |
             ./zapret2-*-windows-x64.zip
           draft: false
-          prerelease: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
