@@ -57,7 +57,25 @@ jobs:
           cargo test --locked --target "$RUST_TARGET"
 
       - name: Bundle app and disk image
-        run: npm run tauri build -- --target "$RUST_TARGET"
+        id: bundle
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run tauri build -- --target "$RUST_TARGET" --verbose 2>&1 | tee "$RUNNER_TEMP/bundle.log"
+
+      # Check annotations remain readable through the API when job logs require sign-in.
+      - name: Report packaging failure
+        if: failure() && steps.bundle.outcome == 'failure'
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { stripVTControlCharacters } from 'node:util';
+          const log = readFileSync(`${process.env.RUNNER_TEMP}/bundle.log`, 'utf8');
+          const tail = stripVTControlCharacters(log).trim().split(/\r?\n/).slice(-20).join('\n').slice(-3000);
+          const escaped = tail.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+          console.log(`::error title=macOS ${process.env.MACH_ARCH} packaging::${escaped}`);
+          JS
 
       - name: Inspect bundles and test tpws
         run: |
