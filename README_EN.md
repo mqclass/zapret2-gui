@@ -1,7 +1,8 @@
 <h1 align="center">zapret2-gui</h1>
 
 <p align="center">
-  A free Windows app that helps you reach YouTube, Discord and other services on networks that use deep packet inspection (DPI).
+  A free Windows app that helps you access YouTube, Discord, Telegram and other services<br />
+  when your provider uses deep packet inspection (DPI) to restrict access. No config files to edit.
 </p>
 
 <p align="center">
@@ -12,14 +13,10 @@
 
 <p align="center">
   <strong><a href="https://github.com/mqclass/zapret2-gui/releases/latest">Download for Windows</a></strong> ·
-  <a href="#how-to-use-it">First launch</a> ·
+  <a href="#first-launch">First launch</a> ·
   <a href="https://t.me/zapret2_gui">Telegram</a> ·
   <a href="README.md">Русский</a>
 </p>
-
-Choose what you want to open on the home screen. The app starts a preset for that service. If a website opens but playback or voice chat still fails, you can compare presets in the app and try the same video or call again.
-
-The [zapret2](https://github.com/bol-van/zapret2) engine runs locally. The main mode works without a VPN and keeps your public IP address and location unchanged. Results depend on your provider and the type of restriction.
 
 <p align="center">
   <img src="assets/screenshot-en.png" width="900" alt="Home in the Dawn theme with a sun-shaped start button, service shortcuts and response times" />
@@ -27,36 +24,51 @@ The [zapret2](https://github.com/bol-van/zapret2) engine runs locally. The main 
   <sub>Preview of 1.7.0-beta.1 · Dawn theme · Simulated connection data</sub>
 </p>
 
-## How to use it
+I wanted zapret2-gui to be easy to use from the first launch. Choose a service on the home screen and press the start button. The app loads a preset for that service.
+
+The [zapret2](https://github.com/bol-van/zapret2) engine runs on your computer. The main mode works without a VPN and keeps your public IP address and location unchanged. Results depend on your provider and the type of restriction.
+
+## What it does
+
+- **Service presets.** Choose YouTube, Discord & games, or Everything at once on the home screen.
+- **Automatic selection.** The app compares presets using network checks. Try a video or a voice call yourself to confirm the result.
+- **Telegram.** A built-in bridge for the desktop client and for your phone over the local network.
+- **Per-app routing.** Apply settings only to selected programs, or exclude them instead.
+- **DNS.** Provider presets, your own IPv4 addresses, and split DNS for specific domains only.
+- **Strategy watchdog.** Checks the connection periodically and can run automatic selection and switch presets when quality drops.
+- **Diagnostics.** Check response times and view logs. In the beta, you can also prepare a report in the app.
+- **Themes and languages.** The beta includes eight themes. The interface supports English, Russian and Ukrainian.
+
+## First launch
 
 Start with [stable release 1.6.0](https://github.com/mqclass/zapret2-gui/releases/tag/v1.6.0) on **Windows 10 or 11, x64**. Its layout differs from the beta preview above.
 
-1. Under **Assets**, download `zapret2-v1.6.0-windows-x64.zip`. The **Source code** archives are for developers.
+1. Under **Assets**, download `zapret2-v1.6.0-windows-x64.zip`. Skip the **Source code** archives.
 2. Extract the entire archive into its own folder. Run `zapret2.exe` and approve the Windows prompt. The WinDivert network driver requires administrator privileges.
 3. On **Home**, choose **YouTube**, **Discord & games** or **Everything at once**. If you already have a preset selected, press the round start button.
-4. Click **Check now**, then test the feature you need. Play a YouTube video and skip ahead, or join a Discord voice channel and check that you can hear each other.
+4. Click **Check now**, then try the feature you need. Play a YouTube video and skip ahead, or join a Discord voice channel and check that you can hear each other.
 
-To **stop the bypass**, press the round button again. Closing the window hides it in the system tray. To quit completely, right-click the tray icon and choose **Выход из программы** (Exit).
+To **stop the bypass**, press the round button again. Closing the window hides it in the system tray and the app keeps running. To quit completely, right-click the tray icon and choose **Выход из программы** (Exit).
 
-> I publish official builds on [GitHub Releases](https://github.com/mqclass/zapret2-gui/releases) and project news on [Telegram](https://t.me/zapret2_gui). The project has no file-sharing mirrors.
+> Download official builds from [GitHub Releases](https://github.com/mqclass/zapret2-gui/releases). The project has no file-sharing mirrors. I post project news on [Telegram](https://t.me/zapret2_gui).
 
 ## Troubleshooting
 
 | Symptom | What to try |
 | --- | --- |
-| YouTube responds but a video won't load | The card checks whether a particular address responds. Click **Pick automatically**, then replay the same video and skip ahead. |
+| YouTube responds but a video won't load | The card checks whether a particular address responds, not the video itself. Click **Pick automatically**, then replay the same video and skip ahead. |
 | Discord text chat works but voice fails | Test audio in both directions in the same channel. Note the step where the connection fails. |
-| The app reports a conflict or fails to start a preset | Open **Diagnostics & Logs**. Save the first startup error. Check whether another copy of zapret or GoodbyeDPI is running. |
+| The app reports a conflict or fails to start a preset | Open **Diagnostics & Logs** and save the first startup error. Check whether another copy of zapret or GoodbyeDPI is running. |
 | A preset that worked yesterday stopped working | Repeat the check on the same network. Run automatic selection and compare the results before and after switching presets. |
 | I can't find the Telegram tab | In 1.6.0, look under **Speed & DNS**. In 1.7.0-beta.1, open **Telegram** or press `Ctrl+4`. |
 
-If the issue persists, [file a report](https://github.com/mqclass/zapret2-gui/issues/new/choose). Please include your app and Windows versions, provider, built-in preset name and what happened after a restart. A useful example is “YouTube thumbnails load and playback starts, but skipping ahead leaves the player buffering.”
+If the issue persists, [file a report](https://github.com/mqclass/zapret2-gui/issues/new/choose). Please include your app and Windows versions, provider, built-in preset name and what happened after a restart. “YouTube thumbnails load and playback starts, but skipping ahead leaves the player buffering” gives me much more to work with than “nothing works.”
 
-In the beta, expand a service card and click **Prepare feedback**. Add your own test result, review the text and copy it into the issue. The app sends nothing automatically. The template excludes IP addresses, personal profile names and logs. Keep full logs, secrets and proxy links out of public reports.
+In the beta, expand a service card and click **Prepare feedback**. Add your own test result, review the text and copy it into the issue. The app never submits feedback automatically. The template excludes IP addresses, personal profile names and logs. Keep full logs, secrets and proxy links out of public reports.
 
 ## Customize your setup
 
-Most features you need to get started are on **Home**. Turn on **Expert** at the bottom of the sidebar for advanced settings. Press `Ctrl+K` to search commands, screens and strategies.
+Most of what you need is on **Home**. Turn on **Expert** at the bottom of the sidebar for advanced settings. Press `Ctrl+K` to search commands, screens and strategies.
 
 | Goal | Where to look |
 | --- | --- |
@@ -82,7 +94,7 @@ The switch applies to compatible Flowseal and Lua presets. `zapret2 RU Ultimate`
 
 In 1.6.0, open **Speed & DNS → Telegram**. In the beta, choose **Telegram** in the sidebar. Enable the bridge, click **Open in Telegram** and confirm the connection in the client. Send a message and open a photo to check both functions.
 
-To connect a phone, enable LAN access and scan the QR code. The phone needs network access to your computer. Keep the computer and bridge running while your phone uses them. The QR code and link contain connection details.
+To connect a phone, enable LAN access and scan the QR code. The phone needs network access to your computer. Keep the computer and bridge running while your phone uses them. Keep the QR code and link private because they contain connection details.
 
 In **1.7.0-beta.1**, you can add up to eight of your own Workers compatible with tg-ws-proxy. Stop the bridge and enter one domain per line without a path or port. Select a media route, click **Save routes** and restart the bridge. Direct mode ignores saved Workers.
 
@@ -92,17 +104,19 @@ In **1.7.0-beta.1**, you can add up to eight of your own Workers compatible with
 
 In the [dev branch](https://github.com/mqclass/zapret2-gui/tree/dev), the sun doubles as the start button. In Expert mode, you can reorder or hide dashboard sections and choose which services to plot. Telegram has a dedicated tab, and each service card lets you prepare feedback.
 
-Open **Expert → Speed & DNS → Test your DNS server** to check UDP, TCP, DoH, DoT or DoQ. Custom ports work with `dns.example.com:5353` and `[2001:db8::1]:5353`. For DoH, enter the full URL such as `https://dns.example.com:8443/dns-query`. Comparing against system DNS is optional. Testing and saving a profile leave network settings intact. On Windows you can transfer IPv4 addresses tested over UDP on port 53 to the system DNS list.
+Open **Expert → Speed & DNS → Test your DNS server** to compare response times with your system DNS and save a profile locally. You can test UDP, TCP, DoH, DoT or DoQ. Custom ports work with `dns.example.com:5353` and `[2001:db8::1]:5353`. For DoH, enter a full URL such as `https://dns.example.com:8443/dns-query`. Testing and saving a profile leave network settings intact. On Windows you can transfer IPv4 addresses tested over UDP on port 53 to the system DNS list.
 
-Open **Settings → Theme** to choose from six dark themes and two light ones, Mist and Daylight. You can also preview the Slate design and adjust the accent color independently. The interface supports English, Russian and Ukrainian.
+Open **Settings → Theme** to choose from six dark themes and two light ones, Mist and Daylight. You can also preview the experimental Slate design and adjust the accent color independently.
 
 <p align="center">
   <img src="assets/themes-en.png" width="820" alt="Beta themes including Dawn, Dusk, Aurora, Deep, Sakura, Graphite, Mist and Daylight" />
 </p>
 
-To try the beta, choose a successful [dev build](https://github.com/mqclass/zapret2-gui/actions/workflows/build.yml?query=branch%3Adev) and download the Windows archive under **Artifacts**. GitHub requires sign-in. Extract the beta into a separate folder and quit the running version from the tray before switching.
+To try the beta before release, choose a successful [dev build](https://github.com/mqclass/zapret2-gui/actions/workflows/build.yml?query=branch%3Adev) and download the Windows archive under **Artifacts**. GitHub requires sign-in. Extract the beta into a separate folder and quit the running version from the tray before switching. If you find a bug, please [report it in Issues](https://github.com/mqclass/zapret2-gui/issues/new/choose).
 
 ## Other platforms
+
+Windows is the primary platform. Linux and macOS builds currently support a smaller set of features.
 
 **Linux** is in development. The `dev` branch includes a GUI and service using `nfqws2` and `nftables`. Changing system DNS and applying split DNS are currently unavailable. There is no stable Linux package yet.
 
@@ -157,9 +171,9 @@ For a clean build, the [setup script](https://github.com/mqclass/zapret2-gui/blo
 
 ## Help the project
 
-I maintain zapret2-gui on my own. Reports comparing two versions on the same network are particularly useful. [Report a bug](https://github.com/mqclass/zapret2-gui/issues/new/choose) · [Suggest an idea](https://github.com/mqclass/zapret2-gui/discussions/categories/ideas)
+I maintain zapret2-gui on my own, in my free time. Reports comparing two versions on the same network are particularly useful. [Report a bug](https://github.com/mqclass/zapret2-gui/issues/new/choose) · [Suggest an idea](https://github.com/mqclass/zapret2-gui/discussions/categories/ideas)
 
-All features are free. [Voluntary contributions](SUPPORT.md) help pay for testing, servers and development.
+All features are free and will stay free. [Voluntary contributions](SUPPORT.md) help pay for testing, servers and development.
 
 Thanks to [bol-van](https://github.com/bol-van/zapret2) for the engine, [Flowseal](https://github.com/Flowseal/zapret-discord-youtube) and [kinlay0](https://github.com/kinlay0/zapret2-discord-youtube-strats) for strategies and lists, [valnesfjord](https://github.com/valnesfjord/tg-ws-proxy-rs) for the Telegram bridge and [medvedeff-true](https://github.com/medvedeff-true/Zapret-Gui) for UI ideas.
 
