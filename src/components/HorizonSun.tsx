@@ -35,7 +35,7 @@ export const HorizonSun: React.FC<HorizonSunProps> = ({ on, busy, disabled, labe
     return () => document.removeEventListener('visibilitychange', sync);
   }, []);
   const animateSky = visible && !reduced;
-  const spring = { type: "spring" as const, stiffness: 70, damping: 16, mass: 1 };
+  const spring = animateSky ? { type: "spring" as const, stiffness: 105, damping: 19 } : { duration: 0 };
 
   // A ring rolls out once each time the sun rises (not on first paint).
   const [pulse, setPulse] = useState(0);
@@ -61,13 +61,14 @@ export const HorizonSun: React.FC<HorizonSunProps> = ({ on, busy, disabled, labe
       disabled={disabled}
       aria-label={label}
       title={label}
-      whileHover={disabled ? undefined : { scale: 1.015 }}
-      whileTap={disabled ? undefined : { scale: 0.975 }}
+      aria-busy={busy}
+      whileHover={disabled || !animateSky ? undefined : { scale: 1.025 }}
+      whileTap={disabled || !animateSky ? undefined : { scale: 0.97 }}
       transition={{ type: "spring", stiffness: 400, damping: 25 }}
-      className="group relative block rounded-full cursor-pointer disabled:cursor-wait"
-      style={{ width: W, height: H, transformOrigin: `50% ${(HY / H) * 100}%` }}
+      className="sun-switch relative block cursor-pointer disabled:cursor-wait"
+      style={{ width: 174, height: H, transformOrigin: `50% ${(HY / H) * 100}%` }}
     >
-      <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} className="overflow-visible">
+      <svg aria-hidden width={W} height={H} viewBox={`0 0 ${W} ${H}`} className="absolute top-0 left-1/2 -translate-x-1/2 max-w-none overflow-visible pointer-events-none">
         <defs>
           <linearGradient id="sun-fill" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" style={{ stopColor: "rgb(var(--sun-1))" }} />
@@ -99,7 +100,7 @@ export const HorizonSun: React.FC<HorizonSunProps> = ({ on, busy, disabled, labe
                 style={{ stroke: sun(1) }}
                 initial={{ r: R, opacity: 0.7 }}
                 animate={{ r: R + 220, opacity: 0 }}
-                transition={{ duration: 2.2, ease: [0.16, 1, 0.3, 1] }}
+                transition={{ duration: 1.15, ease: [0.16, 1, 0.3, 1] }}
                 onAnimationComplete={() => setPulse(0)}
               />
             )}
@@ -120,13 +121,13 @@ export const HorizonSun: React.FC<HorizonSunProps> = ({ on, busy, disabled, labe
                 opacity: on ? 0.55 - i * 0.15 : busy && animateSky ? [0.1, 0.35, 0.1] : 0.25 - i * 0.07,
                 strokeDashoffset: on && animateSky && i === 2 ? -16 : 0,
               }}
-              transition={{
+              transition={!animateSky ? { duration: 0 } : {
                 cy: spring,
-                r: { duration: animateSky ? 0.6 : 0 },
-                opacity: busy && animateSky
+                r: { duration: .45 },
+                opacity: busy
                   ? { duration: 1.4, repeat: Infinity, delay: i * 0.2 }
-                  : { duration: 0.8, delay: on ? 0.4 + i * 0.12 : 0 },
-                strokeDashoffset: { duration: animateSky ? 1.4 : 0 },
+                  : { duration: .4, delay: on ? .12 + i * .06 : 0 },
+                strokeDashoffset: { duration: .8 },
               }}
               style={{ stroke: sun(1) }}
             />
@@ -140,7 +141,7 @@ export const HorizonSun: React.FC<HorizonSunProps> = ({ on, busy, disabled, labe
             strokeWidth={1}
             initial={false}
             animate={{ cy, opacity: on ? 0 : 1 }}
-            transition={{ cy: spring, opacity: { duration: 0.6 } }}
+            transition={{ cy: spring, opacity: { duration: animateSky ? .4 : 0 } }}
             className="transition-[stroke] duration-300"
             style={{ stroke: "rgb(var(--sun-2) / 0.75)" }}
           />
@@ -150,8 +151,8 @@ export const HorizonSun: React.FC<HorizonSunProps> = ({ on, busy, disabled, labe
             r={R}
             fill="url(#sun-fill)"
             initial={false}
-            animate={{ cy, opacity: on ? 1 : busy ? 0.45 : 0.14 }}
-            transition={{ cy: spring, opacity: { duration: 0.9 } }}
+            animate={{ cy, opacity: on ? 1 : busy ? 0.5 : 0.24 }}
+            transition={{ cy: spring, opacity: { duration: animateSky ? .55 : 0 } }}
           />
           <motion.g initial={false} animate={{ y: on ? HY - 42 : HY - 25 }} transition={spring}
             stroke={on ? 'rgb(var(--c-app))' : 'rgb(var(--sun-1))'} strokeWidth="2.3" fill="none" strokeLinecap="round">
@@ -167,18 +168,16 @@ export const HorizonSun: React.FC<HorizonSunProps> = ({ on, busy, disabled, labe
               key={l.y}
               y1={l.y}
               y2={l.y}
+              x1={CX - l.w / 2}
+              x2={CX + l.w / 2}
               initial={false}
               animate={{
-                x1: CX - l.w / 2,
-                x2: CX + l.w / 2,
                 opacity: on ? 0.75 - i * 0.13 : 0,
                 strokeDashoffset: on && animateSky ? (i % 2 ? period : -period) : 0,
               }}
-              transition={{
-                x1: { duration: 0.9, delay: on ? 0.5 + i * 0.08 : 0, ease: [0.22, 1, 0.36, 1] },
-                x2: { duration: 0.9, delay: on ? 0.5 + i * 0.08 : 0, ease: [0.22, 1, 0.36, 1] },
-                opacity: { duration: 0.9, delay: on ? 0.5 + i * 0.08 : 0 },
-                strokeDashoffset: { duration: animateSky ? 1.2 + i * 0.1 : 0 },
+              transition={!animateSky ? { duration: 0 } : {
+                opacity: { duration: on ? .5 : .15, delay: on ? .18 + i * .055 : 0 },
+                strokeDashoffset: { duration: .72 + i * .05 },
               }}
               strokeWidth={2}
               strokeDasharray={l.dash.join(" ")}

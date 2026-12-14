@@ -7,18 +7,18 @@ import { animate, useReducedMotion } from "framer-motion";
  */
 export const AnimatedNumber: React.FC<{ value: number; duration?: number; className?: string }> = ({
   value,
-  duration = 0.8,
+  duration = 0.25,
   className,
 }) => {
   const ref = useRef<HTMLSpanElement>(null);
-  // Start from 0 so readings roll up when the screen first appears.
-  const from = useRef(0);
+  const from = useRef(value);
   const reduce = useReducedMotion();
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    if (reduce) {
+    if (from.current === value) return;
+    if (reduce || document.hidden) {
       el.textContent = String(Math.round(value));
       from.current = value;
       return;
@@ -27,10 +27,11 @@ export const AnimatedNumber: React.FC<{ value: number; duration?: number; classN
       duration,
       ease: [0.22, 1, 0.36, 1],
       onUpdate: (v) => {
-        el.textContent = String(Math.round(v));
+        from.current = v;
+        const text = String(Math.round(v));
+        if (el.textContent !== text) el.textContent = text;
       },
     });
-    from.current = value;
     return () => controls.stop();
   }, [value, duration, reduce]);
 

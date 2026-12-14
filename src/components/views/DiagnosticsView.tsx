@@ -27,7 +27,7 @@ interface DiagnosticsViewProps {
 const CLASSIFIER_TARGETS: { id: string; name: string; key: "youtube" | "discord" | "discord_voice" | "telegram" | "twitter" }[] = [
   { id: "youtube", name: "YouTube", key: "youtube" },
   { id: "discord", name: "Discord", key: "discord" },
-  { id: "discord_voice", name: "Discord Voice", key: "discord_voice" },
+  { id: "discord_voice", name: "Discord CDN", key: "discord_voice" },
   { id: "telegram", name: "Telegram", key: "telegram" },
   { id: "twitter", name: "X (Twitter)", key: "twitter" },
 ];

@@ -10,28 +10,33 @@ export const ThemeSwatch: React.FC<{ def: ThemeDef; className?: string; risen?: 
   const [c1, c2, c3] = def.preview.sun;
   return (
     <span
-      className={`relative block overflow-hidden ${className}`}
+      aria-hidden="true"
+      className={`relative isolate block overflow-hidden ${className}`}
       style={{
-        background: `linear-gradient(180deg, ${def.preview.bg} 0%, ${def.preview.sky} 100%)`,
+        background: `radial-gradient(ellipse 85% 105% at 55% 84%, ${c2}88, ${def.preview.sky} 51%, ${def.preview.bg})`,
       }}
     >
+      <svg viewBox="0 0 120 64" preserveAspectRatio="none" className="absolute inset-0 h-full w-full" fill={c1}>
+        <path d="M14 17h1v1h-1zM27 28h1v1h-1zM92 11h1v1h-1zM101 24h1.5v1.5H101zM37 9h1v1h-1z"/>
+        <path d="M28 49a37 37 0 0 1 74 0M34 49a31 31 0 0 1 62 0" fill="none" stroke={c2} opacity=".36"/>
+      </svg>
       <span
-        className="absolute left-1/2 rounded-full"
+        className="absolute left-[54%] rounded-full"
         style={{
-          height: "90%",
+          height: "66%",
           aspectRatio: "1",
-          bottom: risen ? "-2%" : "-20%",
-          transform: "translateX(-50%)",
-          background: `radial-gradient(circle at 50% 40%, ${c1} 0%, ${c2} 55%, ${c3} 100%)`,
-          boxShadow: `0 0 18px ${c2}aa`,
-          transition: "bottom 0.6s cubic-bezier(0.22,1,0.36,1)",
+          bottom: "4%",
+          transform: `translate(-50%, ${risen ? '0' : '26%'})`,
+          background: `linear-gradient(${c1}, ${c2} 52%, ${c3})`,
+          boxShadow: `0 0 14px ${c2}88`,
+          transition: "transform .28s var(--ease-out)",
         }}
       />
-      <span
-        className="absolute inset-x-0 bottom-0 h-[22%]"
-        style={{ background: def.preview.bg }}
-      />
-      <span className="absolute inset-x-0 bottom-[22%] h-px bg-white/20" />
+      <svg viewBox="0 0 120 64" preserveAspectRatio="none" className="absolute inset-0 h-full w-full">
+        <path d="M0 31 12 36 22 34 40 41 45 40 59 49H0ZM73 49l20-12 6 2 21-10v20Z" fill={def.preview.sky}/>
+        <path d="M0 38l17 4 9-2 24 9h31l16-7 8 1 15-6v27H0Z" fill={def.preview.bg}/>
+        <path d="M0 49h120M46 52h24m3 0h8m-26 4h15m-11 4h7" stroke={c2} opacity=".7"/>
+      </svg>
       <span className="absolute inset-0 rounded-[inherit] ring-1 ring-inset ring-white/[0.06]" />
     </span>
   );

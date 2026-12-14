@@ -4,6 +4,10 @@ import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   Send,
+  ArrowUpRight,
+  Cable,
+  SlidersHorizontal,
+  Terminal,
   Play,
   Square,
   Loader2,
@@ -20,6 +24,7 @@ import {
 import { TgProxyStatus, LogEntry, SupervisorState, TelegramRoutes } from "../../types";
 import { useI18n } from "../../i18n";
 import { notifyUser } from "../../utils/notify";
+import './telegram.css';
 const QRCodeSVG = React.lazy(() => import("qrcode.react").then(m => ({ default: m.QRCodeSVG })));
 
 interface TelegramViewProps {
@@ -321,15 +326,9 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
   const isError = state === "error";
   const hasSecret = !!status?.secret;
 
-  const pillClass = isRunning
-    ? "border-accent-line bg-okwash text-accent"
-    : isError
-    ? "border-danger-line bg-danger-wash text-ink"
-    : isTransitioning
-    ? "border-warnline bg-warnwash text-ink2"
-    : "border-line bg-raise/60 text-ink4";
-
-  const stateLabel = isRunning
+  const stateLabel = !status
+    ? pollError ? t.expert.noData : t.diagnostics.checking
+    : isRunning
     ? t.telegram.running
     : isStarting
     ? t.telegram.starting
@@ -450,42 +449,28 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
     ? status.last_error
     : null;
 
+  const proxyStatus = <span className="proxy-state" data-state={state}>
+    <span role="status">{stateLabel}</span>
+    {isRunning && !!status?.uptime_secs && <span className="font-mono text-ink3" title={t.telegram.uptime}>
+      {formatUptime(status.uptime_secs, t.telegram.uptimeH, t.telegram.uptimeM, t.telegram.uptimeS)}
+    </span>}
+  </span>;
+  const toggle = <button type="button" onClick={handleToggle}
+    disabled={!status || isTransitioning || busy !== 'idle'}
+    className={`t-btn proxy-toggle ${isRunning ? 't-btn-danger' : variant === 'dashboard' ? 't-btn-ghost' : 't-btn-primary'}`}>
+    {busy === 'toggle' || isTransitioning ? <Loader2 size={15} className="animate-spin"/> : isRunning ? <Square size={14}/> : <Play size={15}/>}
+    {isTransitioning ? stateLabel : isRunning ? t.telegram.disable : t.telegram.enable}
+  </button>;
+
   if (variant === "dashboard") {
     return (
-      <div className="t-card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="flex h-9 w-9 min-w-[36px] max-w-[36px] aspect-square shrink-0 items-center justify-center rounded-panel bg-accent-wash text-accent border border-accent-line">
-            <Send className="h-4 w-4 shrink-0" />
-          </div>
-          <div className="min-w-0">
-            <button type="button" className="text-xs font-semibold text-ink hover:text-accent cursor-pointer" onClick={onOpen}>{t.telegram.title} →</button>
-            <div className="flex flex-wrap items-center gap-2 mt-1">
-              <span
-                className={`inline-flex items-center gap-2 rounded-full border px-2.5 py-0.5 text-[10px] font-semibold tracking-wide uppercase shrink-0 ${pillClass}`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    isRunning
-                      ? "bg-accent"
-                      : isTransitioning
-                      ? "bg-ink3 animate-pulse"
-                      : isError
-                      ? "bg-ink2"
-                      : "bg-ink5"
-                  }`}
-                />
-                {stateLabel}
-              </span>
-              {isRunning && (status?.uptime_secs ?? 0) > 0 && (
-                <span className="text-[11px] font-mono text-ink4">
-                  {formatUptime(
-                    status?.uptime_secs ?? 0,
-                    t.telegram.uptimeH,
-                    t.telegram.uptimeM,
-                    t.telegram.uptimeS
-                  )}
-                </span>
-              )}
+      <div className="t-card proxy-summary">
+        <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
+              <button type="button" className="proxy-open" onClick={onOpen}>
+                <Send size={18}/>{t.telegram.title}<ArrowUpRight size={14}/>
+              </button>
+              {proxyStatus}
               {isRunning && dashboardDegradedReason && (
                 <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
                   <AlertTriangle className="h-3 w-3" />
@@ -503,72 +488,33 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
                 {error ?? pollError ?? status?.last_error}
               </p>
             )}
-          </div>
         </div>
-        <button
-          onClick={handleToggle}
-          disabled={!status || isTransitioning || busy !== "idle"}
-          className={`t-btn shrink-0 ${isRunning ? "t-btn-danger" : "t-btn-primary"}`}
-        >
-          {busy === "toggle" ? (
-            <Loader2 className="h-4 w-4 animate-spin" />
-          ) : isRunning ? (
-            <Square className="h-4 w-4" />
-          ) : (
-            <Play className="h-4 w-4" />
-          )}
-          {isRunning ? t.telegram.disable : t.telegram.enable}
-        </button>
+        {toggle}
       </div>
     );
   }
 
   return (
-    <div className="space-y-4 pb-6">
+    <div className="telegram-view space-y-4">
       {/* Header / status card */}
-      <div className="t-card p-6">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
-          <div className="space-y-3">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-control bg-accent-wash text-accent border border-accent-line">
-                <Send className="h-5 w-5" />
-              </div>
-              <div>
-                <h2 className="text-lg font-semibold text-ink">{t.telegram.title}</h2>
-                <p className="text-xs text-ink4">{t.telegram.subtitle}</p>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-3">
-              <span
-                className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold tracking-wide uppercase ${pillClass}`}
-              >
-                <span
-                  className={`h-2 w-2 rounded-full ${
-                    isRunning
-                      ? "bg-accent"
-                      : isTransitioning
-                      ? "bg-ink3 animate-pulse"
-                      : isError
-                      ? "bg-ink2"
-                      : "bg-ink5"
-                  }`}
-                />
-                {stateLabel}
-              </span>
-              {isRunning && (status?.uptime_secs ?? 0) > 0 && (
-                <span className="text-xs font-mono text-ink4">
-                  {t.telegram.uptime}:{" "}
-                  {formatUptime(
-                    status?.uptime_secs ?? 0,
-                    t.telegram.uptimeH,
-                    t.telegram.uptimeM,
-                    t.telegram.uptimeS
-                  )}
-                </span>
-              )}
-            </div>
+      <section className="t-card proxy-banner">
+        <div className="proxy-heading">
+          <div>
+            {proxyStatus}
+            <h1>{t.telegram.title}</h1>
+            <p className="text-[13px] text-ink2">{t.telegram.subtitle}</p>
+          </div>
+          <svg className="proxy-flight" aria-hidden viewBox="0 0 190 112" fill="none" stroke="currentColor">
+            <path d="M0 84C40 105 83 88 77 63C72 40 44 59 62 74S100 79 129 49" strokeDasharray="4 5" opacity=".65"/>
+            <circle cx="143" cy="39" r="34" opacity=".18"/><circle cx="143" cy="39" r="45" opacity=".12"/>
+            <path d="M120 39 164 18 148 62 141 44Z" fill="currentColor" fillOpacity=".22" strokeWidth="2" strokeLinejoin="round"/>
+            <path d="M141 44 164 18" strokeWidth="2"/>
+          </svg>
+          {toggle}
+        </div>
+        <p className="proxy-note"><Info size={14}/>{t.telegram.embeddedNote}</p>
             {(error || pollError || status?.last_error || status?.degraded_reason) && (
-              <div className="flex items-start gap-2 rounded-panel border border-danger-line bg-danger-wash p-3 text-xs text-ink2">
+              <div role="alert" className="m-3 flex items-start gap-2 rounded-panel border border-danger-line bg-danger-wash p-3 text-xs text-ink2 break-words">
                 <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
                 <span>
                   <span className="font-semibold">{t.telegram.lastError}: </span>
@@ -576,36 +522,15 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
                 </span>
               </div>
             )}
-          </div>
-
-          <div className="flex flex-col gap-2 min-w-[220px]">
-            <button
-              onClick={handleToggle}
-              disabled={!status || isTransitioning || busy !== "idle"}
-              className={`t-btn ${isRunning ? "t-btn-danger" : "t-btn-primary"}`}
-            >
-              {busy === "toggle" ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : isRunning ? (
-                <Square className="h-4 w-4" />
-              ) : (
-                <Play className="h-4 w-4" />
-              )}
-              {isRunning ? t.telegram.disable : t.telegram.enable}
-            </button>
-            <p className="text-[11px] leading-relaxed text-ink4">{t.telegram.embeddedNote}</p>
-          </div>
-        </div>
-      </div>
+      </section>
 
       {bridgeBanners}
 
       {/* Connection parameters */}
-        <div className="t-card p-6 space-y-4 hover-lift stagger-item"
-          style={{ "--stagger-i": 0 } as React.CSSProperties}>
-          <h3 className="text-sm font-semibold text-ink">{t.telegram.connectionTitle}</h3>
-          <p className="text-xs text-ink4 leading-relaxed">{t.telegram.connectionHint}</p>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div className="t-card proxy-block space-y-3">
+          <h2><Cable/>{t.telegram.connectionTitle}</h2>
+          <p className="text-xs text-ink3 leading-relaxed">{t.telegram.connectionHint}</p>
+          <div className="proxy-fields">
             {(
               [
                 { key: "host", label: t.telegram.host, value: status?.lan_ip || '127.0.0.1' },
@@ -618,9 +543,9 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
               ] as const
             ).map((f) => (
               <div key={f.key} className="rounded-panel border border-line bg-cardin p-3">
-                <div className="text-[11px] uppercase tracking-wide text-ink5 mb-1">{f.label}</div>
+                <div className="text-[11px] text-ink3 mb-1">{f.label}</div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm truncate font-mono text-ink">
+                  <span className="text-[12px] truncate font-mono text-ink" title={f.key === 'secret' ? undefined : f.value}>
                     {f.key === 'secret' ? (hasSecret ? '••••••••••••' : '—') : f.value}
                   </span>
                   {f.value && (
@@ -684,15 +609,14 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
         </div>
 
           {/* Settings */}
-          <div className="t-card p-6 space-y-4 hover-lift stagger-item"
-            style={{ "--stagger-i": 1 } as React.CSSProperties}>
+          <div className="t-card proxy-block space-y-4">
             <div className="flex items-center justify-between gap-3">
-              <h3 className="text-sm font-semibold text-ink">{t.telegram.settingsTitle}</h3>
+              <h2><SlidersHorizontal/>{t.telegram.settingsTitle}</h2>
               {isRunning && <span className="text-xs text-ink4">{t.telegram.mustStopFirst}</span>}
             </div>
             <div className="space-y-1.5">
               <span className="text-xs text-ink4">{t.telegram.modeLabel}</span>
-              <div className="flex gap-2">
+              <div className="proxy-modes" role="group" aria-label={t.telegram.modeLabel}>
                 {(
                   [
                     ["auto", t.telegram.modeAuto, t.telegram.modeAutoDesc],
@@ -706,13 +630,9 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
                     disabled={locked}
                     aria-pressed={status?.mode === value}
                     title={desc}
-                    className={
-                      status?.mode === value
-                        ? "t-btn t-btn-primary flex-1"
-                        : "t-btn t-btn-ghost flex-1"
-                    }
+                    className="t-btn"
                   >
-                    {label}
+                    {status?.mode === value && <Check size={14}/>}{label}
                   </button>
                 ))}
               </div>
@@ -843,15 +763,14 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
           </div>
 
           {/* Logs */}
-          <div className="t-card p-6 space-y-3 hover-lift stagger-item"
-            style={{ "--stagger-i": 2 } as React.CSSProperties}>
+          <div className="t-card proxy-block space-y-3">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-ink">{t.telegram.logsTitle}</h3>
+              <h2><Terminal/>{t.telegram.logsTitle}</h2>
               <button onClick={onRefreshLogs} className="t-btn t-btn-ghost !px-2 !py-1" title={t.telegram.logsTitle}>
                 <RefreshCw className="h-3.5 w-3.5" />
               </button>
             </div>
-            <div className="rounded-panel border border-line bg-app p-3 h-56 overflow-y-auto font-mono text-[11px] leading-relaxed">
+            <div className="rounded-panel border border-line bg-app p-3 min-h-16 max-h-56 overflow-y-auto select-text font-mono text-[11px] leading-relaxed">
               {tgLogs.length === 0 ? (
                 <span className="text-ink5">{t.telegram.noLogs}</span>
               ) : (

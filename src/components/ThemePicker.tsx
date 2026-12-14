@@ -13,12 +13,12 @@ export const ThemePicker: React.FC<{ className?: string; style?: React.CSSProper
   const label = (k: string) => (t.theme as Record<string, string>)[k] ?? k;
 
   return (
-    <div className={`t-card p-5 ${className}`} style={style}>
+    <div className={`theme-picker t-card p-4 ${className}`} style={style}>
       <div className="space-y-1">
         <h3 className="t-section-title">{t.theme.title}</h3>
-        <p className="text-[11px] text-ink4">{t.theme.desc}</p>
+        <p className="text-xs text-ink3">{t.theme.desc}</p>
       </div>
-      <div className="mt-4 grid grid-cols-3 lg:grid-cols-6 gap-3">
+      <div className="theme-options mt-4 grid gap-3" role="group" aria-label={t.theme.title}>
         {THEMES.map((def) => {
           const sel = def.id === theme;
           return (
@@ -27,19 +27,19 @@ export const ThemePicker: React.FC<{ className?: string; style?: React.CSSProper
               type="button"
               onClick={() => setTheme(def.id)}
               aria-pressed={sel}
-              className="group min-w-0 text-left cursor-pointer"
+              className="group flex min-w-0 flex-col items-start text-left cursor-pointer"
             >
               <ThemeSwatch
                 def={def}
                 risen={sel}
-                className={`h-16 w-full rounded-[5px] transition-all ${
-                  sel ? "outline outline-1 outline-offset-2 outline-ink3" : "opacity-70 group-hover:opacity-100"
+                className={`aspect-[1.95] w-full rounded-panel transition-opacity ${
+                  sel ? "outline outline-2 outline-offset-2 outline-sun2" : "opacity-80 group-hover:opacity-100"
                 }`}
               />
-              <div className={`mt-2.5 text-[12.5px] ${sel ? "text-ink" : "text-ink3 group-hover:text-ink2"}`}>
+              <span className={`mt-2.5 text-[12.5px] font-medium ${sel ? "text-sun2" : "text-ink2 group-hover:text-ink"}`}>
                 {label(def.id)}
-              </div>
-              <div className="text-[10.5px] text-ink5 truncate">{label(`${def.id}Desc`)}</div>
+              </span>
+              <span className="text-[11px] leading-snug text-ink4">{label(`${def.id}Desc`)}</span>
             </button>
           );
         })}

@@ -56,8 +56,9 @@ function probes() {
   const timestamp = epoch();
   const metrics = ['youtube', 'discord', 'discord_voice', 'telegram', 'twitter', 'cloudflare'].map((target, i) => {
     const ok = !!active || i >= 3;
-    return [target, { target, status: ok ? 'operational' : 'blocked', latency_ms: ok ? 22 + i * 6 + timestamp % 7 : null,
-      last_checked_epoch: timestamp, packet_loss_pct: ok ? 0 : 100, message: 'Демо' }];
+    return [target, { target: target === 'discord_voice' ? 'Discord CDN' : target,
+      status: ok ? 'operational' : 'blocked', latency_ms: ok ? 22 + i * 6 + timestamp % 7 : null,
+      last_checked_epoch: timestamp, packet_loss_pct: null, dns_ms: 3 + i, http_status: ok ? (i === 0 ? 204 : 200) : null, message: 'Демо' }];
   });
   return { timestamp, ...Object.fromEntries(metrics) };
 }

@@ -1,15 +1,15 @@
 import React, { useState } from 'react';
 import {
   Activity, ArrowUpRight, ChevronDown, Cpu, FlaskConical, Globe2, Layers,
-  Radio, RefreshCw, Terminal, Waypoints,
+  Radio, Terminal, Waypoints,
 } from 'lucide-react';
-import { ServiceIcon } from '../ServiceIcon';
+import { ServiceCards } from '../ServiceCards';
+import type { ProbeHistory } from '../../utils/probeHistory';
 import { useI18n } from '../../i18n';
 import type { DiagnosticsReport, LogEntry, LuaStrategy, SplitTunnelMode, SupervisorStatus } from '../../types';
-import { LayoutEditor, readLayout, serviceNames, targets, type Section, type Target, type Layout } from '../ExpertLayout';
-import { HeroOrb } from '../HeroOrb';
+import { LayoutEditor, readLayout, type Section } from '../ExpertLayout';
+import { HorizonScene } from '../HorizonScene';
 import { ExpertJump } from '../ExpertNav';
-import { Sparkline } from '../Sparkline';
 import type { NavTab } from '../Sidebar';
 import { TransportsSection } from '../TransportsSection';
 import { TelegramView } from './TelegramView';
@@ -29,64 +29,9 @@ interface ExpertProps {
   onToggle: () => void;
   onNavigate: (tab: NavTab) => void;
   diagnostics: DiagnosticsReport;
-  history: Record<string, (number | null)[]>;
+  history: ProbeHistory;
   onRefresh: () => void;
   refreshing: boolean;
-}
-
-const colors = { operational: 'text-emerald-300', degraded: 'text-amber-300', blocked: 'text-rose-300', checking: 'text-ink3' };
-
-function Services({ diagnostics, history, onRefresh, refreshing, layout }:
-  Pick<ExpertProps, 'diagnostics' | 'history' | 'onRefresh' | 'refreshing'> & { layout: Layout }) {
-  const { t } = useI18n();
-  const [expanded, setExpanded] = useState<Target | null>(null);
-  const names = serviceNames(t);
-  const shown = targets.filter(id => layout.services.includes(id));
-  const active = expanded && shown.includes(expanded) ? expanded : null;
-  const metric = active ? diagnostics[active] : null;
-  const available = shown.filter(id => ['operational', 'degraded'].includes(diagnostics[id]?.status ?? '')).length;
-  const words = { operational: t.dashboard.svcWorks, degraded: t.dashboard.svcSlow, blocked: t.dashboard.svcDown, checking: t.dashboard.svcChecking };
-  const ms = (value?: number | null) => value == null ? '—' : `${value} ms`;
-  return <section>
-    <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-      <h2 className="t-section-title">{t.dashboard.servicesTitle}<span className="text-sun2 tracking-normal">{available}/{shown.length}</span></h2>
-      <button className="expert-link" type="button" disabled={refreshing} onClick={onRefresh}>
-        <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''}/>{t.dashboard.checkBtn}
-      </button>
-    </div>
-    <div className="expert-services" data-count={shown.length}>
-      {shown.map(id => {
-        const probe = diagnostics[id];
-        const state = probe?.status ?? 'checking';
-        return <button key={id} type="button" className="expert-probe" aria-expanded={active === id}
-          onClick={() => setExpanded(active === id ? null : id)}>
-          <span className="flex min-w-0 items-center gap-2 text-xs text-ink2">
-            <ServiceIcon id={id}/><span className="truncate">{names[id]}</span>
-            <ChevronDown size={13} className={`ml-auto shrink-0 text-ink4 transition-transform ${active === id ? 'rotate-180' : ''}`}/>
-          </span>
-          <span className="expert-reading font-mono font-light leading-none">
-            {probe?.latency_ms ?? '—'}{probe?.latency_ms != null && <span className="ml-1 text-[10px] text-ink4">ms</span>}
-          </span>
-          <span className={`flex items-center gap-1.5 text-[11px] ${colors[state]}`}>
-            <span className="h-1.5 w-1.5 rounded-full bg-current"/>{probe ? words[state] : t.expert.noData}
-          </span>
-          {layout.charts && <Sparkline className="expert-chart" values={history[id] ?? []} width={180} height={24}/>}
-        </button>;
-      })}
-    </div>
-    {active && <div className="t-card mt-2 space-y-2 px-4 py-3 text-xs text-ink3">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-        <strong className="text-ink">{names[active]}</strong>
-        {metric && metric.last_checked_epoch > 0 && <>
-          <span>DNS · {ms(metric.dns_ms)}</span><span>TCP · {ms(metric.tcp_ms)}</span>
-          <span>HTTP · {metric.http_status ?? '—'}</span>
-          <span>{t.diagnostics.packetLoss} {metric.packet_loss_pct}%</span>
-          <time className="ml-auto font-mono text-[10px]">{formatLogTime(metric.last_checked_epoch)}</time>
-        </>}
-      </div>
-      <p className="select-text break-words">{metric?.message || (metric ? words[metric.status] : t.expert.noData)}</p>
-    </div>}
-  </section>;
 }
 
 function TransportPanel() {
@@ -114,7 +59,8 @@ export default function ExpertDashboard({ status, headline, strategy, strategyNa
     ['presets', Layers, t.nav.presets], ['dns', Globe2, t.nav.dns], ['diagnostics', Activity, t.nav.diagnostics],
   ] as const;
   const blocks: Record<Section, React.ReactNode> = {
-    services: <Services {...{ layout, diagnostics, history, onRefresh, refreshing }}/>,
+    services: <ServiceCards diagnostics={diagnostics} shown={layout.services} history={layout.charts ? history : undefined}
+      onRefresh={onRefresh} refreshing={refreshing}/>,
     shortcuts: <nav aria-label={t.expert.shortcuts} className="expert-shortcuts">
       {links.map(([tab, Icon, label]) => <button key={tab} type="button" onClick={() => onNavigate(tab)}>
         <Icon size={16} className="shrink-0 text-sun2"/>{label}<ArrowUpRight size={14} className="ml-auto shrink-0 text-ink4"/>
@@ -144,12 +90,7 @@ export default function ExpertDashboard({ status, headline, strategy, strategyNa
     </header>
     <section className="expert-hero" data-running={running}>
       <div className="expert-scene">
-        <svg className="expert-terrain" viewBox="0 0 800 160" aria-hidden preserveAspectRatio="none">
-          {Array.from({ length: 19 }, (_, i) => (
-            <path key={i} d={`M0 ${130+i*2} Q130 ${85+i*4} 270 ${128+i*2} T480 ${100+i*3} Q570 ${50+i*6} 650 ${96+i*4} T800 ${54+i*6}`}
-              stroke="currentColor" strokeOpacity={0.32 - i * 0.014} strokeWidth="0.9" fill="none"/>
-          ))}
-        </svg>
+        <HorizonScene on={running} busy={busy} label={action} onToggle={onToggle}/>
         <div className="relative min-w-0">
           <h1 aria-live="polite">{status.state === 'error' ? t.status.error : headline}</h1>
           <button type="button" className="expert-strategy" title={t.dashboard.changeStrategy} onClick={() => onNavigate('presets')}>
@@ -158,10 +99,6 @@ export default function ExpertDashboard({ status, headline, strategy, strategyNa
           <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 font-mono text-[10px] text-ink3">
             <span>{t.status.uptime} · {running ? uptime : '—'}</span><span>PID · {running ? status.pid ?? '—' : '—'}</span>
           </div>
-        </div>
-        <div className="expert-power">
-          <HeroOrb compact hideLabel state={running ? 'connected' : busy ? 'connecting' : 'idle'} onToggle={onToggle} disabled={busy} label={action}/>
-          <span className="mt-3 text-center text-[11px] text-ink2">{action}</span>
         </div>
       </div>
       <div className="expert-stats">

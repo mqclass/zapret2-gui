@@ -1,5 +1,4 @@
 import React from "react";
-import { createPortal } from "react-dom";
 import { Settings2, X } from "lucide-react";
 import { useI18n } from "../i18n";
 
@@ -23,25 +22,36 @@ export const CustomConfigGateModal: React.FC<CustomConfigGateModalProps> = ({
   onGoExpert,
 }) => {
   const { t } = useI18n();
+  const dialog = React.useRef<HTMLDialogElement>(null);
+  const titleId = React.useId();
+  React.useLayoutEffect(() => {
+    const panel = dialog.current;
+    if (!isOpen || !panel) return;
+    panel.showModal();
+    return () => panel.close();
+  }, [isOpen]);
+
+  // Let the browser restore focus to the launcher before React removes the dialog.
+  const dismiss = () => {
+    dialog.current?.close();
+    onClose();
+  };
 
   if (!isOpen) return null;
 
-  // Portal to document.body: glass ancestors (backdrop-filter) would
-  // otherwise become the containing block for `fixed` and confine the
-  // backdrop to the card instead of the window (see CustomProfileModal).
-  return createPortal(
-    <div className="fixed inset-0 z-50 flex bg-overlay backdrop-blur-md p-4 modal-backdrop-enter">
-      <div className="m-auto w-full max-w-md rounded-card border border-line bg-card p-6 shadow-2xl modal-panel-enter">
+  return (
+    <dialog ref={dialog} aria-labelledby={titleId} onCancel={dismiss} onKeyDown={event => event.stopPropagation()}
+      className="m-auto w-full max-w-md rounded-card border border-linestrong bg-raise p-6 text-ink shadow-pop backdrop:bg-overlay modal-panel-enter">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="flex h-5 w-5 shrink-0 items-center justify-center text-amber-400">
+            <div className="flex h-5 w-5 shrink-0 items-center justify-center text-sun2">
               <Settings2 className="h-5 w-5" />
             </div>
-            <h2 className="text-base font-bold text-ink">{t.strategies.customGateTitle}</h2>
+            <h2 id={titleId} className="text-base font-semibold text-ink">{t.strategies.customGateTitle}</h2>
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={dismiss}
             className="rounded-control p-1.5 text-ink4 hover:bg-hovert hover:text-ink2 cursor-pointer"
             aria-label={t.strategies.customGateCancel}
           >
@@ -54,15 +64,13 @@ export const CustomConfigGateModal: React.FC<CustomConfigGateModalProps> = ({
         </p>
 
         <div className="mt-5 flex justify-end gap-2">
-          <button type="button" onClick={onClose} className="t-btn t-btn-ghost">
+          <button type="button" onClick={dismiss} className="t-btn t-btn-ghost">
             {t.strategies.customGateCancel}
           </button>
           <button type="button" onClick={onGoExpert} className="t-btn t-btn-primary">
             {t.strategies.customGateGoExpert}
           </button>
         </div>
-      </div>
-    </div>,
-    document.body
+    </dialog>
   );
 };

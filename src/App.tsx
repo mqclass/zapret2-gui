@@ -21,6 +21,7 @@ import {
 import { Sidebar, NavTab, NAV_ORDER } from "./components/Sidebar";
 import { ThemeContext, ThemeId, applyTheme, readStoredTheme } from "./utils/theme";
 import { useUiScale, uiScaleStyle } from "./utils/uiScale";
+import { acceptReport, type ProbeSnapshot } from './utils/probeHistory';
 import { TopBar } from "./components/TopBar";
 import { CommandPalette } from "./components/CommandPalette";
 import { useAutoTune } from "./components/AutoTuneModal";
@@ -61,9 +62,9 @@ function appendLogs(previous: LogEntry[], incoming: LogEntry[]) {
 
 const EASE_OUT = [0.22, 1, 0.36, 1] as const;
 const pageVariants = {
-  enter: (dir: number) => ({ opacity: 0, y: dir * 22 }),
-  center: { opacity: 1, y: 0, transition: { duration: 0.42, ease: EASE_OUT } },
-  exit: (dir: number) => ({ opacity: 0, y: dir * -10, transition: { duration: 0.14, ease: "easeIn" as const } }),
+  enter: (dir: number) => ({ opacity: 0, y: dir * 7 }),
+  center: { opacity: 1, y: 0, transition: { duration: 0.2, ease: EASE_OUT } },
+  exit: { opacity: 0, transition: { duration: 0.075 } },
 };
 
 const AppContent: React.FC = () => {
@@ -147,25 +148,20 @@ const AppContent: React.FC = () => {
     last_engine_error: null,
   });
 
-  const [diagnostics, setDiagnostics] = useState<DiagnosticsReport>({
-    youtube: {
-      target: "YouTube / GoogleVideo",
-      status: "checking",
-      latency_ms: null,
-      packet_loss_pct: 0,
-      last_checked_epoch: 0,
-      message: "Initializing probe...",
+  const [{ diagnostics, history }, setDiagnostics] = React.useReducer(acceptReport, {
+    history: {},
+    diagnostics: {
+      youtube: {
+        target: "YouTube Web", status: "checking", latency_ms: null,
+        packet_loss_pct: null, last_checked_epoch: 0, message: "",
+      },
+      discord: {
+        target: "Discord Gateway", status: "checking", latency_ms: null,
+        packet_loss_pct: null, last_checked_epoch: 0, message: "",
+      },
+      timestamp: 0,
     },
-    discord: {
-      target: "Discord Voice / Gateway",
-      status: "checking",
-      latency_ms: null,
-      packet_loss_pct: 0,
-      last_checked_epoch: 0,
-      message: "Initializing probe...",
-    },
-    timestamp: 0,
-  });
+  } satisfies ProbeSnapshot);
 
   const [strategies, setStrategies] = useState<LuaStrategy[]>([]);
   const [selectedStrategyId, setSelectedStrategyId] = useState<string>("flowseal-alt");
@@ -659,7 +655,7 @@ const AppContent: React.FC = () => {
           const report = await invoke<DiagnosticsReport>('get_probe_metrics');
           if (!disposed) {
             lastMetrics.current = performance.now();
-            setDiagnostics(prev => prev.timestamp > report.timestamp ? prev : report);
+            setDiagnostics(report);
           }
         } catch (error) {
           console.error('Failed to refresh service metrics:', error);
@@ -683,10 +679,11 @@ const AppContent: React.FC = () => {
   useEffect(() => {
     let disposed = false;
     let flushTimer: number | undefined;
-    // Older services may also send probe events.
+    // The 1.6.0 service still sends the old voice API result under the same
+    // wire key. Let the GUI's visible_report supply a consistent set instead.
     const unlistenProbesPromise = listen<DiagnosticsReport>("probe-update", (event) => {
-      if (disposed) return;
-      setDiagnostics(prev => prev.timestamp > event.payload.timestamp ? prev : event.payload);
+      if (disposed || event.payload.discord_voice?.target !== 'Discord CDN') return;
+      setDiagnostics(event.payload);
     });
     invoke<SystemStatusResponse>("get_system_status")
       .then((res) => {
@@ -696,7 +693,7 @@ const AppContent: React.FC = () => {
         setStatus(res.supervisor);
         setConflicts(res.conflicts || []);
         if (res.diagnostics) {
-          setDiagnostics(prev => prev.timestamp >= res.diagnostics.timestamp ? prev : res.diagnostics);
+          setDiagnostics(res.diagnostics);
         }
         setIsAutostart(res.autostart_enabled);
       })
@@ -1299,7 +1296,7 @@ const AppContent: React.FC = () => {
           initial="enter"
           animate="center"
           exit="exit"
-          className={`${activeTab === "dashboard" || expertMode ? "" : "page-enter "}relative z-10 flex-1 overflow-y-auto px-8 py-6 space-y-4`}
+          className="app-view relative z-10 flex-1 overflow-y-auto space-y-4"
         >
           <ErrorBoundary key={activeTab} label={activeTab}>
           {/* Conflicting Software Warning Banner */}
@@ -1332,6 +1329,7 @@ const AppContent: React.FC = () => {
               logs={expertMode ? logs : undefined}
               status={status}
               diagnostics={diagnostics}
+              history={history}
               strategies={strategies}
               selectedStrategyId={selectedStrategyId}
               splitTunnelMode={splitTunnelMode}

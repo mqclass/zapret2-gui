@@ -625,7 +625,7 @@ pub async fn probe_strategy(
     let (yt, disc, voice) = tokio::join!(
         diag.probe_youtube_deep(),
         diag.probe_discord(),
-        diag.probe_discord_voice()
+        diag.probe_discord_cdn()
     );
 
     let score = score_of(yt.status) + score_of(disc.status) + score_of(voice.status);
@@ -1759,7 +1759,7 @@ async fn resolve_classifier_target(
         "youtube" => return Ok(known("www.youtube.com", "YouTube", SysProbe::Youtube)),
         "discord" => return Ok(known("discord.com", "Discord", SysProbe::Discord)),
         "discord_voice" => {
-            return Ok(known("discord.media", "Discord Voice", SysProbe::DiscordVoice))
+            return Ok(known("cdn.discordapp.com", "Discord CDN", SysProbe::DiscordCdn))
         }
         "telegram" => return Ok(known("web.telegram.org", "Telegram", SysProbe::Telegram)),
         "twitter" => return Ok(known("x.com", "X (Twitter)", SysProbe::Twitter)),

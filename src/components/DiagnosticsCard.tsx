@@ -1,5 +1,6 @@
 import React, { useState, useCallback } from "react";
 import { ServiceIcon } from './ServiceIcon';
+import { ServiceCards } from './ServiceCards';
 import {
   Activity,
   AlertCircle,
@@ -29,7 +30,7 @@ interface DiagnosticsCardProps {
   onSelectAndStartStrategy?: (strategyId: string) => void;
   onNavigateTab?: (tab: NavTab) => void;
   /** Redesign stage 5: "simple" renders four compact service cards
-   * (YouTube / Discord / Voice / Telegram) instead of the six
+   * (YouTube / Discord / Discord CDN / Telegram) instead of the six
    * detailed metric cards + custom ping. */
   variant?: "full" | "simple";
 }
@@ -78,7 +79,6 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
       subtitle: string,
       metric: ProbeMetric | undefined,
       icon: React.ReactNode,
-      iconBg: string,
       idx: number
     ) => {
       const m = metric || {
@@ -88,7 +88,6 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
         dns_ms: null,
         tcp_ms: null,
         http_status: null,
-        packet_loss_pct: 0,
         last_checked_epoch: 0,
         ip_address: null,
         message: t.diagnostics.checking,
@@ -101,45 +100,38 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
         >
           <div>
             <div className="flex items-start gap-2 mb-2.5">
-              <div className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-control ${iconBg}`}>
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control bg-sun2/10">
                 {icon}
               </div>
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-ink leading-snug line-clamp-2">{title}</div>
-                <div className="text-[10px] text-ink4 leading-snug line-clamp-2">{subtitle}</div>
+                <div className="text-[11px] text-ink3 leading-snug">{subtitle}</div>
               </div>
             </div>
 
             {/* Metrics Breakdown Grid */}
             <div className="grid grid-cols-3 gap-2 border-t border-raise/80 pt-2 text-[11px]">
               <div>
-                <span className="text-ink5 block text-[10px]">{t.diagnostics.latency}</span>
+                <span className="text-ink4 block">{t.diagnostics.latency}</span>
                 <span className="font-mono font-medium text-ink2">
-                  {m.latency_ms !== null && m.latency_ms !== undefined ? `${m.latency_ms} ms` : "—"}
+                  {m.latency_ms != null ? `${m.latency_ms} ${t.diagnostics.ms}` : "—"}
                 </span>
               </div>
               <div>
-                <span className="text-ink5 block text-[10px]">{t.diagnostics.dnsLatency}</span>
+                <span className="text-ink4 block">{t.diagnostics.dnsLatency}</span>
                 <span className="font-mono font-medium text-ink3">
-                  {m.dns_ms !== null && m.dns_ms !== undefined ? `${m.dns_ms} ms` : "—"}
+                  {m.dns_ms != null ? `${m.dns_ms} ${t.diagnostics.ms}` : "—"}
                 </span>
               </div>
               <div>
-                <span className="text-ink5 block text-[10px]">{t.diagnostics.tcpLatency}</span>
+                <span className="text-ink4 block">{t.diagnostics.httpStatus}</span>
                 <span className="font-mono font-medium text-ink3">
-                  {m.tcp_ms !== null && m.tcp_ms !== undefined ? `${m.tcp_ms} ms` : "—"}
+                  {m.http_status ?? "—"}
                 </span>
               </div>
             </div>
 
-            <div className="mt-1.5 flex items-center justify-between text-[10px] text-ink4">
-              <span>
-                {m.http_status ? `HTTP ${m.http_status}` : ""} {m.ip_address ? `• ${m.ip_address}` : ""}
-              </span>
-              {m.packet_loss_pct > 0 && (
-                <span className="text-rose-400 font-medium">Loss: {m.packet_loss_pct}%</span>
-              )}
-            </div>
+            {m.ip_address && <div className="mt-1.5 break-all select-text font-mono text-[10px] text-ink4">{m.ip_address}</div>}
           </div>
 
           <div className="mt-2 flex items-center justify-between gap-2">
@@ -147,52 +139,6 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
               {m.message}
             </span>
             <span className="shrink-0"><ProbeStatusBadge status={m.status} /></span>
-          </div>
-        </div>
-      );
-    };
-
-    // Compact service card for the simple view: the dashboard's
-    // service-row pattern (icon, name, status word + latency).
-    const renderServiceMiniCard = (
-      name: string,
-      metric: ProbeMetric | undefined,
-      icon: React.ReactNode,
-      tileClass: string
-    ) => {
-      const st = metric?.status ?? "checking";
-      const word =
-        st === "operational"
-          ? t.dashboard.svcWorks
-          : st === "degraded"
-            ? t.dashboard.svcSlow
-            : st === "blocked"
-              ? t.dashboard.svcDown
-              : t.dashboard.svcChecking;
-      const dot =
-        st === "operational"
-          ? "bg-emerald-400"
-          : st === "degraded"
-            ? "bg-amber-400"
-            : st === "blocked"
-              ? "bg-rose-400"
-              : "bg-amber-400 animate-pulse";
-      return (
-        <div className="t-card p-2.5 flex items-center gap-3">
-          <div
-            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-panel border ${tileClass}`}
-          >
-            {icon}
-          </div>
-          <div className="min-w-0">
-            <div className="text-xs font-semibold text-ink truncate">{name}</div>
-            <div className="text-[11px] text-ink4 mt-0.5 flex items-center gap-1.5">
-              <span className={`h-2 w-2 shrink-0 rounded-full ${dot}`} />
-              <span className="truncate">
-                {word}
-                {metric?.latency_ms != null ? ` ${metric.latency_ms} ms` : ""}
-              </span>
-            </div>
           </div>
         </div>
       );
@@ -251,32 +197,7 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
             </button>
           </div>
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-            {renderServiceMiniCard(
-              "YouTube",
-              report.youtube,
-              <ServiceIcon id="youtube" />,
-              "bg-red-500/10 border-red-500/20 text-red-400"
-            )}
-            {renderServiceMiniCard(
-              "Discord",
-              report.discord,
-              <ServiceIcon id="discord" />,
-              "bg-indigo-500/10 border-indigo-500/20 text-indigo-300"
-            )}
-            {renderServiceMiniCard(
-              t.dashboard.svcVoice,
-              report.discord_voice,
-              <ServiceIcon id="discord_voice" />,
-              "bg-violet-500/10 border-violet-500/20 text-violet-300"
-            )}
-            {renderServiceMiniCard(
-              "Telegram",
-              report.telegram,
-              <ServiceIcon id="telegram" />,
-              "bg-sky-500/10 border-sky-500/20 text-sky-300"
-            )}
-          </div>
+          <ServiceCards diagnostics={report}/>
 
           {autoTuneModal}
         </div>
@@ -326,7 +247,6 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
             t.diagnostics.youtubeSubtitle,
             report.youtube,
             <ServiceIcon id="youtube" />,
-            "bg-red-500/15",
             0
           )}
           {renderMetricCard(
@@ -334,7 +254,6 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
             t.diagnostics.discordSubtitle,
             report.discord,
             <ServiceIcon id="discord" />,
-            "bg-indigo-500/15",
             1
           )}
           {renderMetricCard(
@@ -342,7 +261,6 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
             t.diagnostics.discordVoiceSubtitle,
             report.discord_voice,
             <ServiceIcon id="discord_voice" />,
-            "bg-violet-500/15",
             2
           )}
           {renderMetricCard(
@@ -350,7 +268,6 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
             t.diagnostics.telegramSubtitle,
             report.telegram,
             <ServiceIcon id="telegram" />,
-            "bg-sky-500/15",
             3
           )}
           {renderMetricCard(
@@ -358,7 +275,6 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
             t.diagnostics.twitterSubtitle,
             report.twitter,
             <ServiceIcon id="twitter" />,
-            "bg-accent-wash",
             4
           )}
           {renderMetricCard(
@@ -366,7 +282,6 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
             t.diagnostics.cloudflareSubtitle,
             report.cloudflare,
             <ServiceIcon id="cloudflare" />,
-            "bg-amber-500/15",
             5
           )}
         </div>
@@ -414,26 +329,26 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] border-t border-raise/80 pt-2">
                 <div>
-                  <span className="text-ink5 block text-[10px]">{t.diagnostics.latency}</span>
+                  <span className="text-ink4 block">{t.diagnostics.latency}</span>
                   <span className="font-mono font-medium text-accent-soft">
-                    {customMetric.latency_ms !== null ? `${customMetric.latency_ms} ms` : "—"}
+                    {customMetric.latency_ms != null ? `${customMetric.latency_ms} ${t.diagnostics.ms}` : "—"}
                   </span>
                 </div>
                 <div>
-                  <span className="text-ink5 block text-[10px]">{t.diagnostics.dnsLatency}</span>
+                  <span className="text-ink4 block">{t.diagnostics.dnsLatency}</span>
                   <span className="font-mono font-medium text-ink3">
-                    {customMetric.dns_ms !== null ? `${customMetric.dns_ms} ms` : "—"}
+                    {customMetric.dns_ms != null ? `${customMetric.dns_ms} ${t.diagnostics.ms}` : "—"}
                   </span>
                 </div>
                 <div>
-                  <span className="text-ink5 block text-[10px]">{t.diagnostics.tcpLatency}</span>
+                  <span className="text-ink4 block">{t.diagnostics.httpStatus}</span>
                   <span className="font-mono font-medium text-ink3">
-                    {customMetric.tcp_ms !== null ? `${customMetric.tcp_ms} ms` : "—"}
+                    {customMetric.http_status ?? "—"}
                   </span>
                 </div>
                 <div>
-                  <span className="text-ink5 block text-[10px]">{t.diagnostics.ipAddress}</span>
-                  <span className="font-mono text-ink3">
+                  <span className="text-ink4 block">{t.diagnostics.ipAddress}</span>
+                  <span className="font-mono text-ink3 break-all">
                     {customMetric.ip_address || "—"}
                   </span>
                 </div>

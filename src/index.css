@@ -30,8 +30,8 @@
   --c-ink: 240 234 222;
   --c-ink2: 217 210 196;
   --c-ink3: 178 170 154;
-  --c-ink4: 138 130 114;
-  --c-ink5: 96 90 78;
+  --c-ink4: 159 150 134;
+  --c-ink5: 137 129 115;
 
   /* accent family */
   --c-accent: 249 115 22;
@@ -59,8 +59,8 @@
   --c-ink: 238 232 248;
   --c-ink2: 215 206 232;
   --c-ink3: 176 165 198;
-  --c-ink4: 135 124 158;
-  --c-ink5: 92 83 112;
+  --c-ink4: 156 144 179;
+  --c-ink5: 137 126 157;
   --c-accent: 192 132 252;
   --c-accent-soft: 233 213 255;
   --c-accent-fill: 168 85 247;
@@ -83,8 +83,8 @@
   --c-ink: 228 242 237;
   --c-ink2: 201 223 216;
   --c-ink3: 158 186 178;
-  --c-ink4: 118 146 139;
-  --c-ink5: 78 102 96;
+  --c-ink4: 137 162 156;
+  --c-ink5: 117 142 136;
   --c-accent: 52 211 153;
   --c-accent-soft: 167 243 208;
   --c-accent-fill: 16 185 129;
@@ -107,8 +107,8 @@
   --c-ink: 228 237 249;
   --c-ink2: 200 215 235;
   --c-ink3: 156 176 204;
-  --c-ink4: 115 135 165;
-  --c-ink5: 76 93 120;
+  --c-ink4: 138 157 187;
+  --c-ink5: 118 137 165;
   --c-accent: 56 189 248;
   --c-accent-soft: 186 230 253;
   --c-accent-fill: 14 165 233;
@@ -131,8 +131,8 @@
   --c-ink: 249 233 239;
   --c-ink2: 233 209 219;
   --c-ink3: 196 166 179;
-  --c-ink4: 154 125 138;
-  --c-ink5: 106 84 94;
+  --c-ink4: 177 147 160;
+  --c-ink5: 155 126 139;
   --c-accent: 244 114 182;
   --c-accent-soft: 251 207 232;
   --c-accent-fill: 236 72 153;
@@ -155,8 +155,8 @@
   --c-ink: 242 242 242;
   --c-ink2: 214 214 214;
   --c-ink3: 170 170 170;
-  --c-ink4: 128 128 128;
-  --c-ink5: 86 86 86;
+  --c-ink4: 150 150 150;
+  --c-ink5: 132 132 132;
   --c-accent: 229 229 229;
   --c-accent-soft: 255 255 255;
   --c-accent-fill: 229 229 229;
@@ -177,8 +177,8 @@
   --c-overlay: rgba(0, 0, 0, 0.74);
   --c-line: 255 255 255;
   --c-linestrong: 255 255 255;
-  --line-alpha: 0.07;
-  --line-strong-alpha: 0.13;
+  --line-alpha: 0.095;
+  --line-strong-alpha: 0.17;
 
   --c-accent-wash: rgb(var(--c-accent) / 0.1);
   --c-accent-line: rgb(var(--c-accent) / 0.4);
@@ -199,9 +199,9 @@
   --font-sans: "Geologica Variable", "Geologica", "Segoe UI", system-ui, sans-serif;
   --font-mono: "Martian Mono Variable", "Martian Mono", "Cascadia Mono", Consolas, monospace;
 
-  --r-card: 8px;
-  --r-panel: 6px;
-  --r-control: 5px;
+  --r-card: 12px;
+  --r-panel: 9px;
+  --r-control: 8px;
   --r-chip: 4px;
 
   --shadow-card: none;
@@ -213,15 +213,15 @@
 
 @layer base {
   html {
+    color-scheme: dark;
     background: rgb(var(--c-app));
-    transition: background-color 0.5s ease;
   }
 
   body {
     background: rgb(var(--c-app));
     color: rgb(var(--c-ink));
     font-family: var(--font-sans);
-    font-weight: 350;
+    font-weight: 390;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
   }
@@ -289,25 +289,26 @@
     display: none;
   }
 
-  /* ══ App backdrop: flat, film grain, faint dawn when on ═══ */
+  /* Keep the shell opaque so updates never blend a full-window noise layer. */
   .app-bg {
     background-color: rgb(var(--c-app));
     position: relative;
     isolation: isolate;
-    transition: background-color 0.5s ease;
   }
-  .app-bg::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    z-index: 100;
-    pointer-events: none;
-    opacity: 0.035;
-    mix-blend-mode: overlay;
-    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .9 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+  .app-view {
+    padding: 22px 28px;
+    scrollbar-gutter: stable;
   }
-  .app-bg::after {
-    display: none;
+  .app-topbar { padding-left: 28px; }
+  .topbar-short { display: none; }
+  @media (max-width: 960px), (max-height: 700px) {
+    .app-view { padding: 15px 18px; }
+    .app-topbar { padding-left: 18px; }
+  }
+  @media (max-width: 960px) {
+    .topbar-title { display: none; }
+    .topbar-short { display: inline; }
+    .topbar-admin { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   }
 
   /* ══ Running-state overrides (views still carry emerald utilities) ══ */
@@ -409,7 +410,7 @@
   }
   .t-card {
     position: relative;
-    background: rgb(var(--c-card) / 0.55);
+    background: rgb(var(--c-card) / .85);
     border: 1px solid rgb(var(--c-line) / var(--line-alpha));
     border-radius: var(--r-card);
     transition: border-color 0.2s ease, background-color 0.4s ease;
@@ -484,7 +485,7 @@
     height: 1.75rem;
     padding: 0 0.5rem;
     border-radius: var(--r-control);
-    font-size: 11.5px;
+    font-size: 12px;
     color: rgb(var(--c-ink4));
     transition: color 0.15s ease, background 0.15s ease;
     cursor: pointer;
@@ -545,11 +546,11 @@
     gap: 0.5rem;
     font-family: var(--font-mono);
     font-stretch: 87.5%;
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 500;
     text-transform: uppercase;
-    letter-spacing: 0.14em;
-    color: rgb(var(--c-ink3));
+    letter-spacing: 0.09em;
+    color: rgb(var(--c-ink2));
   }
   .t-section-title svg {
     width: 0.8rem;
@@ -612,10 +613,10 @@
   .t-divider {
     border-color: rgb(var(--c-line) / var(--line-alpha));
   }
-  .theme-preview {
-    border-radius: var(--r-panel);
-    overflow: hidden;
-    border: 1px solid rgb(var(--c-line) / var(--line-alpha));
+  .theme-picker { container-type: inline-size; }
+  .theme-options { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  @container (max-width: 550px) {
+    .theme-options { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   }
 
   /* ══ Empty state ═══════════════════════════════════════ */
@@ -669,115 +670,7 @@
     animation: modal-pop-in 0.28s var(--ease-out) both;
   }
 
-  /* ══ The horizon (dashboard hero) ══════════════════════
-     A line across the screen and a sun that sinks below it when the
-     bypass is off and rises when it is on. The sun is the button. */
-  .horizon {
-    position: relative;
-    height: 168px;
-    overflow: hidden;
-  }
-  .horizon-glow {
-    position: absolute;
-    left: 50%;
-    bottom: 0;
-    width: 140%;
-    height: 220px;
-    transform: translateX(-50%);
-    background: radial-gradient(50% 100% at 50% 100%, rgb(var(--sun-2) / 0.22), rgb(var(--sun-3) / 0.06) 50%, transparent 75%);
-    opacity: 0;
-    transition: opacity 1.4s ease;
-    pointer-events: none;
-  }
-  [data-on="true"] .horizon-glow {
-    opacity: 1;
-  }
-  .horizon-line {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: 1px;
-    background: rgb(var(--c-line) / 0.14);
-    transition: background 1s ease;
-  }
-  [data-on="true"] .horizon-line {
-    background: linear-gradient(90deg, rgb(var(--c-line) / 0.1), rgb(var(--sun-2) / 0.8) 50%, rgb(var(--c-line) / 0.1));
-  }
-  .horizon-sun {
-    position: absolute;
-    left: 50%;
-    bottom: 0;
-    width: 150px;
-    height: 150px;
-    margin-left: -75px;
-    border-radius: 9999px;
-    cursor: pointer;
-    transform: translateY(62%);
-    transition: transform 1.1s cubic-bezier(0.34, 1.2, 0.4, 1);
-    -webkit-tap-highlight-color: transparent;
-  }
-  .horizon-sun:disabled {
-    cursor: wait;
-  }
-  [data-on="true"] .horizon-sun {
-    transform: translateY(18%);
-  }
-  [data-busy="true"] .horizon-sun {
-    transform: translateY(40%);
-  }
-  .horizon-sun:hover:not(:disabled) {
-    transform: translateY(56%);
-  }
-  [data-on="true"] .horizon-sun:hover:not(:disabled) {
-    transform: translateY(22%);
-  }
-  .horizon-sun-night,
-  .horizon-sun-day {
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    transition: opacity 0.9s ease;
-  }
-  .horizon-sun-night {
-    border: 1px solid rgb(var(--c-ink) / 0.28);
-    background: rgb(var(--c-app));
-  }
-  .horizon-sun:hover .horizon-sun-night {
-    border-color: rgb(var(--sun-2) / 0.8);
-  }
-  .horizon-sun-day {
-    background: radial-gradient(circle at 50% 35%, rgb(var(--sun-1)) 0%, rgb(var(--sun-2)) 55%, rgb(var(--sun-3)) 100%);
-    box-shadow: 0 0 80px rgb(var(--sun-2) / 0.35);
-    opacity: 0;
-  }
-  [data-on="true"] .horizon-sun-day {
-    opacity: 1;
-  }
-  [data-on="true"] .horizon-sun-night {
-    opacity: 0;
-  }
-  .horizon-sun-busy {
-    position: absolute;
-    inset: -1px;
-    border-radius: inherit;
-    border: 1px solid transparent;
-    border-top-color: rgb(var(--sun-1));
-    animation: orb-spin 0.9s linear infinite;
-  }
-  .horizon-sun-icon {
-    position: absolute;
-    left: 50%;
-    top: 22px;
-    margin-left: -10px;
-    color: rgb(var(--c-ink3));
-    transition: color 0.6s ease;
-  }
-  [data-on="true"] .horizon-sun-icon {
-    color: rgb(0 0 0 / 0.55);
-  }
-
-  /* Old orb classes, still used by the expert hero */
+  /* Circular switch used by the macOS window. */
   .sun {
     position: relative;
     border-radius: 9999px;
@@ -849,8 +742,8 @@
   }
 
   .stagger-item {
-    animation: stagger-in 0.4s var(--ease-out) backwards;
-    animation-delay: calc(var(--stagger-i, 0) * 30ms);
+    animation: stagger-in .22s var(--ease-out) backwards;
+    animation-delay: min(65ms, calc(var(--stagger-i, 0) * 12ms));
   }
   .hover-lift {
     transition: border-color 0.2s ease;
@@ -876,13 +769,10 @@
   }
   .sparkline-path {
     fill: none;
-    stroke: rgb(var(--c-ink3));
-    stroke-width: 1;
+    stroke: currentColor;
+    stroke-width: 1.65;
     stroke-linecap: round;
     stroke-linejoin: round;
-  }
-  .sparkline-area {
-    fill: rgb(var(--c-ink) / 0.04);
   }
   .sun-orbit {
     position: absolute;
@@ -940,25 +830,6 @@
 
 /* ── Motion layer ─────────────────────────────────────────────── */
 
-/* Page cascade: the blocks of a freshly opened screen rise in one after
-   another (main > view root > blocks). `backwards` fill: once done no
-   transform stays behind, so fixed-position modals are unaffected. */
-.page-enter > * > * {
-  animation: page-rise 0.6s cubic-bezier(0.22, 1, 0.36, 1) backwards;
-}
-.page-enter > * > *:nth-child(1) { animation-delay: 40ms; }
-.page-enter > * > *:nth-child(2) { animation-delay: 90ms; }
-.page-enter > * > *:nth-child(3) { animation-delay: 140ms; }
-.page-enter > * > *:nth-child(4) { animation-delay: 190ms; }
-.page-enter > * > *:nth-child(5) { animation-delay: 240ms; }
-.page-enter > * > *:nth-child(6) { animation-delay: 290ms; }
-.page-enter > * > *:nth-child(7) { animation-delay: 330ms; }
-.page-enter > * > *:nth-child(n + 8) { animation-delay: 370ms; }
-@keyframes page-rise {
-  from { opacity: 0; transform: translateY(14px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
 @keyframes status-ping {
   0% { transform: scale(1); opacity: 0.6; }
   80%, 100% { transform: scale(2.8); opacity: 0; }
@@ -985,17 +856,13 @@ main {
 
 @media (prefers-reduced-motion: reduce) {
   main { scroll-behavior: auto; }
-  .page-enter > * > * { animation: none; }
+  *, *::before, *::after { transition-duration: 0s !important; }
   .sun-ring,
-  .horizon-sun-busy,
   .stagger-item,
   .modal-backdrop-enter,
   .modal-panel-enter,
   .skeleton::after,
   .animate-pulse {
     animation: none;
-  }
-  .horizon-sun {
-    transition: none;
   }
 }

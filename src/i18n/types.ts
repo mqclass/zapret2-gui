@@ -258,11 +258,10 @@ export interface Translations {
     customPingTesting: string;
     customPingResultTitle: string;
     dnsLatency: string;
-    tcpLatency: string;
     httpStatus: string;
     ipAddress: string;
     latency: string;
-    packetLoss: string;
+    ms: string;
     operational: string;
     degraded: string;
     blocked: string;

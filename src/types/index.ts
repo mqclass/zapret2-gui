@@ -14,7 +14,7 @@ export interface ProbeMetric {
   dns_ms?: number | null;
   tcp_ms?: number | null;
   http_status?: number | null;
-  packet_loss_pct: number;
+  packet_loss_pct: number | null;
   last_checked_epoch: number;
   ip_address?: string | null;
   message: string;

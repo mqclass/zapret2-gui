@@ -3,12 +3,12 @@
 //! # Architecture
 //! Measures latency on demand (DNS lookup, TLS/HTTP TTFB)
 //! across critical services without saturating network connections:
-//! 1. YouTube Web & 4K Streaming (`youtube.com:443`, `googlevideo.com:443`)
-//! 2. Discord Gateway API (`discord.com:443`, `gateway.discord.gg:443`)
-//! 3. Discord Voice Infrastructure (`voice.discord.gg:443`)
-//! 4. Telegram Web & Media CDN (`web.telegram.org:443`)
-//! 5. X / Twitter API & Media (`x.com:443`)
-//! 6. Cloudflare Global Network (`1.1.1.1:443` / `cloudflare.com:443`)
+//! 1. YouTube Web (`www.youtube.com:443`)
+//! 2. Discord Gateway API (`discord.com:443`)
+//! 3. Discord CDN (`cdn.discordapp.com:443`)
+//! 4. Telegram Web (`web.telegram.org:443`)
+//! 5. X / Twitter (`x.com:443`)
+//! 6. Cloudflare (`1.1.1.1:443`)
 //! 7. Custom Target Ping: User-specified domain or URL probing.
 
 use std::cmp::Ordering;
@@ -66,9 +66,31 @@ pub struct BodySample {
     pub verdict: BodyVerdict,
 }
 
-/// Optional body phase for [`DiagnosticsService::measure_endpoint_with`]:
-/// after headers arrive, download the start of the body past the
-/// freeze zone before calling the endpoint healthy.
+#[derive(Clone, Copy)]
+enum ResponseCheck {
+    Headers,
+    Sample(BodyCheck),
+    Avatar,
+}
+
+// Require a complete transfer through EOF, bounded by the normal request
+// timeout. A captive portal or a partial image can also return HTTP 200.
+async fn received_avatar(mut response: reqwest::Response) -> bool {
+    if response.status() != reqwest::StatusCode::OK {
+        return false;
+    }
+    let mut image = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) if image.len() + chunk.len() <= 64 * 1024 => image.extend_from_slice(&chunk),
+            Ok(None) => break,
+            _ => return false,
+        }
+    }
+    image.starts_with(b"\x89PNG\r\n\x1a\n") && image.ends_with(b"\0\0\0\0IEND\xaeB`\x82")
+}
+
+/// Size and timing bounds for a deep sample.
 #[derive(Debug, Clone, Copy)]
 pub struct BodyCheck {
     pub target_bytes: u64,
@@ -133,7 +155,8 @@ pub struct ProbeMetric {
     pub dns_ms: Option<u64>,
     pub tcp_ms: Option<u64>,
     pub http_status: Option<u16>,
-    pub packet_loss_pct: f32,
+    /// Legacy IPC field. HTTP status and timeouts cannot measure packet loss.
+    pub packet_loss_pct: Option<f32>,
     pub last_checked_epoch: u64,
     pub ip_address: Option<String>,
     pub message: String,
@@ -144,6 +167,7 @@ pub struct ProbeMetric {
 pub struct DiagnosticsReport {
     pub youtube: ProbeMetric,
     pub discord: ProbeMetric,
+    /// Retain the wire key for existing clients and saved dashboard layouts.
     pub discord_voice: ProbeMetric,
     pub telegram: ProbeMetric,
     pub twitter: ProbeMetric,
@@ -265,9 +289,9 @@ impl Default for DiagnosticsReport {
             .as_secs();
 
         Self {
-            youtube: Self::empty_metric("YouTube (4K Video)", now),
+            youtube: Self::empty_metric("YouTube Web", now),
             discord: Self::empty_metric("Discord Gateway", now),
-            discord_voice: Self::empty_metric("Discord Voice", now),
+            discord_voice: Self::empty_metric("Discord CDN", now),
             telegram: Self::empty_metric("Telegram Web", now),
             twitter: Self::empty_metric("X (Twitter)", now),
             cloudflare: Self::empty_metric("Cloudflare Global", now),
@@ -285,7 +309,7 @@ impl DiagnosticsReport {
             dns_ms: None,
             tcp_ms: None,
             http_status: None,
-            packet_loss_pct: 0.0,
+            packet_loss_pct: None,
             last_checked_epoch: now,
             ip_address: None,
             message: "Инициализация проверки...".into(),
@@ -350,7 +374,7 @@ impl DiagnosticsService {
         port: u16,
         url: &str,
     ) -> ProbeMetric {
-        self.measure_endpoint_with(&self.client, name, host, port, url, None)
+        self.measure_endpoint_with(&self.client, name, host, port, url, ResponseCheck::Headers)
             .await
     }
 
@@ -365,15 +389,13 @@ impl DiagnosticsService {
         port: u16,
         url: &str,
     ) -> ProbeMetric {
-        self.measure_endpoint_with(&self.untrusted_client, name, host, port, url, None)
+        self.measure_endpoint_with(&self.untrusted_client, name, host, port, url, ResponseCheck::Headers)
             .await
     }
 
     /// Same as [`Self::measure_endpoint`], but with an explicitly supplied HTTP
     /// client (used for untrusted targets with a redirect-limited client, M-6).
-    /// When `body` is `Some`, a successful header response is followed by
-    /// a body download past the freeze zone before the endpoint is
-    /// called healthy (see [`BodyCheck`]).
+    /// Only a deep sample extends the normal request deadline.
     async fn measure_endpoint_with(
         &self,
         client: &reqwest::Client,
@@ -381,7 +403,7 @@ impl DiagnosticsService {
         host: &str,
         port: u16,
         url: &str,
-        body: Option<BodyCheck>,
+        check: ResponseCheck,
     ) -> ProbeMetric {
         let now_epoch = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -411,7 +433,7 @@ impl DiagnosticsService {
                     dns_ms: None,
                     tcp_ms: None,
                     http_status: None,
-                    packet_loss_pct: 100.0,
+                    packet_loss_pct: None,
                     last_checked_epoch: now_epoch,
                     ip_address: None,
                     message: "Ошибка DNS: домен не резолвится (DNS-спуфинг или таймаут)".into(),
@@ -428,7 +450,7 @@ impl DiagnosticsService {
         // The client's 3.5 s total timeout would cut a body phase
         // short, so a deep probe gets its own per-request budget.
         let mut req = client.get(url);
-        if body.is_some() {
+        if matches!(check, ResponseCheck::Sample(_)) {
             req = req.timeout(DEEP_PROBE_DEADLINE);
         }
         let http_res = req.send().await;
@@ -437,7 +459,7 @@ impl DiagnosticsService {
         match http_res {
             Ok(resp) => {
                 let status_code = resp.status().as_u16();
-                let is_ok = resp.status().is_success() || status_code == 204 || status_code == 301 || status_code == 302;
+                let is_ok = resp.status().is_success() || matches!(status_code, 301 | 302);
                 let total_rtt = http_time_ms;
 
                 // Deep phase: headers alone cannot see the ~16 KB TCP
@@ -446,21 +468,33 @@ impl DiagnosticsService {
                 // 32 KB) cannot judge the path and leaves the header
                 // verdict standing. The response is consumed here;
                 // nothing below uses it (status was copied out first).
-                let mut body_sample: Option<BodySample> = None;
-                if is_ok {
-                    if let Some(check) = body {
-                        body_sample = Some(
-                            download_body_sample(
-                                resp,
-                                check.target_bytes,
-                                check.pass_bytes,
-                                check.chunk_timeout,
-                                http_start + DEEP_PROBE_DEADLINE,
-                            )
-                            .await,
-                        );
+                let body_sample = match check {
+                    ResponseCheck::Sample(sample) if is_ok => Some(download_body_sample(
+                        resp,
+                        sample.target_bytes,
+                        sample.pass_bytes,
+                        sample.chunk_timeout,
+                        http_start + DEEP_PROBE_DEADLINE,
+                    ).await),
+                    ResponseCheck::Avatar => {
+                        if !received_avatar(resp).await {
+                            return ProbeMetric {
+                                target: name.into(),
+                                status: ProbeStatus::Blocked,
+                                latency_ms: None,
+                                dns_ms: dns_time_ms,
+                                tcp_ms: None,
+                                http_status: Some(status_code),
+                                packet_loss_pct: None,
+                                last_checked_epoch: now_epoch,
+                                ip_address: Some(ip_str),
+                                message: format!("Discord CDN: PNG не загружен (HTTP {})", status_code),
+                            };
+                        }
+                        None
                     }
-                }
+                    _ => None,
+                };
                 let stalled = matches!(
                     body_sample.as_ref().map(|s| s.verdict),
                     Some(BodyVerdict::Stalled)
@@ -498,13 +532,7 @@ impl DiagnosticsService {
                     dns_ms: dns_time_ms,
                     tcp_ms: None,
                     http_status: Some(status_code),
-                    packet_loss_pct: if stalled {
-                        50.0
-                    } else if is_ok {
-                        0.0
-                    } else {
-                        20.0
-                    },
+                    packet_loss_pct: None,
                     last_checked_epoch: now_epoch,
                     ip_address: Some(ip_str),
                     message: msg,
@@ -518,7 +546,7 @@ impl DiagnosticsService {
                     dns_ms: dns_time_ms,
                     tcp_ms: None,
                     http_status: None,
-                    packet_loss_pct: 100.0,
+                    packet_loss_pct: None,
                     last_checked_epoch: now_epoch,
                     ip_address: Some(ip_str),
                     message: format!("Соединение отклонено или заблокировано (TCP/TLS/DPI): {}", e),
@@ -527,9 +555,10 @@ impl DiagnosticsService {
         }
     }
 
-    /// Probes YouTube and GoogleVideo endpoints.
-    pub async fn probe_youtube(&self) -> ProbeMetric {        self.measure_endpoint(
-            "YouTube / GoogleVideo",
+    /// Probes YouTube Web, without streaming video.
+    pub async fn probe_youtube(&self) -> ProbeMetric {
+        self.measure_endpoint(
+            "YouTube Web",
             "www.youtube.com",
             443,
             "https://www.youtube.com/generate_204",
@@ -548,11 +577,11 @@ impl DiagnosticsService {
     pub async fn probe_youtube_deep(&self) -> ProbeMetric {
         self.measure_endpoint_with(
             &self.client,
-            "YouTube / GoogleVideo",
+            "YouTube Web",
             "www.youtube.com",
             443,
             "https://www.youtube.com/",
-            Some(BodyCheck {
+            ResponseCheck::Sample(BodyCheck {
                 target_bytes: DEEP_PROBE_TARGET_BYTES,
                 pass_bytes: DEEP_PROBE_PASS_BYTES,
                 chunk_timeout: DEEP_PROBE_CHUNK_TIMEOUT,
@@ -565,23 +594,26 @@ impl DiagnosticsService {
     pub async fn probe_discord(&self) -> ProbeMetric {
         self.measure_endpoint(
             "Discord Gateway",
-            "gateway.discord.gg",
+            "discord.com",
             443,
             "https://discord.com/api/v10/gateway",
         ).await
     }
 
-    /// Probes Discord Voice infrastructure.
-    pub async fn probe_discord_voice(&self) -> ProbeMetric {
-        self.measure_endpoint(
-            "Discord Voice",
-            "discord.media",
+    /// Public static asset. The voice regions API requires authentication and
+    /// its HTTP response says nothing about a client's UDP voice connection.
+    pub async fn probe_discord_cdn(&self) -> ProbeMetric {
+        self.measure_endpoint_with(
+            &self.client,
+            "Discord CDN",
+            "cdn.discordapp.com",
             443,
-            "https://discord.com/api/v10/voice/regions",
+            "https://cdn.discordapp.com/embed/avatars/0.png",
+            ResponseCheck::Avatar,
         ).await
     }
 
-    /// Probes Telegram Web & API.
+    /// Probes Telegram Web.
     pub async fn probe_telegram(&self) -> ProbeMetric {
         self.measure_endpoint(
             "Telegram Web",
@@ -629,7 +661,7 @@ impl DiagnosticsService {
             dns_ms: None,
             tcp_ms: None,
             http_status: None,
-            packet_loss_pct: 100.0,
+            packet_loss_pct: None,
             last_checked_epoch: now_epoch,
             ip_address: None,
             message: msg.into(),
@@ -697,7 +729,7 @@ impl DiagnosticsService {
             }
         }
 
-        self.measure_endpoint_with(&self.untrusted_client, &host, &host, port, &url_str, None)
+        self.measure_endpoint_with(&self.untrusted_client, &host, &host, port, &url_str, ResponseCheck::Headers)
             .await
     }
 
@@ -736,7 +768,7 @@ impl DiagnosticsService {
         let (yt, disc, disc_v, tg, tw, cf) = tokio::join!(
             yt,
             self.probe_discord(),
-            self.probe_discord_voice(),
+            self.probe_discord_cdn(),
             self.probe_telegram(),
             self.probe_twitter(),
             self.probe_cloudflare()
@@ -887,6 +919,7 @@ mod tests {
 
     /// Behaviors for the local test HTTP server (one connection).
     enum TestBody {
+        Image(&'static [u8]),
         /// Send `n` bytes at once, then close (Content-Length: n).
         Full(usize),
         /// Send `n` bytes, then hold the connection open without
@@ -918,6 +951,14 @@ mod tests {
                     }
                 }
                 match body {
+                    TestBody::Image(payload) => {
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            payload.len()
+                        );
+                        let _ = socket.write_all(head.as_bytes()).await;
+                        let _ = socket.write_all(payload).await;
+                    }
                     TestBody::Full(n) => {
                         let payload = vec![b'x'; n];
                         let head = format!(
@@ -938,6 +979,26 @@ mod tests {
             }
         });
         addr
+    }
+
+    #[tokio::test]
+    async fn cdn_requires_complete_image_even_on_http_success() {
+        let png = include_bytes!("../../icons/32x32.png");
+        let diag = DiagnosticsService::new();
+        for (body, expected) in [
+            (&png[..], ProbeStatus::Operational),
+            (&png[..png.len() - 12], ProbeStatus::Blocked),
+            (&b"<html>sign in</html>"[..], ProbeStatus::Blocked),
+        ] {
+            let addr = spawn_test_server(TestBody::Image(body)).await;
+            let metric = diag.measure_endpoint_with(
+                &diag.client, "CDN", "127.0.0.1", addr.port(), &format!("http://{addr}/"),
+                super::ResponseCheck::Avatar,
+            ).await;
+            assert_eq!(metric.http_status, Some(200));
+            assert_eq!(metric.status, expected);
+            assert_eq!(metric.packet_loss_pct, None);
+        }
     }
 
     async fn sample_from(addr: std::net::SocketAddr) -> super::BodySample {
@@ -1000,7 +1061,7 @@ mod tests {
             "127.0.0.1",
             addr.port(),
             &format!("http://{addr}/"),
-            Some(test_body_check()),
+            super::ResponseCheck::Sample(test_body_check()),
         )
         .await
     }

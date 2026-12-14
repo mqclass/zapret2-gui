@@ -2,10 +2,10 @@ import { useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Check, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { Translations } from '../i18n/types';
+import { targets, type Target } from '../utils/probeHistory';
 
 const sections = ['services', 'shortcuts', 'logs', 'telegram', 'transports'] as const;
-export const targets = ['youtube', 'discord', 'discord_voice', 'telegram', 'twitter', 'cloudflare'] as const;
-export type Target = typeof targets[number];
+export { targets, type Target };
 export type Section = typeof sections[number];
 export type Layout = {
   order: Section[];

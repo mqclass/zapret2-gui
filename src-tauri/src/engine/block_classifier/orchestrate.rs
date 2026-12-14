@@ -40,7 +40,7 @@ const GOOGLE_DOH_HOST: &str = "dns.google";
 pub enum SysProbe {
     Youtube,
     Discord,
-    DiscordVoice,
+    DiscordCdn,
     Telegram,
     Twitter,
     Custom { url: String },
@@ -440,7 +440,7 @@ async fn sys_probe_once(diag: &DiagnosticsService, target: &ClassifierTarget) ->
     let m = match &target.sys_probe {
         Some(SysProbe::Youtube) => diag.probe_youtube().await,
         Some(SysProbe::Discord) => diag.probe_discord().await,
-        Some(SysProbe::DiscordVoice) => diag.probe_discord_voice().await,
+        Some(SysProbe::DiscordCdn) => diag.probe_discord_cdn().await,
         Some(SysProbe::Telegram) => diag.probe_telegram().await,
         Some(SysProbe::Twitter) => diag.probe_twitter().await,
         Some(SysProbe::Custom { url }) => {

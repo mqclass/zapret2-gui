@@ -50,44 +50,48 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
         : t.sidebar.modeFull;
 
     return (
-      <aside className="w-[212px] shrink-0 flex flex-col border-r border-line bg-sidebar/60 select-none">
+      <aside className="w-[212px] max-[850px]:w-[184px] shrink-0 flex flex-col border-r border-line bg-sidebar select-none">
         {/* Wordmark (drag handle), aligned with the top bar height */}
         <div
           onMouseDown={handleTitleMouseDown}
-          className="h-[56px] shrink-0 flex items-center px-6 cursor-default"
+          className="h-[56px] shrink-0 flex items-center gap-2.5 px-6 cursor-default border-b border-line"
         >
-          <span className="font-brand text-[15px] font-medium tracking-[-0.04em] text-ink">
+          <svg aria-hidden="true" width="27" height="24" viewBox="0 0 28 24" className="text-sun2" fill="currentColor">
+            <path d="M5 15a9 9 0 0 1 18 0z"/>
+            <path d="M1 15a13 13 0 0 1 26 0" fill="none" stroke="currentColor" opacity=".57"/>
+            <path d="M1 17.5h26M7 20h14M11 22.5h6" stroke="currentColor" strokeLinecap="round"/>
+          </svg>
+          <span className="font-brand text-[16px] font-medium tracking-[-0.04em] text-ink">
             zapret
             <span className="text-sun2">2</span>
           </span>
         </div>
 
-        <nav className="flex-1 px-3 pt-4 space-y-1 overflow-y-auto no-scrollbar">
+        <nav className="flex-1 px-3 max-[850px]:px-1.5 pt-5 space-y-1.5 overflow-y-auto no-scrollbar">
           {navItems.map(({ id, label, icon: Icon }, i) => {
             const isActive = activeTab === id;
             return (
               <button
                 key={id}
                 aria-current={isActive ? "page" : undefined}
+                aria-keyshortcuts={`Control+${i + 1}`}
                 onClick={() => onTabChange(id)}
                 title={`Ctrl+${i + 1}`}
-                className={`group relative flex w-full items-center justify-between rounded-[5px] px-3 py-[9px] text-left text-[13px] transition-colors duration-200 cursor-pointer ${
-                  isActive ? "text-ink bg-sun2/10" : "text-ink3 hover:text-ink hover:bg-white/[0.04]"
+                className={`group relative flex w-full items-center justify-between rounded-control px-3 max-[850px]:px-2 py-[11px] text-left text-[13px] max-[850px]:text-xs transition-colors duration-150 cursor-pointer ${
+                  isActive ? "text-ink bg-sun2/10" : "text-ink2 hover:text-ink hover:bg-white/[0.04]"
                 }`}
               >
                 {isActive && (
                   <motion.span
                     layoutId="nav-mark"
-                    className="absolute left-0 top-1/2 -mt-[7px] h-[14px] w-[2px] bg-sun2"
+                    className="absolute left-0 top-1/2 -mt-[9px] h-[18px] w-[3px] rounded-full bg-sun2"
                     transition={{ type: "spring", stiffness: 500, damping: 38 }}
                   />
                 )}
                 <span
-                  className={`flex items-center gap-2.5 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                    isActive ? "font-medium" : "group-hover:translate-x-[3px]"
-                  }`}
+                  className={`flex items-center gap-2.5 ${isActive ? 'font-medium' : ''}`}
                 >
-                  <Icon aria-hidden size={16} strokeWidth={1.7} className={`shrink-0 ${isActive ? "text-sun2" : "text-ink4"}`} />
+                  <Icon aria-hidden size={17} strokeWidth={1.75} className={`shrink-0 ${isActive ? "text-sun2" : "text-ink4 group-hover:text-sun2"}`} />
                   {label}
                 </span>
                 {id === "dashboard" && (
@@ -124,7 +128,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                 {isRunning ? t.theme.statusOn : isBusy ? t.theme.statusBusy : t.theme.statusOff}
               </span>
             </div>
-            <div className="mt-1.5 pl-[14px] flex items-center gap-2 font-mono text-[9.5px] uppercase tracking-[0.1em] text-ink5">
+            <div className="mt-1.5 pl-[14px] flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.06em] text-ink4">
               <span>{modeText}</span>
               {isRunning && uptimeSecs > 0 && (
                 <>
@@ -139,7 +143,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
           <button
             type="button"
             onClick={() => onExpertModeChange(!expertMode)}
-            className="flex w-full items-center justify-between text-[12px] text-ink3 hover:text-ink transition-colors cursor-pointer aria-pressed:text-sun2"
+            className="flex w-full items-center justify-between py-1 text-[13px] text-ink2 hover:text-ink transition-colors cursor-pointer aria-pressed:text-sun2"
             aria-pressed={expertMode}
           >
             <span className="flex items-center gap-2"><SlidersHorizontal size={14} aria-hidden/>{t.nav.expertView}</span>

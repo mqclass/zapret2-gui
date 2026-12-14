@@ -8,6 +8,7 @@ import { Language } from "../i18n/types";
 import { NavTab } from "./Sidebar";
 import { handleTitleMouseDown, toggleMaximizeWindow } from "../utils/windowDrag";
 import { THEMES, useTheme } from "../utils/theme";
+import { ThemeSwatch } from "./ThemeSwatch";
 
 interface TopBarProps {
   activeTab: NavTab;
@@ -29,12 +30,21 @@ function useDismiss(open: boolean, close: () => void) {
     const onDown = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) close();
     };
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      ref.current?.querySelector<HTMLButtonElement>('button[aria-expanded]')?.focus();
+      close();
+    };
+    const onFocus = (e: FocusEvent) => {
+      if (!ref.current?.contains(e.target as Node)) close();
+    };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
+    document.addEventListener("focusin", onFocus);
     return () => {
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("keydown", onKey);
+      document.removeEventListener("focusin", onFocus);
     };
   }, [open, close]);
   return ref;
@@ -114,28 +124,17 @@ export const TopBar: React.FC<TopBarProps> = React.memo(
       });
     }, []);
 
-    const sunDot = (d: (typeof THEMES)[number], size = 10) => (
-      <span
-        className="inline-block shrink-0 rounded-full"
-        style={{
-          width: size,
-          height: size,
-          background: `radial-gradient(circle at 50% 35%, ${d.preview.sun[0]}, ${d.preview.sun[1]} 55%, ${d.preview.sun[2]})`,
-        }}
-      />
-    );
-
     return (
       <header
         onMouseDown={handleTitleMouseDown}
-        className="relative z-50 shrink-0 flex items-center justify-between gap-4 select-none h-[56px] pl-8 pr-1.5 border-b border-line"
+        className="app-topbar relative z-50 shrink-0 flex items-center justify-between gap-3 select-none h-[56px] pr-1.5 border-b border-line"
       >
         <div className="min-w-0 flex-1">
           <h2
             title={tabTitle}
-            className="text-[13px] font-normal text-ink3 truncate"
+            className="text-[13px] font-medium text-ink2 truncate"
           >
-            {tabTitle}
+            {activeTab === 'dashboard' ? <><span className="topbar-title">{tabTitle}</span><span className="topbar-short">{t.nav.dashboard}</span></> : tabTitle}
           </h2>
         </div>
 
@@ -147,12 +146,13 @@ export const TopBar: React.FC<TopBarProps> = React.memo(
               title={t.header.adminRequiredTooltip}
             >
               <ShieldAlert className="h-3.5 w-3.5" />
-              <span>{t.header.adminRequiredShort}</span>
+              <span className="topbar-admin">{t.header.adminRequiredShort}</span>
             </button>
           )}
 
           <button
             onClick={onToggleAutostart}
+            aria-pressed={isAutostart}
             disabled={isTogglingAutostart}
             className={`t-link ${isAutostart ? "t-link-on" : ""}`}
             title={isAutostart ? t.header.autostartEnabledTooltip : t.header.autostartDisabledTooltip}
@@ -194,32 +194,34 @@ export const TopBar: React.FC<TopBarProps> = React.memo(
                 setLangOpen(false);
               }}
               className={`t-link ${themeOpen ? "t-link-on" : ""}`}
-              title={t.theme.pick}
+              title={`${t.theme.pick} · ${themeLabel(theme)}`}
               aria-label={t.theme.pick}
+              aria-expanded={themeOpen}
             >
-              {sunDot(activeTheme)}
+              <ThemeSwatch def={activeTheme} className="h-[15px] w-[25px] rounded-[4px]" />
             </button>
             <AnimatePresence>
               {themeOpen && (
                 <motion.div
                   {...pop}
-                  className="absolute right-0 top-full mt-2 w-52 rounded-[8px] border border-linestrong bg-raise shadow-pop py-1.5 z-[100]"
+                  className="absolute right-0 top-full mt-2 w-56 rounded-card border border-linestrong bg-raise shadow-pop p-1.5 z-[100]"
                 >
-                  <div className="px-3 pt-1 pb-2 t-eyebrow">{t.theme.title}</div>
+                  <div className="px-2.5 py-2 t-section-title">{t.theme.title}</div>
                   {THEMES.map((def) => {
                     const sel = def.id === theme;
                     return (
                       <button
                         key={def.id}
                         type="button"
+                        aria-pressed={sel}
                         onClick={() => setTheme(def.id)}
-                        className={`flex w-full items-center gap-3 px-3 py-2 text-left text-[12.5px] transition-colors cursor-pointer ${
-                          sel ? "text-ink" : "text-ink3 hover:text-ink hover:bg-white/[0.03]"
+                        className={`flex w-full items-center gap-3 rounded-control px-2.5 py-2 text-left text-[13px] transition-colors cursor-pointer ${
+                          sel ? "text-ink bg-sun2/10" : "text-ink2 hover:text-ink hover:bg-hovert"
                         }`}
                       >
-                        {sunDot(def, 12)}
+                        <ThemeSwatch def={def} className="h-[25px] w-12 rounded-[4px]" />
                         <span className="flex-1">{themeLabel(def.id)}</span>
-                        {sel && <Check className="h-3.5 w-3.5 text-ink3" />}
+                        {sel && <Check className="h-4 w-4 text-sun2" />}
                       </button>
                     );
                   })}
@@ -238,6 +240,7 @@ export const TopBar: React.FC<TopBarProps> = React.memo(
               }}
               className={`t-link font-mono !text-[10px] tracking-[0.08em] ${langOpen ? "t-link-on" : ""}`}
               title={t.header.changeLanguage}
+              aria-expanded={langOpen}
             >
               {currentLang.label}
             </button>
@@ -253,8 +256,10 @@ export const TopBar: React.FC<TopBarProps> = React.memo(
                       <button
                         key={l.code}
                         type="button"
+                        aria-pressed={sel}
                         onClick={() => {
                           setLanguage(l.code);
+                          langRef.current?.querySelector<HTMLButtonElement>('button[aria-expanded]')?.focus();
                           setLangOpen(false);
                         }}
                         className={`flex w-full items-center justify-between px-3 py-2 text-[12.5px] transition-colors cursor-pointer ${
