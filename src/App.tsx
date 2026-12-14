@@ -240,17 +240,22 @@ const AppContent: React.FC = () => {
   }, []);
   useEffect(() => { void readAutostart(); }, [readAutostart]);
 
-  const handleToggleAutostart = useCallback(async () => {
+  const handleRetryAutostart = useCallback(async () => {
     if (isTogglingAutostart) return;
     setIsTogglingAutostart(true);
     setErrorAlert(null);
     setSuccessAlert(null);
-    // A failed query must never turn the next click into an unintentional
-    // write. Only retry the read until we know which action is appropriate.
+    if (!await readAutostart()) setErrorAlert(t.header.autostartUnverified);
+  }, [isTogglingAutostart, readAutostart, t]);
+
+  const handleToggleAutostart = useCallback(async () => {
     if (!autostart || (!autostart.launcher_available && !autostart.enabled)) {
-      if (!await readAutostart()) setErrorAlert(t.header.autostartUnverified);
-      return;
+      return handleRetryAutostart();
     }
+    if (isTogglingAutostart) return;
+    setIsTogglingAutostart(true);
+    setErrorAlert(null);
+    setSuccessAlert(null);
     try {
       const nextState = !autostart.enabled;
       const res = await invoke<boolean>("set_autostart_status", { enable: nextState });
@@ -270,7 +275,7 @@ const AppContent: React.FC = () => {
     } finally {
       setIsTogglingAutostart(false);
     }
-  }, [autostart, isTogglingAutostart, readAutostart, t]);
+  }, [autostart, handleRetryAutostart, isTogglingAutostart, readAutostart, t]);
 
   const handleToggleNotifications = useCallback(async () => {
     setIsTogglingNotifications(true);
@@ -1388,7 +1393,7 @@ const AppContent: React.FC = () => {
             isElevated={isElevated}
             onRelaunchElevated={handleRelaunchElevated}
             autostart={autostart}
-            onToggleAutostart={handleToggleAutostart}
+            onToggleAutostart={autostart?.launcher_available ? handleToggleAutostart : handleRetryAutostart}
             isTogglingAutostart={isTogglingAutostart}
             onKillStray={handleKillStray}
             isStrayCleaning={isStrayCleaning}

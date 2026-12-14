@@ -86,9 +86,11 @@ export const TopBar: React.FC<TopBarProps> = React.memo(
     onOpenPalette,
   }) => {
     const { language, setLanguage, t } = useI18n();
-    const isAutostart = autostart?.launcher_available && autostart.enabled;
+    // A missing launcher can leave a registered task. The warning icon only
+    // retries detection. Settings has an explicitly labelled Disable action.
+    const isAutostart = autostart?.launcher_available ? autostart.enabled : undefined;
     const autostartHint = !autostart ? (isTogglingAutostart ? t.diagnostics.checking : t.header.autostartUnverified)
-      : !autostart.launcher_available ? t.header.autostartMissing
+      : !autostart.launcher_available ? `${t.header.autostartMissing} ${t.header.autostartRetry}`
       : autostart.requires_confirmation ? `${isAutostart ? t.header.autostartOnTitle : t.header.autostartOffTitle}. ${t.header.autostartPrompt}`
       : isAutostart ? t.header.autostartEnabledTooltip : t.header.autostartDisabledTooltip;
     const { theme, setTheme } = useTheme();
