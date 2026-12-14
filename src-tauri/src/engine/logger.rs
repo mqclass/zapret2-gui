@@ -29,7 +29,7 @@ const MAX_LOG_SIZE_BYTES: u64 = 5 * 1024 * 1024;
 // Child output can use a Windows code page and can arrive without a newline.
 // Bound both the raw scratch buffer and the decoded message kept in the ring.
 const MAX_LINE_BYTES: usize = 8 * 1024;
-const TRUNCATED: &str = " … [truncated]";
+pub(crate) const TRUNCATED: &str = " … [truncated]";
 
 pub(super) fn bounded_message(text: &str) -> String {
     if text.len() <= MAX_LINE_BYTES {

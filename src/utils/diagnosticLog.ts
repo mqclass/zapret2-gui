@@ -1,5 +1,7 @@
 /** Apply the same conservative redaction as the exported diagnostic bundle. */
 export function sanitizeDiagnosticLog(message: string): string {
+  // Truncation can leave only part of a key, below the normal match length.
+  if (message.endsWith(' … [truncated]')) return '[redacted]';
   const lower = message.toLowerCase();
   if (lower.includes('bypass parameters:') || lower.includes('tg://') ||
       /(?:secret|token|api_key|api-key|password)=|authorization:|bearer\s/i.test(message) ||

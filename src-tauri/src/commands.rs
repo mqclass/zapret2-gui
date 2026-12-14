@@ -1336,6 +1336,10 @@ fn diagnostic_settings(s: &crate::platform::settings::AppSettings) -> serde_json
 }
 
 fn diagnostic_log_message(message: &str) -> String {
+    // A cut-off key may no longer be recognizable as 32 hex digits.
+    if message.ends_with(crate::engine::logger::TRUNCATED) {
+        return "[redacted]".into();
+    }
     // Include neither the expanded launch line nor old Telegram links or
     // raw key material that can remain in logs across a key rotation.
     let lower = message.to_ascii_lowercase();
@@ -2266,6 +2270,8 @@ mod tests {
                         "old key dd0123456789ABCDEF0123456789ABCDEF", "header Authorization: Bearer private"] {
             assert_eq!(diagnostic_log_message(message), "[redacted]");
         }
+        let partial = format!("old key dd0123456789{}", crate::engine::logger::TRUNCATED);
+        assert_eq!(diagnostic_log_message(&partial), "[redacted]");
         assert_eq!(diagnostic_log_message("Error 177\nStopped"), "Error 177 Stopped");
         assert_eq!(redact_local_paths(r"failed at C:\Users\Alice\zapret2\config.json"), "failed at [path]");
         assert_eq!(redact_local_paths("failed at /home/alice/zapret2/config.json"), "failed at [path]");
