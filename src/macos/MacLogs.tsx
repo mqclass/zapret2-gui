@@ -17,7 +17,8 @@ export function MacLogs() {
     if (pending.current) return;
     pending.current = true;
     try {
-      setText((await mac.logs()).join("\n"));
+      const next = (await mac.logs()).join("\n");
+      setText(previous => previous === next ? previous : next);
       setError("");
     } catch (error) {
       setError(formatErrorMessage(error));
