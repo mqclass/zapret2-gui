@@ -809,6 +809,16 @@ export interface Translations {
     dnsTitle: string;
     settingsTitle: string;
   };
+  support: {
+    title: string;
+    description: string;
+    network: string;
+    hint: string;
+    copy: string;
+    copied: string;
+    manual: string;
+    close: string;
+  };
   sidebar: {
     active: string;
     inactive: string;

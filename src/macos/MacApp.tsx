@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Globe2, LayoutDashboard, Terminal } from "lucide-react";
 import { HeroOrb } from "../components/HeroOrb";
 import { ZapretLogo } from "../components/ZapretLogo";
+import { SupportButton } from "../components/SupportButton";
 import { I18nProvider, useI18n } from "../i18n";
 import type { Language } from "../i18n/types";
 import { formatErrorMessage } from "../utils/error";
@@ -261,6 +262,7 @@ function MacAppContent() {
                   <h2 className="text-sm font-semibold">{copy.unavailable}</h2>
                   <p className="text-sm leading-relaxed text-ink3">{copy.unsupported}</p>
                 </aside>
+                <SupportButton className="t-btn t-btn-ghost" />
               </div>
             </div>
           </>

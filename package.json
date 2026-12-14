@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "support:qr": "node --input-type=module -e \"import { loadSupport } from './scripts/support.mjs'; loadSupport({generate:true})\"",
     "build": "node scripts/check-ipc.mjs && tsc && vite build",
     "lint": "oxlint --deny correctness src",
     "preview": "vite preview",

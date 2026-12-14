@@ -5,6 +5,7 @@ import { handleTitleMouseDown } from "../utils/windowDrag";
 import { useI18n } from "../i18n";
 import { SupervisorState, SplitTunnelMode } from "../types";
 import { EngineUptime } from './EngineUptime';
+import { SupportButton } from './SupportButton';
 
 export const NAV_ORDER = ["dashboard", "presets", "dns", "telegram", "diagnostics", "settings"] as const;
 export type NavTab = typeof NAV_ORDER[number];
@@ -99,6 +100,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
           })}
         </nav>
 
+        <SupportButton className="mx-3 mb-3 flex items-center gap-2.5 rounded-control px-3 py-2.5 text-[13px] text-ink2 hover:bg-sun2/10 hover:text-ink transition-colors max-[850px]:mx-1.5 max-[850px]:px-2 max-[850px]:text-xs" />
         <div className="px-6 pb-5 pt-4 border-t border-line space-y-4">
           {/* Status */}
           <button

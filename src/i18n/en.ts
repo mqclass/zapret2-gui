@@ -813,6 +813,16 @@ export const en: Translations = {
     dnsTitle: "Speed & DNS",
     settingsTitle: "Settings",
   },
+  support: {
+    title: "Support the project",
+    description: "Thank you for helping cover testing and server costs. Contributions are voluntary and all features are free.",
+    network: "USDT network",
+    hint: "The QR code contains only the address. Select USDT on {network} in your wallet and verify the address before sending.",
+    copy: "Copy address",
+    copied: "Address copied",
+    manual: "Could not copy. Select the address and copy it manually.",
+    close: "Close",
+  },
   sidebar: {
     active: "Active",
     inactive: "Disabled",

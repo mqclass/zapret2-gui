@@ -105,6 +105,10 @@ To uninstall, disable launch at login, choose **Remove helper**, and complete th
 
 This program is made by one person, and one person cannot test it on every provider and every computer. Bug reports genuinely help: they are what makes the program better. If something does not work, [open an issue](https://github.com/mqclass/zapret2-gui/issues/new/choose): a short form there will suggest what to write. The most useful things to include are the program version, your internet provider, and the check result for the site that does not open — it is collected on the Diagnostics tab.
 
+## Support the project
+
+[Support zapret2-gui](SUPPORT.md) to help cover testing, servers and new features. Contributions are voluntary and all app features are free.
+
 ## Thanks
 
 - [bol-van](https://github.com/bol-van/zapret2) for the zapret2 engine and the DPI bypass method itself.
