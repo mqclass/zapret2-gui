@@ -65,6 +65,11 @@ function probes() {
 mockIPC(async (command, payload) => {
   const args = payload as Record<string, unknown> | undefined;
   switch (command) {
+    // The browser owns its title bar. Mock the desktop window controls too.
+    case 'plugin:window|start_dragging':
+    case 'plugin:window|toggle_maximize':
+    case 'plugin:window|minimize':
+    case 'plugin:window|hide': return;
     case 'get_system_status':
     case 'get_supervisor_status':
       return { is_elevated: true, admin_gate_applicable: false, autostart_enabled: false, conflicts: [], diagnostics: probes(),

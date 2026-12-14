@@ -1,6 +1,7 @@
 import { TelegramView } from "./TelegramView";
 import { ServiceCards } from '../ServiceCards';
 import type { ProbeHistory } from '../../utils/probeHistory';
+import type { Layout } from '../ExpertLayout';
 import React from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -29,8 +30,8 @@ import { NavTab } from "../Sidebar";
 const ExpertDashboard = React.lazy(() => import('./ExpertDashboard'));
 
 interface DashboardViewProps {
-  /** Shell view mode (redesign): false = Простой вид, true = Эксперт. */
-  expertMode?: boolean;
+  expertLayout?: Layout;
+  onLayoutChange: (layout: Layout) => void;
   logs?: LogEntry[];
   status: SupervisorStatus;
   diagnostics: DiagnosticsReport;
@@ -54,7 +55,8 @@ interface DashboardViewProps {
 
 export const DashboardView: React.FC<DashboardViewProps> = React.memo(
   ({
-    expertMode = false,
+    expertLayout,
+    onLayoutChange,
     logs,
     status,
     diagnostics,
@@ -171,9 +173,11 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
         // Row falls back to the "off" text; the modal itself reports errors.
       }
     }, []);
+    const expertMode = !!expertLayout;
     React.useEffect(() => {
-      void refreshAppSplitSummary();
-    }, [refreshAppSplitSummary]);
+      if (!expertMode) void refreshAppSplitSummary();
+    }, [expertMode, refreshAppSplitSummary]);
+    const openTelegram = React.useCallback(() => onNavigateTab('telegram'), [onNavigateTab]);
 
     const banners = (
       <>
@@ -282,7 +286,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
     const displayStratName = isRunning && status.active_custom_args
       ? t.strategies.goalCustom
       : current?.name || currentId || t.dashboard.defaultStrategy;
-    if (!expertMode) {
+    if (!expertLayout) {
 
       const goals = [
         { key: "youtube", icon: PlaySquare, title: t.strategies.goalYoutube, presetId: "flowseal-alt" },
@@ -413,7 +417,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
               void refreshAppSplitSummary();
             }}
           />
-          <TelegramView variant="dashboard" onOpen={() => onNavigateTab('telegram')} />
+          <TelegramView variant="dashboard" onOpen={openTelegram} />
           <CustomConfigGateModal
             isOpen={isCustomGateOpen}
             onClose={() => setIsCustomGateOpen(false)}
@@ -430,6 +434,8 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
     return <>
       {banners}
       <ExpertDashboard
+        layout={expertLayout}
+        onLayoutChange={onLayoutChange}
         status={status}
         headline={heroHeadline}
         strategy={current}

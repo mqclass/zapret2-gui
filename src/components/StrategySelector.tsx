@@ -206,7 +206,7 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
           <span
             className={`h-2 w-2 shrink-0 rounded-full ${
               isActive
-                ? "active-strat-dot bg-emerald-400 animate-pulse"
+                ? "active-strat-dot bg-emerald-400"
                 : isSelected
                 ? "bg-accent"
                 : "bg-ink5"
@@ -520,7 +520,7 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
                       <div className="flex items-center gap-1.5 shrink-0 ml-auto">
                         {isActive && (
                           <span className="active-strat-pill flex items-center gap-1.5 rounded-full bg-emerald-500/20 border border-emerald-500/50 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
-                            <span className="active-strat-dot h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                            <span className="active-strat-dot h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
                             <span>{t.strategies.cardActive}</span>
                           </span>
                         )}

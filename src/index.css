@@ -856,13 +856,8 @@ main {
 
 @media (prefers-reduced-motion: reduce) {
   main { scroll-behavior: auto; }
-  *, *::before, *::after { transition-duration: 0s !important; }
-  .sun-ring,
-  .stagger-item,
-  .modal-backdrop-enter,
-  .modal-panel-enter,
-  .skeleton::after,
-  .animate-pulse {
-    animation: none;
+  *, *::before, *::after {
+    transition-duration: 0s !important;
+    animation: none !important;
   }
 }

@@ -140,15 +140,22 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
   // A failed poll should not disable retries. Events refresh immediately.
   useEffect(() => {
     let disposed = false;
-    let timer: number;
+    let timer: number | undefined;
     const schedule = () => {
+      window.clearTimeout(timer);
+      if (disposed || document.hidden) return;
       timer = window.setTimeout(async () => {
         if (!document.hidden) await refresh();
-        if (!disposed) schedule();
+        schedule();
       }, status?.state === 'stopped' ? 30000 : 5000);
     };
     schedule();
-    return () => { disposed = true; window.clearTimeout(timer); };
+    document.addEventListener('visibilitychange', schedule);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', schedule);
+    };
   }, [status?.state, refresh]);
 
   const fail = useCallback(

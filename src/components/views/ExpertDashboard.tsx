@@ -7,7 +7,7 @@ import { ServiceCards } from '../ServiceCards';
 import type { ProbeHistory } from '../../utils/probeHistory';
 import { useI18n } from '../../i18n';
 import type { DiagnosticsReport, LogEntry, LuaStrategy, SplitTunnelMode, SupervisorStatus } from '../../types';
-import { LayoutEditor, readLayout, type Section } from '../ExpertLayout';
+import { LayoutEditor, type Layout, type Section } from '../ExpertLayout';
 import { HorizonScene } from '../HorizonScene';
 import { ExpertJump } from '../ExpertNav';
 import type { NavTab } from '../Sidebar';
@@ -17,6 +17,8 @@ import { formatLogTime } from '../LogViewer';
 import './expert.css';
 
 interface ExpertProps {
+  layout: Layout;
+  onLayoutChange: (layout: Layout) => void;
   status: SupervisorStatus;
   headline: string;
   strategy: LuaStrategy | undefined;
@@ -47,9 +49,9 @@ function TransportPanel() {
 }
 
 export default function ExpertDashboard({ status, headline, strategy, strategyName, uptime, mode, watchdog,
-  interval, logs, onToggle, onNavigate, diagnostics, history, onRefresh, refreshing }: ExpertProps) {
+  interval, logs, onToggle, onNavigate, diagnostics, history, onRefresh, refreshing, layout, onLayoutChange }: ExpertProps) {
   const { t } = useI18n();
-  const [layout, setLayout] = useState(readLayout);
+  const openTelegram = React.useCallback(() => onNavigate('telegram'), [onNavigate]);
   const { open: jump } = React.useContext(ExpertJump);
   const running = status.state === 'running';
   const busy = status.state === 'starting' || status.state === 'stopping';
@@ -80,13 +82,13 @@ export default function ExpertDashboard({ status, headline, strategy, strategyNa
         </li>)}
       </ul>
     </section>,
-    telegram: <TelegramView variant="dashboard" onOpen={() => onNavigate('telegram')}/>,
+    telegram: <TelegramView variant="dashboard" onOpen={openTelegram}/>,
     transports: <TransportPanel/>,
   };
   return <div className="expert-board" data-compact={layout.compact}>
     <header className="flex items-center justify-between gap-2">
       <h2 className="t-section-title"><Radio className="!text-sun2"/>{t.nav.expertView}</h2>
-      <LayoutEditor layout={layout} onSave={setLayout}/>
+      <LayoutEditor layout={layout} onSave={onLayoutChange}/>
     </header>
     <section className="expert-hero" data-running={running}>
       <div className="expert-scene">

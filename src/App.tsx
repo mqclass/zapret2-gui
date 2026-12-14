@@ -32,6 +32,7 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { DashboardView } from "./components/views/DashboardView";
 import { TelegramView } from "./components/views/TelegramView";
 import { ExpertJump, type ExpertDestination } from './components/ExpertNav';
+import { readLayout } from './components/ExpertLayout';
 import { AlertCircle, CheckCircle2, ShieldAlert, X } from "lucide-react";
 import { I18nProvider, useI18n } from "./i18n";
 import { formatErrorMessage } from "./utils/error";
@@ -99,6 +100,7 @@ const AppContent: React.FC = () => {
       return false;
     }
   });
+  const [expertLayout, setExpertLayout] = useState(readLayout);
   const handleExpertModeChange = useCallback((expert: boolean) => {
     setExpertMode(expert);
     try {
@@ -602,7 +604,8 @@ const AppContent: React.FC = () => {
   // Keep the bounded buffer live while other screens are open, without
   // re-rendering the shell for batches those screens never display.
   const pendingLogsRef = useRef<LogEntry[]>([]);
-  const showLogs = activeTab === 'diagnostics' || activeTab === 'telegram' || (activeTab === 'dashboard' && expertMode);
+  const showLogs = activeTab === 'diagnostics' || activeTab === 'telegram' ||
+    (activeTab === 'dashboard' && expertMode && !expertLayout.hidden.includes('logs'));
   const logsVisible = useRef(showLogs);
 
   // Re-entrancy guard for engine start/stop: the backend start is slow
@@ -633,7 +636,8 @@ const AppContent: React.FC = () => {
 
   // Only the dashboard and diagnostics consume periodic light measurements.
   // Manual deep checks and the watchdog have independent schedules.
-  const showMetrics = activeTab === 'dashboard' || activeTab === 'diagnostics';
+  const showMetrics = activeTab === 'diagnostics' ||
+    (activeTab === 'dashboard' && (!expertMode || !expertLayout.hidden.includes('services')));
   useEffect(() => {
     if (!showMetrics) return;
     let disposed = false;
@@ -842,26 +846,37 @@ const AppContent: React.FC = () => {
         .catch(() => {})
         .finally(() => { polling = false; });
     };
-    const heartbeat = setInterval(pollStatus, 2500);
-    const onVisibility = () => {
-      if (!document.hidden) {
-        flushLogs();
-        pollStatus();
-      }
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-
     let scanning = false;
-    const conflictsTimer = setInterval(() => {
+    let lastScan = performance.now();
+    const scanConflicts = () => {
       if (document.hidden || scanning || disposed) return;
       scanning = true;
+      lastScan = performance.now();
       invoke<ConflictItem[]>("scan_conflicts")
         .then((res) => {
           if (!disposed) setConflicts(prev => !prev.length && !res?.length ? prev : res || []);
         })
         .catch(() => {})
         .finally(() => { scanning = false; });
-    }, 60000);
+    };
+    let heartbeat: number | undefined;
+    let conflictsTimer: number | undefined;
+    const scheduleForeground = () => {
+      window.clearInterval(heartbeat);
+      window.clearInterval(conflictsTimer);
+      if (document.hidden || disposed) return;
+      heartbeat = window.setInterval(pollStatus, 2500);
+      conflictsTimer = window.setInterval(scanConflicts, 60000);
+    };
+    const onVisibility = () => {
+      scheduleForeground();
+      if (document.hidden) return;
+      flushLogs();
+      pollStatus();
+      if (performance.now() - lastScan >= 60000) scanConflicts();
+    };
+    scheduleForeground();
+    document.addEventListener("visibilitychange", onVisibility);
 
     return () => {
       disposed = true;
@@ -1325,8 +1340,9 @@ const AppContent: React.FC = () => {
           <ExpertJump.Provider value={expertJump}>
           {activeTab === "dashboard" && (
             <DashboardView
-              expertMode={expertMode}
-              logs={expertMode ? logs : undefined}
+              expertLayout={expertMode ? expertLayout : undefined}
+              onLayoutChange={setExpertLayout}
+              logs={showLogs ? logs : undefined}
               status={status}
               diagnostics={diagnostics}
               history={history}

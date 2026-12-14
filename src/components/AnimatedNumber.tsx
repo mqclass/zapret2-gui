@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from "react";
-import { animate, useReducedMotion } from "framer-motion";
+import { animate } from "framer-motion";
+import { useReducedMotion } from '../utils/useReducedMotion';
 
 /**
  * A number that rolls to its new value instead of jumping
