@@ -9,7 +9,6 @@ import {
   ClassifierSession,
   DiagnosticsReport,
   LuaStrategy,
-  SystemStatusResponse,
   SupervisorStatusResponse,
   ConflictItem,
   SplitTunnelMode,
@@ -168,6 +167,7 @@ export const App: React.FC = () => {
   const dismissRecovery = useCallback(() => setRecovery(null), []);
   const [selectedStrategyId, setSelectedStrategyId] = useState<string>("flowseal-alt");
   const [conflicts, setConflicts] = useState<ConflictItem[]>([]);
+  const conflictRevision = useRef(0);
   const [isResolvingConflicts, setIsResolvingConflicts] = useState<boolean>(false);
   const [isStrayCleaning, setIsStrayCleaning] = useState<boolean>(false);
   const [errorAlert, setErrorAlert] = useState<string | null>(null);
@@ -784,20 +784,6 @@ export const App: React.FC = () => {
         engineTransitionRef.current || event.payload.discord_voice?.target !== 'Discord CDN') return;
       setDiagnostics(event.payload);
     });
-    const initialRevision = statusRevision.current;
-    invoke<SystemStatusResponse>("get_system_status")
-      .then((res) => {
-        if (disposed) return;
-        if (!privileges) acceptPrivileges(res);
-        setConflicts(res.conflicts || []);
-        if (!applied && initialRevision === statusRevision.current && !engineTransitionRef.current) {
-          acceptStatus(res.supervisor, res.supervisor_fresh);
-          if (res.diagnostics) setDiagnostics(res.diagnostics);
-        }
-      })
-      .catch((err) => {
-        console.error("Failed to query initial system status:", err);
-      });
 
     // Load saved settings once and reuse the promise (Split-Tunneling / Game Mode)
     const settingsPromise = invoke<AppSettings>("get_app_settings");
@@ -912,14 +898,18 @@ export const App: React.FC = () => {
         .finally(() => { polling = false; });
     };
     let scanning = false;
-    let lastScan = performance.now();
+    let lastScan = -Infinity;
     const scanConflicts = () => {
       if (document.hidden || scanning || disposed) return;
       scanning = true;
+      const revision = ++conflictRevision.current;
       lastScan = performance.now();
       invoke<ConflictItem[]>("scan_conflicts")
         .then((res) => {
-          if (!disposed) setConflicts(prev => !prev.length && !res?.length ? prev : res || []);
+          if (disposed || revision !== conflictRevision.current) return;
+          setConflicts(prev => prev.length === res.length && prev.every((item, i) =>
+            item.name === res[i].name && item.pid === res[i].pid &&
+            item.kind === res[i].kind && item.description === res[i].description) ? prev : res);
         })
         .catch(() => {})
         .finally(() => { scanning = false; });
@@ -939,7 +929,9 @@ export const App: React.FC = () => {
       pollStatus();
       if (performance.now() - lastScan >= 60000) scanConflicts();
     };
-    scheduleForeground();
+    // Use the same fast path on first paint and resume. The dashboard already
+    // requests fresh metrics and doesn't use the binary discovery snapshot.
+    onVisibility();
     document.addEventListener("visibilitychange", onVisibility);
 
     return () => {
@@ -1252,8 +1244,9 @@ export const App: React.FC = () => {
     try {
       const resolved = await invoke<number>("resolve_conflicts");
       setSuccessAlert(`${t.alerts.conflictsResolved} ${resolved}. ${t.conflicts.successMessage}`);
+      const revision = ++conflictRevision.current;
       const refreshed = await invoke<ConflictItem[]>("scan_conflicts");
-      setConflicts(refreshed);
+      if (revision === conflictRevision.current) setConflicts(refreshed);
     } catch (err: any) {
       console.error("Failed to resolve conflicts:", err);
       setErrorAlert(formatErrorMessage(err));
