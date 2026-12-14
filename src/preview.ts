@@ -2,10 +2,11 @@
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import { emit } from '@tauri-apps/api/event';
 import { readStoredAccent } from './utils/accent';
+import { targets, type Target } from './utils/probeHistory';
 import { ru } from './i18n/ru';
 import { en } from './i18n/en';
 import { uk } from './i18n/uk';
-import type { AppSettings, DnsStatus, EngineSnapshot, SmartHostsStatus, StrategyProbeResult, StrategyScreenResult, TelegramRoutes, TgProxyStatus, UpdatePrefs } from './types';
+import type { AppSettings, DnsStatus, EngineSnapshot, ProbeMetric, SmartHostsStatus, StrategyProbeResult, StrategyScreenResult, TelegramRoutes, TgProxyStatus, UpdatePrefs } from './types';
 
 document.title = 'zapret2 • Демо';
 // The preview adapter loads before the React views, only in the browser.
@@ -83,6 +84,7 @@ function verifyExpected(expected: EngineSnapshot) {
 function changeEngine(id: string | null) {
   if (active === id) return;
   active = id;
+  measured.clear();
   started = epoch();
   if (id) simulatedPid++;
 }
@@ -113,13 +115,20 @@ async function simulateProbe(id: string, screenOnly: boolean): Promise<StrategyS
   };
 }
 
-function probes() {
+const measured = new Map<Target, ProbeMetric>();
+function probes(requested: readonly Target[] = targets) {
   const timestamp = epoch();
-  const metrics = ['youtube', 'discord', 'discord_voice', 'telegram', 'twitter', 'cloudflare'].map((target, i) => {
-    const ok = !!active || i >= 3;
-    return [target, { target: target === 'discord_voice' ? 'Discord CDN' : target,
-      status: ok ? 'operational' : 'blocked', latency_ms: ok ? 22 + i * 6 + timestamp % 7 : null,
-      last_checked_epoch: timestamp, packet_loss_pct: null, dns_ms: 3 + i, http_status: ok ? (i === 0 ? 204 : 200) : null, message: 'Демо' }];
+  const metrics = targets.map((target, i) => {
+    const name = target === 'discord_voice' ? 'Discord CDN' : target;
+    if (requested.includes(target)) {
+      const ok = !!active || i >= 3;
+      measured.set(target, { target: name, status: ok ? 'operational' : 'blocked',
+        latency_ms: ok ? 22 + i * 6 + timestamp % 7 : null, last_checked_epoch: timestamp,
+        packet_loss_pct: null, dns_ms: 3 + i, http_status: ok ? (i === 0 ? 204 : 200) : null, message: 'Демо' });
+    }
+    const metric = measured.get(target);
+    return [target, metric ? { ...metric } : { target: name, status: 'checking', latency_ms: null,
+      last_checked_epoch: 0, packet_loss_pct: null, message: '' }];
   });
   return { timestamp, ...Object.fromEntries(metrics) };
 }
@@ -134,7 +143,8 @@ mockIPC(async (command, payload) => {
     case 'window_close': return;
     case 'get_system_status':
     case 'get_supervisor_status':
-      return { is_elevated: true, admin_gate_applicable: false, autostart_enabled: autostart, conflicts: [], diagnostics: probes(),
+      return { is_elevated: true, admin_gate_applicable: false, autostart_enabled: autostart, conflicts: [],
+        diagnostics: command === 'get_system_status' ? probes([]) : undefined,
         engine_revision: args?.live ? engineRevision : 0,
         supervisor: { state: active ? 'running' : 'stopped', active_strategy: active, active_custom_args: false,
           uptime_secs: active ? epoch() - started : 0, pid: active ? simulatedPid : null,
@@ -190,7 +200,7 @@ mockIPC(async (command, payload) => {
       return { ...dns };
     }
     case 'refresh_probes': await new Promise(resolve => setTimeout(resolve, 400)); return probes();
-    case 'get_probe_metrics': return probes();
+    case 'get_probe_metrics': return probes(args?.targets as Target[] | undefined);
     case 'set_split_tunnel_mode': settings.split_tunnel_mode = args?.mode as AppSettings['split_tunnel_mode']; return { ...settings };
     case 'get_app_settings': return { ...settings };
     case 'set_accent_color': return args?.color;
