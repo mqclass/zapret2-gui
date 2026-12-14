@@ -27,6 +27,7 @@ import { AssetCheckResult, DnsStatus, SpeedtestResult, SmartHostsStatus, Youtube
 import { useI18n } from "../../i18n";
 import { formatErrorMessage } from '../../utils/error';
 import { DnsSplitModal } from "../DnsSplitModal";
+import { ResolverCheck } from '../ResolverCheck';
 
 interface DnsSpeedViewProps {
   /** Redesign stage 4: "simple" renders compact cards for the unified
@@ -1368,6 +1369,14 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
         </div>
         </div>
       </dialog>
+
+      <ResolverCheck onAdd={address => {
+        setCustomName(address);
+        setCustomPrimary(address);
+        setCustomSecondary('');
+        resolverDialog.current?.showModal();
+        resolverDialog.current?.querySelector('input')?.focus();
+      }} />
 
       {/* YouTube throttle */}
       <div id="expert-youtube" tabIndex={-1} className="t-card p-5 space-y-4 stagger-item" style={{ "--stagger-i": 3 } as React.CSSProperties}>

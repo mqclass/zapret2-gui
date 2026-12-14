@@ -487,6 +487,13 @@ export interface Translations {
     customAddBtn: string;
     customDeleteTitle: string;
   };
+  resolver: {
+    title: string; hint: string; protocol: string; server: string; port: string; domain: string;
+    bootstrap: string; compare: string; run: string; pending: string; system: string;
+    save: string; saved: string; storage: string; demo: string; available: string; testOnly: string;
+    errors: Record<'invalid' | 'timeout' | 'dns' | 'tls' | 'http' | 'network' | 'resolve' | 'nxdomain' |
+      'nodata' | 'truncated' | 'refused' | 'servfail', string>;
+  };
   smartHosts: {
     title: string;
     subtitle: string;

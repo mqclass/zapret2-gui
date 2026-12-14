@@ -1,4 +1,5 @@
 mod commands;
+mod dns_check;
 mod gui_instance;
 mod warp;
 mod engine;
@@ -59,6 +60,7 @@ async fn main() {
     let is_autostart = gui_instance::background_launch(std::env::args().skip(1));
     let activation = gui_instance::Activation::default();
     tauri::Builder::default()
+        .manage(dns_check::Checks::default())
         // Must run before any other plugin, logging or service attachment.
         .plugin(activation.plugin())
         .plugin(tauri_plugin_shell::init())
@@ -457,6 +459,8 @@ async fn main() {
             commands::set_split_tunnel_mode,
             commands::run_auto_doctor,
             commands::get_dns_status,
+            dns_check::check_resolver,
+            dns_check::cancel_resolver_check,
             warp::warp_client,
             commands::set_system_dns,
             commands::add_custom_dns,

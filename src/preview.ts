@@ -7,6 +7,7 @@ import type { Language, Translations } from './i18n/types';
 import type { AppSettings, DnsStatus, EngineSnapshot, ProbeMetric, SmartHostsStatus, StrategyProbeResult, StrategyScreenResult, TelegramRoutes, TgProxyStatus, UpdatePrefs } from './types';
 
 document.title = 'zapret2 • Демо';
+document.documentElement.dataset.preview = 'true';
 // The preview adapter loads before the React views, only in the browser.
 // Keep these labels out of the desktop bundle and show them in both phases.
 const previewLabels = {
@@ -195,6 +196,13 @@ mockIPC(async (command, payload) => {
     case 'get_smart_hosts_status': return hosts;
     case 'warp_client': return 'missing';
     case 'get_dns_status': return { ...dns };
+    case 'cancel_resolver_check': return;
+    case 'check_resolver': {
+      const request = args?.request as import('./types').ResolverRequest;
+      const addresses = [request.ipv6 ? '2001:db8::1' : '192.0.2.1'];
+      return { custom: { addresses, elapsed_ms: 28, code: null },
+        system: request.compare ? { addresses, elapsed_ms: 4, code: null } : null };
+    }
     case 'add_custom_dns': {
       dns.available_providers.push({ id: `custom:${Date.now()}`, name: String(args?.name), primary: String(args?.primary), secondary: String(args?.secondary || ''), description: 'Демо' });
       return { ...dns };

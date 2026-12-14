@@ -348,6 +348,29 @@ export interface DoctorReport {
   summary?: string;
 }
 
+export type DnsProtocol = 'udp' | 'tcp' | 'doh' | 'dot' | 'doq';
+
+export interface ResolverRequest {
+  protocol: DnsProtocol;
+  server: string;
+  port: number;
+  bootstrap: string | null;
+  domain: string;
+  ipv6: boolean;
+  compare: boolean;
+}
+
+export interface ResolverSample {
+  elapsed_ms: number;
+  addresses: string[];
+  code: string | null;
+}
+
+export interface ResolverReport {
+  custom: ResolverSample;
+  system: ResolverSample | null;
+}
+
 export interface DnsProvider {
   id: string;
   name: string;

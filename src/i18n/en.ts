@@ -477,6 +477,16 @@ export const en: Translations = {
     customAddBtn: "Add",
     customDeleteTitle: "Delete",
   },
+  resolver: {
+    title: 'Test your DNS server', hint: 'One query without changing network settings. Time includes connection setup. Server names use system DNS unless you supply a server IP.',
+    protocol: 'Protocol', server: 'Server address', port: 'Port', domain: 'Test domain', bootstrap: 'IP for connecting to a named server (optional)',
+    compare: 'Also send the domain to system DNS', run: 'Test', pending: 'Testing…', system: 'System DNS',
+    save: 'Save on this device', saved: 'Saved profiles', storage: 'Could not save the profile. Check available space or delete an old profile.', demo: 'Demo · sample result',
+    available: 'Add IP to the system DNS list', testOnly: 'Only testing is available for this protocol and address. Profiles are stored locally with the full address.',
+    errors: { invalid: 'Check the address, port and domain. If you entered the port twice, the values must match.', timeout: 'No reply within 5 seconds', dns: 'Invalid DNS response',
+      tls: 'Secure connection or certificate failed', http: 'HTTP error or incorrect response type', network: 'Connection failed', resolve: 'Could not resolve the address',
+      nxdomain: 'NXDOMAIN · no such domain', nodata: 'No records of this type', truncated: 'Truncated response. For UDP, try TCP.', refused: 'Server refused the query', servfail: 'Server failed to process the query' },
+  },
   smartHosts: {
     title: "Smart hosts",
     subtitle: "Pulls community-maintained address lists daily and writes them into the system hosts file",

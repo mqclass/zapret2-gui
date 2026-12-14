@@ -26,7 +26,7 @@ export const DnsView: React.FC<DnsViewProps> = React.memo(
 
     return (
       <div className="expert-page">
-        <ExpertNav links={[["expert-dns", "DNS"], ["expert-youtube", "YouTube"], ["expert-speed", t.speedtest.title]]}/>
+        <ExpertNav links={[["expert-dns", "DNS"], ["expert-resolver", t.resolver.title], ["expert-youtube", "YouTube"], ["expert-speed", t.speedtest.title]]}/>
         <section id="expert-dns" tabIndex={-1}><DnsSpeedView variant="full" /></section>
       </div>
     );
