@@ -73,6 +73,7 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
   const routesDirty = workerDraft !== undefined || mediaDraft !== undefined;
   const request = useRef(0);
   const pendingToggle = useRef<'running' | 'stopped' | null>(null);
+  const testRevision = useRef(0);
   const [unavailable, setUnavailable] = useState(false);
   const pollError = unavailable ? t.telegram.statusUnavailable : null;
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -190,7 +191,8 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
   );
 
   const handleToggle = useCallback(async () => {
-    if (!status || busy !== "idle") return;
+    if (!status || (busy !== 'idle' && busy !== 'test')) return;
+    testRevision.current++;
     const running = status.state === "running";
     setBusy("toggle");
     setError(null);
@@ -241,21 +243,29 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
   );
 
   const [testResult, setTestResult] = useState<string | null>(null);
-  useEffect(() => setTestResult(null), [status?.state, status?.mode, status?.port, unavailable]);
+  useEffect(() => {
+    setTestResult(null);
+    setBusy(prev => prev === 'test' ? 'idle' : prev);
+    return () => { testRevision.current++; };
+  }, [status?.state, status?.mode, status?.port, unavailable]);
   const handleTestConnection = useCallback(async () => {
     if (busy !== "idle") return;
+    const revision = ++testRevision.current;
     setBusy("test");
     setError(null);
     setTestResult(null);
     try {
       const ms = await invoke<number>("test_tgproxy_connection");
-      setTestResult(t.telegram.testOk.replace("{ms}", String(ms)));
+      if (revision === testRevision.current) setTestResult(t.telegram.testOk.replace("{ms}", String(ms)));
     } catch (e) {
-      fail(e);
+      if (revision === testRevision.current) fail(e);
     } finally {
-      setBusy("idle");
+      if (revision === testRevision.current) {
+        setBusy('idle');
+        if (!document.hidden) void refresh();
+      }
     }
-  }, [busy, fail, t]);
+  }, [busy, fail, refresh, t]);
 
   async function saveRoutes() {
     const routes: TelegramRoutes = { workers: workers.split(/[\s,]+/).filter(Boolean), media };
@@ -485,7 +495,7 @@ export const TelegramView: React.FC<TelegramViewProps> = React.memo(({ variant =
   const toggle = unavailable ? <button type="button" onClick={refresh} className="t-btn t-btn-ghost proxy-retry">
     <RefreshCw size={15}/>{t.telegram.retryStatus}
   </button> : <button type="button" onClick={handleToggle}
-    disabled={!status || isTransitioning || busy !== 'idle'}
+    disabled={!status || isTransitioning || (busy !== 'idle' && busy !== 'test')}
     className={`t-btn proxy-toggle ${isRunning ? 't-btn-danger' : variant === 'dashboard' ? 't-btn-ghost' : 't-btn-primary'}`}>
     {busy === 'toggle' || isTransitioning ? <Loader2 size={15} className="animate-spin"/> : isRunning ? <Square size={14}/> : <Play size={15}/>}
     {isTransitioning ? stateLabel : isRunning ? t.telegram.disable : t.telegram.enable}

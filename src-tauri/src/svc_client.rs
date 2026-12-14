@@ -171,18 +171,26 @@ impl SvcClient {
     async fn reconnect(&self, open: impl std::future::Future<Output = io::Result<Self>>) -> bool {
         let Ok(mut slot) = self.io.try_lock() else { return false };
         if slot.is_some() { return false; }
-        let handshake = async {
-            let fresh = open.await.ok()?;
-            let reply = fresh.hello().await.ok()?;
-            if svc_is_stale(&reply.app_version, APP_VERSION) { return None; }
-            fresh.io.into_inner()
-        };
-        let Ok(Some(stream)) = tokio::time::timeout(Duration::from_secs(2), handshake).await else {
-            return false;
-        };
+        let Ok(fresh) = Self::verified_connection(open).await else { return false };
         *self.last_good.lock().await = None;
-        *slot = Some(stream);
+        *slot = fresh.io.into_inner();
         true
+    }
+
+    async fn verified_connection(
+        open: impl std::future::Future<Output = io::Result<Self>>,
+    ) -> Result<Self, String> {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let client = open.await?;
+            let reply = client.hello().await?;
+            if svc_is_stale(&reply.app_version, APP_VERSION) {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "stale svc version"));
+            }
+            Ok(client)
+        })
+        .await
+        .map_err(|_| "SVC_UNREACHABLE: timeout".to_string())?
+        .map_err(|e| format!("SVC_UNREACHABLE: {e}"))
     }
 
     async fn roundtrip_io<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
@@ -373,9 +381,13 @@ impl SvcClient {
         Self::into_response(msg).map(|_| ())
     }
 
-    /// End-to-end test through the bridge. Returns the DC round-trip time.
-    pub async fn tgproxy_test_connection(&self) -> Result<std::time::Duration, String> {
-        let msg = self
+    /// A listener test can take 15 s. Give it a short-lived connection of
+    /// its own so a heartbeat, Stop or Quit can still use the command pipe.
+    async fn tgproxy_test_connection(
+        open: impl std::future::Future<Output = io::Result<Self>>,
+    ) -> Result<Duration, String> {
+        let client = Self::verified_connection(open).await?;
+        let msg = client
             .roundtrip(&ClientMessage::TgproxyTestConnection)
             .await
             .map_err(|e| e.to_string())?;
@@ -673,7 +685,7 @@ impl TgproxyBackend {
     pub async fn test_connection(&self) -> Result<std::time::Duration, String> {
         match self {
             Self::Local(m) => m.test_connection().await.map_err(|e| e.to_string()),
-            Self::Remote(c) => c.tgproxy_test_connection().await,
+            Self::Remote(_) => SvcClient::tgproxy_test_connection(SvcClient::connect()).await,
         }
     }
 
@@ -1144,46 +1156,58 @@ pub async fn ensure_svc_attached(timeout: Duration) -> Result<Arc<SvcClient>, St
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    async fn pair() -> (SvcClient, BufReader<tokio::net::windows::named_pipe::NamedPipeServer>) {
+        use tokio::net::windows::named_pipe::ServerOptions;
+        let name = format!(r"\\.\pipe\zapret2-test-{}-{}", std::process::id(), rand::random::<u64>());
+        let server = ServerOptions::new().first_pipe_instance(true).create(&name).unwrap();
+        let client = ClientOptions::new().open(&name).unwrap();
+        server.connect().await.unwrap();
+        let svc = SvcClient {
+            io: Mutex::new(Some(BufReader::new(client))),
+            last_good: Mutex::new(None),
+        };
+        (svc, BufReader::new(server))
+    }
+
+    #[cfg(windows)]
     #[tokio::test]
-    async fn cancelled_exchange_cannot_lend_its_reply_to_a_waiter() {
-        let (client, server) = tokio::io::duplex(512);
-        let connection = Mutex::new(Some(BufReader::new(client)));
-        let mut server = BufReader::new(server);
-        let mut command = String::new();
-        let mut first = Box::pin(SvcClient::roundtrip_io(&connection, &ClientMessage::GetStatus));
+    async fn telegram_stop_completes_while_a_test_is_waiting_for_a_reply() {
+        let (main, mut control) = pair().await;
+        let (probe, mut diagnostics) = pair().await;
+        let status = r#"{"state":"running","pid":53,"active_strategy":"test","uptime_secs":3,"total_logs_buffered":0}"#;
+        let welcome = format!(r#"{{"type":"welcome","version":{PROTOCOL_VERSION},"app_version":"{APP_VERSION}","status":{status}}}"#);
+        let mut test = Box::pin(SvcClient::tgproxy_test_connection(async { Ok(probe) }));
+        let peer = async {
+            let mut line = String::new();
+            diagnostics.read_line(&mut line).await.unwrap();
+            assert!(matches!(serde_json::from_str(&line), Ok(ClientMessage::Hello { .. })));
+            diagnostics.get_mut().write_all(format!("{welcome}\n").as_bytes()).await.unwrap();
+            line.clear();
+            diagnostics.read_line(&mut line).await.unwrap();
+            assert!(matches!(serde_json::from_str(&line), Ok(ClientMessage::TgproxyTestConnection)));
+        };
         tokio::select! {
-            result = &mut first => panic!("no response sent: {result:?}"),
-            read = server.read_line(&mut command) => assert!(read.unwrap() > 0),
+            result = &mut test => panic!("premature result: {result:?}"),
+            _ = peer => {}
         }
-        let mut queued = Box::pin(SvcClient::roundtrip_io(&connection, &ClientMessage::Stop));
-        tokio::select! {
-            biased;
-            result = &mut queued => panic!("request not serialized: {result:?}"),
-            _ = std::future::ready(()) => {}
-        }
-        server.get_mut().write_all(b"{\"type\":\"response\",\"ok\":true}\n").await.unwrap();
-        drop(first);
-        assert_eq!(queued.await.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
-        command.clear();
-        assert_eq!(server.read_line(&mut command).await.unwrap(), 0);
+        let stop_peer = async {
+            let mut line = String::new();
+            control.read_line(&mut line).await.unwrap();
+            assert!(matches!(serde_json::from_str(&line), Ok(ClientMessage::TgproxyStop)));
+            control.get_mut().write_all(b"{\"type\":\"response\",\"ok\":true}\n").await.unwrap();
+        };
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let (stop, ()) = tokio::join!(main.tgproxy_stop(), stop_peer);
+            stop.unwrap();
+        }).await.unwrap();
+        drop(diagnostics);
+        assert!(test.await.is_err());
     }
 
     #[cfg(windows)]
     #[tokio::test]
     async fn broken_pipe_requires_a_compatible_handshake_and_never_replays_commands() {
-        use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
-
-        async fn pair() -> (SvcClient, BufReader<NamedPipeServer>) {
-            let name = format!(r"\\.\pipe\zapret2-test-{}-{}", std::process::id(), rand::random::<u64>());
-            let server = ServerOptions::new().first_pipe_instance(true).create(&name).unwrap();
-            let client = ClientOptions::new().open(&name).unwrap();
-            server.connect().await.unwrap();
-            let svc = SvcClient {
-                io: Mutex::new(Some(BufReader::new(client))),
-                last_good: Mutex::new(None),
-            };
-            (svc, BufReader::new(server))
-        }
 
         let (client, mut old) = pair().await;
         let mut line = String::new();
@@ -1216,6 +1240,30 @@ mod tests {
             server.read_line(&mut line).await.unwrap();
             assert!(matches!(serde_json::from_str(&line), Ok(ClientMessage::GetStatus)));
         }
+    }
+
+    #[tokio::test]
+    async fn cancelled_exchange_cannot_lend_its_reply_to_a_waiter() {
+        let (client, server) = tokio::io::duplex(512);
+        let connection = Mutex::new(Some(BufReader::new(client)));
+        let mut server = BufReader::new(server);
+        let mut command = String::new();
+        let mut first = Box::pin(SvcClient::roundtrip_io(&connection, &ClientMessage::GetStatus));
+        tokio::select! {
+            result = &mut first => panic!("no response sent: {result:?}"),
+            read = server.read_line(&mut command) => assert!(read.unwrap() > 0),
+        }
+        let mut queued = Box::pin(SvcClient::roundtrip_io(&connection, &ClientMessage::Stop));
+        tokio::select! {
+            biased;
+            result = &mut queued => panic!("request not serialized: {result:?}"),
+            _ = std::future::ready(()) => {}
+        }
+        server.get_mut().write_all(b"{\"type\":\"response\",\"ok\":true}\n").await.unwrap();
+        drop(first);
+        assert_eq!(queued.await.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        command.clear();
+        assert_eq!(server.read_line(&mut command).await.unwrap(), 0);
     }
 
     #[tokio::test]

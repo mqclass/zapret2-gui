@@ -27,6 +27,7 @@ use rand::RngCore;
 use crate::engine::events::{EventSink, SinkSlot};
 
 use crate::engine::supervisor::{Supervisor, SupervisorState};
+use tg_ws_proxy_rs::check::BridgeProbeResult;
 
 /// Loopback bind address — the default. The bridge never listens on more
 /// than the user explicitly allows.
@@ -572,6 +573,41 @@ where
     }
 }
 
+/// Manual and scheduled checks share only an in-flight measurement. Ending
+/// a bridge run wakes the waiters and detaches that run's measurement.
+#[derive(Default)]
+struct BridgeChecks {
+    pending: Mutex<std::sync::Weak<tokio::sync::OnceCell<BridgeProbeResult>>>,
+    cancelled: tokio::sync::Notify,
+}
+
+impl BridgeChecks {
+    fn cancel(&self) {
+        *self.pending.lock() = std::sync::Weak::new();
+        self.cancelled.notify_waiters();
+    }
+
+    async fn measure(
+        &self,
+        probe: impl std::future::Future<Output = BridgeProbeResult>,
+    ) -> Result<BridgeProbeResult, TgProxyError> {
+        let cancelled = self.cancelled.notified();
+        let check = {
+            let mut pending = self.pending.lock();
+            pending.upgrade().unwrap_or_else(|| {
+                let cell = Arc::new(tokio::sync::OnceCell::new());
+                *pending = Arc::downgrade(&cell);
+                cell
+            })
+        };
+        tokio::select! {
+            biased;
+            _ = cancelled => Err(TgProxyError::Bridge("проверка отменена".into())),
+            result = check.get_or_init(|| probe) => Ok(result.clone()),
+        }
+    }
+}
+
 /// Manages the embedded MTProto→WebSocket bridge lifecycle.
 ///
 /// The bridge itself runs as a Tokio task inside this process; `stop()`
@@ -588,6 +624,7 @@ pub struct TgProxyManager {
     tg_link: Arc<RwLock<String>>,
     bridge_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
     health_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    checks: BridgeChecks,
     shutdown_tx: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
     /// Current MTProto secret, mirrored for log redaction (see BridgeLogLayer).
     log_redact: Arc<RwLock<String>>,
@@ -610,6 +647,7 @@ impl TgProxyManager {
             tg_link: Arc::new(RwLock::new(String::new())),
             bridge_task: Arc::new(Mutex::new(None)),
             health_task: Arc::new(Mutex::new(None)),
+            checks: BridgeChecks::default(),
             shutdown_tx: Arc::new(Mutex::new(None)),
             log_redact: Arc::new(RwLock::new(String::new())),
             health: Arc::new(BridgeHealth::new()),
@@ -624,6 +662,9 @@ impl TgProxyManager {
     }
 
     fn emit_state(&self, state: SupervisorState) {
+        if state != SupervisorState::Running {
+            self.checks.cancel();
+        }
         self.sink.emit_tgproxy_state(state);
     }
 
@@ -1106,6 +1147,8 @@ impl TgProxyManager {
                     let mut st = state.write();
                     if *st == SupervisorState::Starting || *st == SupervisorState::Running {
                         *st = SupervisorState::Stopped;
+                        drop(st);
+                        this.emit_state(SupervisorState::Stopped);
                     }
                 }
                 Err(e) => {
@@ -1115,6 +1158,7 @@ impl TgProxyManager {
                     let mut st = state.write();
                     if *st != SupervisorState::Stopping && *st != SupervisorState::Stopped {
                         *st = SupervisorState::Error;
+                        drop(st);
                         this.emit_state(SupervisorState::Error);
                     }
                 }
@@ -1134,31 +1178,7 @@ impl TgProxyManager {
                 if *health_manager.state.read() != SupervisorState::Running {
                     break;
                 }
-                match health_manager.test_connection_impl(false).await {
-                    Ok(_) => {
-                        interval = 60;
-                        let had_degraded = health_manager.degraded_reason.write().take().is_some();
-                        if had_degraded {
-                            health_manager.supervisor.log(
-                                "info",
-                                "[tg-bridge] Проверка моста снова проходит, деградация снята",
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        interval = 20;
-                        let reason = health_manager.redact_secret(&e.to_string());
-                        let mut degraded = health_manager.degraded_reason.write();
-                        if degraded.as_deref() != Some(reason.as_str()) {
-                            *degraded = Some(reason);
-                            drop(degraded);
-                            health_manager.supervisor.log(
-                                "warn",
-                                "[tg-bridge] Мост запущен, но проверка Telegram не проходит; показан статус деградации",
-                            );
-                        }
-                    }
-                }
+                interval = if health_manager.test_connection_impl(false).await.is_ok() { 60 } else { 20 };
             }
         });
         *self.health_task.lock() = Some(health_task);
@@ -1347,6 +1367,7 @@ impl TgProxyManager {
         &self,
         log_result: bool,
     ) -> Result<std::time::Duration, TgProxyError> {
+        let started = *self.start_time.read();
         if *self.state.read() != SupervisorState::Running {
             return Err(TgProxyError::Bridge(
                 "мост не запущен — сначала включите его".to_string(),
@@ -1368,35 +1389,38 @@ impl TgProxyManager {
             .map_err(|e| TgProxyError::Bridge(format!("bad listener address: {e}")))?;
         // DC 2: a representative data centre, same as the library's own
         // --check-listener probe. dc_idx 0 is not a documented "pick for me".
-        match tg_ws_proxy_rs::check::probe_bridge_listener(
+        let result = self.checks.measure(tg_ws_proxy_rs::check::probe_bridge_listener(
             addr,
             &raw,
             2,
             std::time::Duration::from_secs(15),
-        )
-        .await
-        {
-            tg_ws_proxy_rs::check::BridgeProbeResult::Ok(rtt) => {
+        )).await?;
+        // A stop may have won the race with the last byte of the reply.
+        let state = self.state.read();
+        if *state != SupervisorState::Running || *self.start_time.read() != started {
+            return Err(TgProxyError::Bridge("мост перезапущен или остановлен".into()));
+        }
+        match result {
+            BridgeProbeResult::Ok(rtt) => {
                 self.health.clear_unreachable();
+                let recovered = self.degraded_reason.write().take().is_some();
                 if log_result {
                     self.supervisor.log(
                         "info",
                         &format!("[tg-bridge] Проверка моста: Telegram ответил за {} мс", rtt.as_millis()),
                     );
+                } else if recovered {
+                    self.supervisor.log("info", "[tg-bridge] Проверка моста снова проходит, деградация снята");
                 }
                 Ok(rtt)
             }
-            tg_ws_proxy_rs::check::BridgeProbeResult::Fail(e) => {
-                if log_result {
-                    self.supervisor.log(
-                        "warn",
-                        &format!(
-                            "[tg-bridge] Проверка моста не прошла: {}",
-                            self.redact_secret(&format!("{e}"))
-                        ),
-                    );
+            BridgeProbeResult::Fail(e) => {
+                let reason = self.redact_secret(&e);
+                let previous = self.degraded_reason.write().replace(reason.clone());
+                if log_result || previous.as_ref() != Some(&reason) {
+                    self.supervisor.log("warn", &format!("[tg-bridge] Проверка моста не прошла: {reason}"));
                 }
-                Err(TgProxyError::Bridge(format!("проверка не прошла: {e}")))
+                Err(TgProxyError::Bridge(format!("проверка не прошла: {reason}")))
             }
         }
     }
@@ -1422,6 +1446,26 @@ mod tests {
     use super::*;
 
     const TEST_SECRET: &str = "0123456789abcdef0123456789abcdef";
+
+    #[tokio::test]
+    async fn overlapping_checks_share_one_probe_and_stop_cancels_both() {
+        let checks = BridgeChecks::default();
+        let mut manual = Box::pin(checks.measure(std::future::pending()));
+        let mut periodic = Box::pin(checks.measure(async { panic!("duplicate network check") }));
+        tokio::select! {
+            biased;
+            _ = &mut manual => panic!("manual check should wait"),
+            _ = &mut periodic => panic!("scheduled check should wait"),
+            _ = std::future::ready(()) => {}
+        }
+        checks.cancel();
+        let next = checks.measure(async { BridgeProbeResult::Ok(Duration::from_millis(25)) });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            let (fresh, old, timer) = tokio::join!(next, manual, periodic);
+            assert!(matches!(fresh, Ok(BridgeProbeResult::Ok(d)) if d == Duration::from_millis(25)));
+            assert!(old.is_err() && timer.is_err());
+        }).await.unwrap();
+    }
 
     #[test]
     fn status_from_older_svc_defaults_degraded_reason_to_none() {
