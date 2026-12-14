@@ -403,9 +403,12 @@ struct ProbeClients {
 /// Diagnostics service managing active network probes.
 #[derive(Default)]
 pub struct DiagnosticsService {
-    cache: RwLock<ReportCache>,
-    measuring: tokio::sync::Mutex<()>,
-    invalidated: tokio::sync::Notify,
+    cache: Arc<RwLock<ReportCache>>,
+    measuring: Arc<tokio::sync::Mutex<()>>,
+    invalidated: Arc<tokio::sync::Notify>,
+    // A strategy gets a fresh pool while sharing report generations and
+    // cancellation with the supervisor's diagnostics service.
+    clients: Option<Arc<ProbeClients>>,
 }
 
 impl DiagnosticsService {
@@ -416,12 +419,12 @@ impl DiagnosticsService {
     // Build lazily outside the cache lock. A rapid stop/start or a tuning
     // cycle may invalidate several generations without a single panel read.
     fn client(&self) -> reqwest::Client {
-        let clients = self.cache.read().clients.clone();
+        let clients = self.clients.clone().unwrap_or_else(|| self.cache.read().clients.clone());
         clients.standard.get_or_init(|| Self::client_builder().build().unwrap_or_default()).clone()
     }
 
     fn untrusted_client(&self) -> reqwest::Client {
-        let clients = self.cache.read().clients.clone();
+        let clients = self.clients.clone().unwrap_or_else(|| self.cache.read().clients.clone());
         clients.limited.get_or_init(|| Self::client_builder()
             .redirect(reqwest::redirect::Policy::limited(2))
             .build().unwrap_or_default()).clone()
@@ -431,9 +434,15 @@ impl DiagnosticsService {
     /// previous strategy's HTTP/2 session or route through a system proxy.
     pub fn for_strategy(&self) -> Result<Self, reqwest::Error> {
         let client = Self::client_builder().no_proxy().build()?;
-        let service = Self::new();
-        service.cache.read().clients.standard.get_or_init(|| client);
-        Ok(service)
+        Ok(Self {
+            cache: self.cache.clone(),
+            measuring: self.measuring.clone(),
+            invalidated: self.invalidated.clone(),
+            clients: Some(Arc::new(ProbeClients {
+                standard: OnceLock::from(client),
+                ..Default::default()
+            })),
+        })
     }
 
     fn client_builder() -> reqwest::ClientBuilder {
@@ -1006,6 +1015,7 @@ fn parse_host_port(input: &str) -> (String, u16) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use super::{
@@ -1061,6 +1071,17 @@ mod tests {
         assert_eq!(result.unwrap_err(), "ENGINE_CHANGED");
         drop(busy);
         assert!(service.visible_report(Some(vec![])).await.is_ok());
+    }
+
+    #[test]
+    fn strategy_probes_keep_fresh_connections_and_share_cancellation() {
+        let service = DiagnosticsService::new();
+        let probe = service.for_strategy().unwrap();
+        assert!(Arc::ptr_eq(&service.cache, &probe.cache));
+        assert!(Arc::ptr_eq(&service.measuring, &probe.measuring));
+        assert!(Arc::ptr_eq(&service.invalidated, &probe.invalidated));
+        assert!(probe.clients.is_some());
+        assert!(!Arc::ptr_eq(&service.cache.read().clients, probe.clients.as_ref().unwrap()));
     }
 
     #[tokio::test]
