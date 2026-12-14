@@ -20,6 +20,8 @@ export interface Translations {
     autostartOffTitle: string;
     autostartSuccessEnabled: string;
     autostartSuccessDisabled: string;
+    autostartOtherAccount: string;
+    autostartUnverified: string;
     langRu: string;
     langEn: string;
     langUk: string;

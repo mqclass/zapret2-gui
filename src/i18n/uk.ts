@@ -24,6 +24,8 @@ export const uk: Translations = {
     autostartDisabledTooltip: "Автозапуск вимкнено. Натисніть, щоб запускати zapret2 автоматично під час входу у Windows",
     autostartSuccessEnabled: "Автозапуск з Windows успішно увімкнено!",
     autostartSuccessDisabled: "Автозапуск з Windows вимкнено.",
+    autostartOtherAccount: "Програма або завдання належить іншому користувачу. Щоб налаштувати автозапуск, увійдіть у власний обліковий запис адміністратора.",
+    autostartUnverified: "Не вдалося підтвердити автозапуск для цього облікового запису. Перевірте завдання Zapret2GUI у Планувальнику завдань Windows.",
     langRu: "Русский",
     langEn: "English",
     langUk: "Українська",
@@ -631,7 +633,7 @@ export const uk: Translations = {
   },
   settingsTab: {
     systemSection: "Системні параметри",
-    autostartDesc: "Запуск zapret2 при вході в систему без вікон UAC (через Task Scheduler InteractiveToken)",
+    autostartDesc: "Запускати zapret2 у треї під час входу до Windows з того самого облікового запису адміністратора, що й під час налаштування.",
     elevationTitle: "Права Адміністратора",
     elevationDesc: "Для перехоплення пакетів через WinDivert та WFP потрібні підвищені привілеї",
     elevationBtn: "Перезапустити від імені Адміністратора",

@@ -24,6 +24,8 @@ export const en: Translations = {
     autostartDisabledTooltip: "Autostart disabled. Click to start zapret2 automatically upon Windows logon",
     autostartSuccessEnabled: "Autostart with Windows successfully enabled!",
     autostartSuccessDisabled: "Autostart with Windows disabled.",
+    autostartOtherAccount: "The app or scheduled task belongs to a different account. Sign in with your own administrator account to set up autostart.",
+    autostartUnverified: "Could not verify autostart for this account. Check Zapret2GUI in Windows Task Scheduler.",
     langRu: "Русский",
     langEn: "English",
     langUk: "Українська",
@@ -631,7 +633,7 @@ export const en: Translations = {
   },
   settingsTab: {
     systemSection: "System Preferences",
-    autostartDesc: "Start zapret2 automatically at Windows logon without UAC prompts (Task Scheduler InteractiveToken)",
+    autostartDesc: "Start zapret2 in the tray when you sign in to Windows with the same administrator account used for setup.",
     elevationTitle: "Administrator Privileges",
     elevationDesc: "WinDivert kernel driver and WFP filtering require elevated administrator access",
     elevationBtn: "Relaunch with Administrator Rights",

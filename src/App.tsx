@@ -247,8 +247,11 @@ const AppContent: React.FC = () => {
         res ? t.header.autostartSuccessEnabled : t.header.autostartSuccessDisabled
       );
     } catch (err: any) {
-      console.error("Failed to toggle autostart:", err);
-      setErrorAlert(formatErrorMessage(err));
+      const message = formatErrorMessage(err);
+      if (message === 'AUTOSTART_OTHER_ACCOUNT') setErrorAlert(t.header.autostartOtherAccount);
+      else if (message === 'AUTOSTART_SESSION_UNKNOWN' || message === 'AUTOSTART_NOT_VERIFIED') {
+        setErrorAlert(t.header.autostartUnverified);
+      } else setErrorAlert(message);
     } finally {
       setIsTogglingAutostart(false);
     }
