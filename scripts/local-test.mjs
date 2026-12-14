@@ -1,10 +1,12 @@
 import { appendFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+const rustDir = join(root, 'src-tauri');
+const cargoTest = ['test', '--locked', '--offline'];
 const log = process.argv[2];
 const quick = process.argv.includes('--quick');
 const results = [];
@@ -39,8 +41,14 @@ function run(exe, args, options = {}) {
 }
 
 function rustTests() {
-  const cwd = join(root, 'src-tauri');
-  if (!quick) return run('cargo', ['test', '--locked', '--offline'], { cwd });
+  const cwd = rustDir;
+  if (!quick) {
+    // Both Rust binaries include the supervisor unit tests. Check argument
+    // ordering in each, but launch the Windows runtime only in its own step.
+    const env = { ...process.env };
+    delete env.ZAPRET_TEST_ENGINE;
+    return run('cargo', cargoTest, { cwd, env });
+  }
   // The repository tests use only std. Avoid building Tauri or requiring dist/.
   const dir = mkdtempSync(join(tmpdir(), 'zapret-tests-'));
   try {
@@ -71,11 +79,23 @@ check(quick ? 'Repository' : 'Rust', () => {
   return lines.join('\n');
 });
 if (!quick) {
-  const engine = process.env.ZAPRET_TEST_ENGINE || join(root, 'bin', 'winws2-asinvoker.exe');
+  const engine = resolve(process.env.ZAPRET_TEST_ENGINE || join(root, 'bin', 'winws2-asinvoker.exe'));
   if (existsSync(engine)) {
-    check('Engine dry-run', () => run(engine, ['--dry-run', '--wf-tcp-out=443',
+    const ready = check('Engine dry-run', () => run(engine, ['--dry-run', '--wf-tcp-out=443',
       '--lua-init=@zapret-lib.lua', '--filter-tcp=443', '--hostlist=lists/list-google.txt'],
     { cwd: join(root, 'bin'), timeout: 30000, env: { ...process.env, __COMPAT_LAYER: 'RunAsInvoker' } }));
+    if (ready && process.platform === 'win32') {
+      check('Prism WS dry-run', () => {
+        const test = 'engine::supervisor::tests::prism_ws_loads_both_modules_before_the_video_profile';
+        const output = run('cargo', [...cargoTest, '--bin', 'zapret2-supervisor', '--', '--exact', test], {
+          cwd: rustDir, env: { ...process.env, ZAPRET_TEST_ENGINE: engine },
+        });
+        if (!output.includes('test result: ok. 1 passed;')) throw new Error(`Missing test ${test}`);
+        return 'Full, Strict, GameMode';
+      });
+    }
+  } else if (process.env.ZAPRET_TEST_ENGINE) {
+    check('Engine dry-run', () => { throw new Error(`ZAPRET_TEST_ENGINE not found: ${engine}`); });
   } else {
     results.push({ name: 'Engine dry-run', status: 'SKIP', detail: 'Missing bin/winws2-asinvoker.exe' });
     write('SKIP Engine dry-run (missing bin/winws2-asinvoker.exe)');
