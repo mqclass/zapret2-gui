@@ -4,6 +4,7 @@ import { House, Layers, Globe2, Activity, Settings, SlidersHorizontal, Send } fr
 import { handleTitleMouseDown } from "../utils/windowDrag";
 import { useI18n } from "../i18n";
 import { SupervisorState, SplitTunnelMode } from "../types";
+import { EngineUptime } from './EngineUptime';
 
 export const NAV_ORDER = ["dashboard", "presets", "dns", "telegram", "diagnostics", "settings"] as const;
 export type NavTab = typeof NAV_ORDER[number];
@@ -16,19 +17,10 @@ interface SidebarProps {
   isElevated: boolean;
   expertMode: boolean;
   onExpertModeChange: (expert: boolean) => void;
-  uptimeSecs?: number;
-}
-
-function formatClock(secs: number): string {
-  const h = Math.floor(secs / 3600);
-  const m = Math.floor((secs % 3600) / 60);
-  const s = secs % 60;
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
 }
 
 export const Sidebar: React.FC<SidebarProps> = React.memo(
-  ({ activeTab, onTabChange, state, splitTunnelMode, expertMode, onExpertModeChange, uptimeSecs = 0 }) => {
+  ({ activeTab, onTabChange, state, splitTunnelMode, expertMode, onExpertModeChange }) => {
     const { t } = useI18n();
     const isRunning = state === "running";
     const isBusy = state === "starting" || state === "stopping";
@@ -130,12 +122,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
             </div>
             <div className="mt-1.5 pl-[14px] flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.06em] text-ink4">
               <span>{modeText}</span>
-              {isRunning && uptimeSecs > 0 && (
-                <>
-                  <span>·</span>
-                  <span className="text-ink4 normal-case">{formatClock(uptimeSecs)}</span>
-                </>
-              )}
+              {isRunning && <EngineUptime variant="sidebar" />}
             </div>
           </button>
 

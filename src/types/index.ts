@@ -84,6 +84,10 @@ export interface SupervisorStatus {
   split_tunnel_applied_mode?: string | null;
 }
 
+/** Fields consumed by the shell. Uptime has its own narrow subscription. */
+export type EngineViewStatus = Pick<SupervisorStatus, 'state' | 'pid' | 'active_strategy' |
+  'active_custom_args' | 'last_engine_error' | 'split_tunnel_applied_mode'>;
+
 export interface TelegramRoutes {
   workers: string[];
   media: 'inherit' | 'direct' | 'worker';

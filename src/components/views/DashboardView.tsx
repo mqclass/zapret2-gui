@@ -12,7 +12,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import {
-  SupervisorStatus,
+  EngineViewStatus,
   LogEntry,
   DiagnosticsReport,
   LuaStrategy,
@@ -21,6 +21,7 @@ import {
 } from "../../types";
 import { useI18n } from "../../i18n";
 import { HorizonScene } from '../HorizonScene';
+import { EngineUptime } from '../EngineUptime';
 import './dashboard.css';
 import { useAutoTune } from "../AutoTuneModal";
 import { AppSplitModal } from "../AppSplitModal";
@@ -33,7 +34,7 @@ interface DashboardViewProps {
   expertLayout?: Layout;
   onLayoutChange: (layout: Layout) => void;
   logs?: LogEntry[];
-  status: SupervisorStatus;
+  status: EngineViewStatus;
   diagnostics: DiagnosticsReport;
   history: ProbeHistory;
   strategies: LuaStrategy[];
@@ -104,16 +105,6 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
 
     const activeStrat = strategies.find((s) => s.id === status.active_strategy);
     const selectedStrat = strategies.find((s) => s.id === selectedStrategyId);
-
-    const formatUptime = (secs: number) => {
-      const hrs = Math.floor(secs / 3600);
-      const mins = Math.floor((secs % 3600) / 60);
-      const s = secs % 60;
-      const { uptimeH: h, uptimeM: m, uptimeS: sec } = t.dashboard;
-      if (hrs > 0) return `${hrs}${h} ${mins}${m} ${s}${sec}`;
-      if (mins > 0) return `${mins}${m} ${s}${sec}`;
-      return `${s}${sec}`;
-    };
 
     // --- Simple view: auto-tune, wizard custom goal, app-split summary ---
 
@@ -321,9 +312,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
               <div className="dawn-status font-mono">
                 <span className={isTransitioning ? 'animate-pulse' : ''}/>
                 {status.state === 'error' ? t.status.error : statusWord}
-                {isRunning && status.uptime_secs > 0 && (
-                  <span className="text-ink3 normal-case tracking-normal">{formatUptime(status.uptime_secs)}</span>
-                )}
+                {isRunning && <EngineUptime variant="simple" />}
               </div>
               <h1 aria-live="polite"><span key={heroHeadline}>{heroHeadline}</span></h1>
               <p>{isRunning ? t.dashboard.simpleOnText : heroTransitionText ?? t.dashboard.simpleOffText}</p>
@@ -440,7 +429,6 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
         headline={heroHeadline}
         strategy={current}
         strategyName={displayStratName}
-        uptime={formatUptime(status.uptime_secs)}
         mode={splitTunnelMode}
         watchdog={watchdogOn}
         interval={watchdogIntervalMinutes}

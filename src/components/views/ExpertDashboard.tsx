@@ -6,7 +6,8 @@ import {
 import { ServiceCards } from '../ServiceCards';
 import type { ProbeHistory } from '../../utils/probeHistory';
 import { useI18n } from '../../i18n';
-import type { DiagnosticsReport, LogEntry, LuaStrategy, SplitTunnelMode, SupervisorStatus } from '../../types';
+import type { DiagnosticsReport, EngineViewStatus, LogEntry, LuaStrategy, SplitTunnelMode } from '../../types';
+import { EngineUptime } from '../EngineUptime';
 import { LayoutEditor, type Layout, type Section } from '../ExpertLayout';
 import { HorizonScene } from '../HorizonScene';
 import { ExpertJump } from '../ExpertNav';
@@ -19,11 +20,10 @@ import './expert.css';
 interface ExpertProps {
   layout: Layout;
   onLayoutChange: (layout: Layout) => void;
-  status: SupervisorStatus;
+  status: EngineViewStatus;
   headline: string;
   strategy: LuaStrategy | undefined;
   strategyName: string;
-  uptime: string;
   mode: SplitTunnelMode;
   watchdog: boolean;
   interval: number;
@@ -48,7 +48,7 @@ function TransportPanel() {
   </section>;
 }
 
-export default function ExpertDashboard({ status, headline, strategy, strategyName, uptime, mode, watchdog,
+export default function ExpertDashboard({ status, headline, strategy, strategyName, mode, watchdog,
   interval, logs, onToggle, onNavigate, diagnostics, history, onRefresh, refreshing, layout, onLayoutChange }: ExpertProps) {
   const { t } = useI18n();
   const openTelegram = React.useCallback(() => onNavigate('telegram'), [onNavigate]);
@@ -99,7 +99,7 @@ export default function ExpertDashboard({ status, headline, strategy, strategyNa
             <Layers size={14} className="shrink-0 text-sun2"/><span className="truncate">{strategyName}</span><ArrowUpRight size={14} className="shrink-0 text-ink4"/>
           </button>
           <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 font-mono text-[10px] text-ink3">
-            <span>{t.status.uptime} · {running ? uptime : '—'}</span><span>PID · {running ? status.pid ?? '—' : '—'}</span>
+            <span>{t.status.uptime} · {running ? <EngineUptime variant="expert" /> : '—'}</span><span>PID · {running ? status.pid ?? '—' : '—'}</span>
           </div>
         </div>
       </div>

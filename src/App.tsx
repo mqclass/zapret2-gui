@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { AnimatePresence, motion, MotionConfig } from "framer-motion";
 import {
   SupervisorStatus,
+  EngineViewStatus,
   EngineSnapshot,
   DiagnosticsReport,
   LuaStrategy,
@@ -21,6 +22,7 @@ import {
   SidecarStatusView,
 } from "./types";
 import { Sidebar, NavTab, NAV_ORDER } from "./components/Sidebar";
+import { createEngineUptime, UptimeContext } from './components/EngineUptime';
 import { ThemeContext, ThemeId, applyTheme, readStoredTheme } from "./utils/theme";
 import { useUiScale, uiScaleStyle } from "./utils/uiScale";
 import { acceptReport, defaultTargets, targets, type Target, type ProbeSnapshot } from './utils/probeHistory';
@@ -141,14 +143,12 @@ const AppContent: React.FC = () => {
   // in zapret2-svc). Defaults to true so the gate behaves as before
   // until the first status poll answers.
   const [adminGateApplicable, setAdminGateApplicable] = useState<boolean>(true);
-  const [status, setStatus] = useState<SupervisorStatus>({
+  const [uptime] = useState(createEngineUptime);
+  const statusRevision = useRef(0);
+  const [status, setStatus] = useState<EngineViewStatus>({
     state: "stopped",
     pid: null,
     active_strategy: null,
-    active_transport: null,
-    binary_path: null,
-    uptime_secs: 0,
-    total_logs_buffered: 0,
     last_engine_error: null,
   });
 
@@ -676,10 +676,7 @@ const AppContent: React.FC = () => {
     (activeTab === 'dashboard' && expertMode && !expertLayout.hidden.includes('logs'));
   const logsVisible = useRef(showLogs);
 
-  // Re-entrancy guard for engine start/stop: the backend start is slow
-  // (svc attach up to ~10s) and the heartbeat must not re-enable the
-  // buttons mid-flight (see heartbeat merge below). A ref (not state)
-  // because handleStart's closure would read stale state.
+  // A slow attach must not let a heartbeat re-enable the controls mid-command.
   const engineTransitionRef = useRef(false);
 
   // Monotonic client-side ids for stable React keys (backend entries have none).
@@ -759,21 +756,42 @@ const AppContent: React.FC = () => {
   useEffect(() => {
     let disposed = false;
     let flushTimer: number | undefined;
+    // Avoid dispatching a shell update at all when only the clocks or the
+    // backend log count changed. Commands and events invalidate this snapshot
+    // even when the next heartbeat returns to the same state as the last one.
+    let applied: { revision: number; status: EngineViewStatus } | undefined;
+    let privileges: { is_elevated: boolean; admin_gate_applicable: boolean } | undefined;
+    const acceptPrivileges = ({ is_elevated, admin_gate_applicable }: NonNullable<typeof privileges>) => {
+      if (privileges?.is_elevated !== is_elevated) setIsElevated(is_elevated);
+      if (privileges?.admin_gate_applicable !== admin_gate_applicable) setAdminGateApplicable(admin_gate_applicable);
+      privileges = { is_elevated, admin_gate_applicable };
+    };
+    const acceptStatus = (next: SupervisorStatus) => {
+      const { state, pid, active_strategy, active_custom_args, last_engine_error, split_tunnel_applied_mode } = next;
+      uptime.publish(state === 'running' ? next.uptime_secs : 0);
+      const prev = applied?.revision === statusRevision.current ? applied.status : undefined;
+      if (prev && prev.state === state && prev.pid === pid && prev.active_strategy === active_strategy &&
+        prev.active_custom_args === active_custom_args && prev.last_engine_error === last_engine_error &&
+        prev.split_tunnel_applied_mode === split_tunnel_applied_mode) return;
+      const status = { state, pid, active_strategy, active_custom_args, last_engine_error, split_tunnel_applied_mode };
+      applied = { revision: statusRevision.current, status };
+      setStatus(status);
+    };
     // The 1.6.0 service still sends the old voice API result under the same
     // wire key. Let the GUI's visible_report supply a consistent set instead.
     const unlistenProbesPromise = listen<DiagnosticsReport>("probe-update", (event) => {
       if (disposed || event.payload.discord_voice?.target !== 'Discord CDN') return;
       setDiagnostics(event.payload);
     });
+    const initialRevision = statusRevision.current;
     invoke<SystemStatusResponse>("get_system_status")
       .then((res) => {
         if (disposed) return;
-        setIsElevated(res.is_elevated);
-        setAdminGateApplicable(res.admin_gate_applicable);
-        setStatus(res.supervisor);
+        if (!privileges) acceptPrivileges(res);
         setConflicts(res.conflicts || []);
-        if (res.diagnostics) {
-          setDiagnostics(res.diagnostics);
+        if (!applied && initialRevision === statusRevision.current && !engineTransitionRef.current) {
+          acceptStatus(res.supervisor);
+          if (res.diagnostics) setDiagnostics(res.diagnostics);
         }
       })
       .catch((err) => {
@@ -886,6 +904,8 @@ const AppContent: React.FC = () => {
     // 5. Listen for supervisor state transitions
     const unlistenStatePromise = listen<SupervisorState>("state-changed", (event) => {
       if (disposed) return;
+      statusRevision.current++;
+      if (event.payload !== 'running') uptime.publish(0);
       setStatus(prev => prev.state === event.payload ? prev : { ...prev, state: event.payload });
       if (event.payload === 'running' || event.payload === 'stopped') {
         scheduleRefresh();
@@ -906,25 +926,14 @@ const AppContent: React.FC = () => {
     // Conflict scanning is expensive (full process enumeration) — poll it rarely.
     let polling = false;
     const pollStatus = () => {
-      if (document.hidden || polling || disposed) return;
+      if (document.hidden || polling || disposed || engineTransitionRef.current) return;
       polling = true;
+      const revision = statusRevision.current;
       invoke<SupervisorStatusResponse>("get_supervisor_status")
         .then((res) => {
-          if (disposed) return;
-          setIsElevated(res.is_elevated);
-          setAdminGateApplicable(res.admin_gate_applicable);
-          setStatus((prev) => {
-            // Never let a slow poll clobber an in-flight start: while svc
-            // attach is underway the backend still reports "stopped", which
-            // would re-enable the start buttons mid-start. (Stopping has no
-            // such slow window, so only "starting" is guarded.)
-            if (engineTransitionRef.current && prev.state === "starting" && res.supervisor.state === "stopped") {
-              return prev;
-            }
-            const next = res.supervisor;
-            const keys = Object.keys(next) as (keyof typeof next)[];
-            return keys.length === Object.keys(prev).length && keys.every(key => prev[key] === next[key]) ? prev : next;
-          });
+          if (disposed || document.hidden || revision !== statusRevision.current) return;
+          acceptPrivileges(res);
+          acceptStatus(res.supervisor);
         })
         .catch(() => {})
         .finally(() => { polling = false; });
@@ -973,7 +982,7 @@ const AppContent: React.FC = () => {
       unlistenProbesPromise.then((unlisten) => unlisten());
       unlistenClearPromise.then((unlisten) => unlisten());
     };
-  }, [assignLogIds, flushLogs, scheduleRefresh]);
+  }, [assignLogIds, flushLogs, scheduleRefresh, uptime]);
 
   // Auto-dismiss alerts after timeout
   useEffect(() => {
@@ -993,6 +1002,8 @@ const AppContent: React.FC = () => {
   const handleStart = useCallback(async (customArgs?: string[]) => {
     if (engineTransitionRef.current) return;
     engineTransitionRef.current = true;
+    statusRevision.current++;
+    uptime.publish(0);
     setErrorAlert(null);
     setSuccessAlert(null);
     setStatus((prev) => ({ ...prev, state: "starting" }));
@@ -1020,11 +1031,13 @@ const AppContent: React.FC = () => {
     } finally {
       engineTransitionRef.current = false;
     }
-  }, [selectedStrategyId, scheduleRefresh, strategies, t]);
+  }, [selectedStrategyId, scheduleRefresh, strategies, t, uptime]);
 
   const handleStartStrategy = useCallback(async (strategyId: string, opts?: { silent?: boolean; expected?: EngineSnapshot }) => {
     if (engineTransitionRef.current) return;
     engineTransitionRef.current = true;
+    statusRevision.current++;
+    if (!opts?.expected) uptime.publish(0);
     if (!opts?.expected) setSelectedStrategyId(strategyId);
     setErrorAlert(null);
     setSuccessAlert(null);
@@ -1060,7 +1073,7 @@ const AppContent: React.FC = () => {
     } finally {
       engineTransitionRef.current = false;
     }
-  }, [scheduleRefresh, strategies, t]);
+  }, [scheduleRefresh, strategies, t, uptime]);
 
   // The palette's own auto-tune instance — the same cycle the
   // dashboard and diagnostics buttons run, with pre-check errors
@@ -1074,6 +1087,7 @@ const AppContent: React.FC = () => {
   // closures would re-render it and re-subscribe its Esc listener
   // on every App render).
   const handleClosePalette = useCallback(() => setPaletteOpen(false), []);
+  const handleOpenPalette = useCallback(() => setPaletteOpen(true), []);
   const handleStartFromPalette = useCallback(() => handleStart(), [handleStart]);
   const handleToggleExpertFromPalette = useCallback(
     () => handleExpertModeChange(!expertMode),
@@ -1092,6 +1106,8 @@ const AppContent: React.FC = () => {
   const handleStop = useCallback(async () => {
     if (engineTransitionRef.current) return;
     engineTransitionRef.current = true;
+    statusRevision.current++;
+    uptime.publish(0);
     setErrorAlert(null);
     setSuccessAlert(null);
     setStatus((prev) => ({ ...prev, state: "stopping" }));
@@ -1106,7 +1122,7 @@ const AppContent: React.FC = () => {
     } finally {
       engineTransitionRef.current = false;
     }
-  }, [scheduleRefresh, t]);
+  }, [scheduleRefresh, t, uptime]);
 
   // Auto-hostlist toggle: the setting shapes the engine's argument
   // list, so it only takes effect at engine start. When the engine
@@ -1345,6 +1361,7 @@ const AppContent: React.FC = () => {
 
   return (
     <ThemeContext.Provider value={themeCtx}>
+    <UptimeContext.Provider value={uptime}>
     <div
       data-engine={status.state === "running" ? "on" : "off"}
       style={uiScaleStyle(uiScale)}
@@ -1359,7 +1376,6 @@ const AppContent: React.FC = () => {
         isElevated={isElevated}
         expertMode={expertMode}
         onExpertModeChange={handleExpertModeChange}
-        uptimeSecs={status.uptime_secs}
       />
 
       {/* Main Content Area — floating panel */}
@@ -1376,7 +1392,7 @@ const AppContent: React.FC = () => {
             onKillStray={handleKillStray}
             isStrayCleaning={isStrayCleaning}
             onNavigateTab={setActiveTab}
-            onOpenPalette={() => setPaletteOpen(true)}
+            onOpenPalette={handleOpenPalette}
           />
         </div>
 
@@ -1695,6 +1711,7 @@ engineDebug={engineDebug}
       />
       {paletteAutoTune.autoTuneModal}
     </div>
+    </UptimeContext.Provider>
     </ThemeContext.Provider>
   );
 };
