@@ -121,6 +121,7 @@ async function simulateProbe(id: string, screenOnly: boolean, reuseRunning: bool
     engine_running: sameRun, engine_pid: sameRun ? pid : null,
     error: sameRun ? null : 'Демо • Состояние изменилось',
     youtube_status: sameRun ? 'operational' : 'blocked', youtube_ms: sameRun ? latency : null,
+    discord_status: sameRun ? 'operational' : 'blocked', discord_ms: sameRun ? latency + 3 : null,
   };
   if (screenOnly) return screen;
   const discordOk = index % 3 !== 0;

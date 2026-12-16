@@ -101,10 +101,8 @@ const AUTO_TUNE_EARLY_CONFIRM_LIMIT = 3;
 
 // Screen-phase ranking: a transliteration of the canonical ordering in
 // Rust (probes.rs: screen_status_rank / compare_screen_results /
-// select_finalists), kept in sync by comment — the loop runs here, so
-// the comparator must live here too. Reachable YouTube first, lower
-// latency breaks ties; a screen is viable only when the engine really
-// ran and YouTube was reachable through it.
+// select_finalists). Either service may qualify a candidate; providers
+// can restrict YouTube and Discord independently.
 function screenStatusRank(status: ProbeStatus): number {
   switch (status) {
     case "operational":
@@ -117,9 +115,15 @@ function screenStatusRank(status: ProbeStatus): number {
 }
 
 function compareScreenResults(a: StrategyScreenResult, b: StrategyScreenResult): number {
+  const rank = (result: StrategyScreenResult) => screenStatusRank(result.youtube_status) + screenStatusRank(result.discord_status);
+  const latency = (result: StrategyScreenResult) => {
+    const values = [[result.youtube_status, result.youtube_ms], [result.discord_status, result.discord_ms]]
+      .filter(([status, ms]) => screenStatusRank(status as ProbeStatus) < 2 && typeof ms === 'number')
+      .map(([, ms]) => ms as number);
+    return values.length ? Math.floor(values.reduce((sum, ms) => sum + ms, 0) / values.length) : Number.MAX_SAFE_INTEGER;
+  };
   return (
-    screenStatusRank(a.youtube_status) - screenStatusRank(b.youtube_status) ||
-    (a.youtube_ms ?? Number.MAX_SAFE_INTEGER) - (b.youtube_ms ?? Number.MAX_SAFE_INTEGER)
+    rank(a) - rank(b) || latency(a) - latency(b)
   );
 }
 
@@ -130,7 +134,7 @@ function measured(result: StrategyScreenResult): boolean {
 function isViableScreen(r: StrategyScreenResult): boolean {
   return (
     measured(r) &&
-    (r.youtube_status === "operational" || r.youtube_status === "degraded")
+    [r.youtube_status, r.discord_status].some(status => status === 'operational' || status === 'degraded')
   );
 }
 
@@ -360,7 +364,7 @@ export function useAutoTune({
       }
     };
     try {
-      // Screen YouTube first. Quick mode may confirm an early candidate
+      // Screen both services. Quick mode may confirm an early candidate
       // immediately; otherwise, rank the complete pool for phase 2.
       for (let i = 0; i < candidates.length; i++) {
         if (!await canContinue()) {
@@ -420,6 +424,8 @@ export function useAutoTune({
             strategy_name: id,
             youtube_status: "blocked",
             youtube_ms: null,
+            discord_status: 'blocked',
+            discord_ms: null,
             engine_running: false,
             error: formatErrorMessage(err),
           });
@@ -610,8 +616,9 @@ export function useAutoTune({
                     <div key={res.strategy_id} className="rounded-panel border border-raise bg-cardin/40 p-3 text-xs">
                       <div className="font-semibold text-ink">{res.strategy_name}</div>
                       {measured(res) ? (
-                        <div className="mt-1.5 flex items-center gap-1 text-ink4">
-                          YouTube <ProbeStatusBadge status={res.youtube_status} />
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-ink4">
+                          <span className="flex items-center gap-1">YouTube <ProbeStatusBadge status={res.youtube_status} /></span>
+                          <span className="flex items-center gap-1">Discord <ProbeStatusBadge status={res.discord_status} /></span>
                         </div>
                       ) : <p className="mt-1.5 text-[11px] text-rose-400">{res.error || t.diagnostics.autoTuneEngineFailed}</p>}
                     </div>

@@ -11,6 +11,15 @@ const compile = path => ts.transpileModule(read(path), {
 }).outputText;
 const errorCode = compile('src/utils/error.ts');
 const cycleCode = compile('src/utils/watchdog.ts');
+// Exercise the actual modal's pure screening rules, without loading React.
+const screenSource = ts.createSourceFile('AutoTuneModal.tsx', read('src/components/AutoTuneModal.tsx'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const screenFunctions = ['screenStatusRank', 'compareScreenResults', 'measured', 'isViableScreen', 'selectFinalists'];
+const screenDeclarations = screenSource.statements.filter(node => ts.isFunctionDeclaration(node) && screenFunctions.includes(node.name?.text));
+assert.equal(screenDeclarations.length, screenFunctions.length);
+const screenModule = { exports: {} };
+vm.runInNewContext(ts.transpileModule(screenDeclarations.map(node => node.getText(screenSource)).join('\n') + '\nexports.selectFinalists = selectFinalists;', {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText, { exports: screenModule.exports, AUTO_TUNE_FINALIST_LIMIT: 8 });
 
 function fixture({ outcomes = {}, installed = ['a', 'current', 'b'], onProbe, onList, networkError } = {}) {
   let state = {
@@ -160,5 +169,27 @@ for (const networkError of ['NETWORK_CHANGED', 'NETWORK_CONFIGURATION_CHANGED', 
     assert.equal(f.snapshot().active_strategy, 'current');
   });
 }
+
+await check('screening retains Discord when YouTube is unavailable, and the reverse', async () => {
+  const screen = (id, youtube, discord, ytMs, discordMs) => ({
+    strategy_id: id, engine_running: true, error: null,
+    youtube_status: youtube, discord_status: discord, youtube_ms: ytMs, discord_ms: discordMs,
+  });
+  const candidates = [
+    screen('youtube-only', 'operational', 'blocked', 80, 1),
+    screen('offline', 'blocked', 'blocked', 1, 1),
+    screen('discord-only', 'blocked', 'operational', 1, 40),
+    screen('both', 'operational', 'operational', 300, 300),
+  ];
+  const finalists = screenModule.exports.selectFinalists(candidates);
+  assert.deepEqual(Array.from(finalists, result => result.strategy_id), ['both', 'discord-only', 'youtube-only']);
+  const failed = [
+    { ...candidates[2], engine_running: false },
+    { ...candidates[2], error: 'probe failed' },
+    screen('not-measured', 'checking', 'checking', null, null),
+  ];
+  assert.equal(screenModule.exports.selectFinalists(failed).length, 0);
+  assert.equal(screenModule.exports.selectFinalists(Array.from({ length: 20 }, (_, i) => ({ ...candidates[2], strategy_id: String(i) }))).length, 8);
+});
 
 console.log(`${checked} auto-tune checks passed`);

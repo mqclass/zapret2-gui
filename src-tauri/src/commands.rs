@@ -801,11 +801,11 @@ pub async fn probe_strategy(
     })
 }
 
-/// Screens one strategy for real, YouTube only: phase 1 of the
+/// Screens one strategy for real, YouTube Web and Discord Gateway: phase 1 of the
 /// two-phase auto-tune. Same engine discipline as probe_strategy
 /// (start, wait for Running, 1s settle, Running-at-both-ends check) —
 /// only the probe set is smaller, so a screen pass is cheaper than a
-/// full probe. Discord and its CDN are not measured here. Finalists get the
+/// full probe. Video transfer and Discord CDN are not measured here. Finalists get the
 /// full probe_strategy in phase 2. Same unknown-id and start-failure
 /// rules as probe_strategy.
 #[tauri::command]
@@ -837,7 +837,7 @@ pub async fn probe_strategy_screen(
         Err(e) => return Ok(screen_error_result(&strategy_id, &strategy_name, &e)),
     };
 
-    let yt = diag.probe_youtube().await;
+    let (yt, discord) = tokio::join!(diag.probe_youtube(), diag.probe_discord());
 
     if let Err(e) = probe_engine_state(&backend, &strategy_id, running).await {
         return Ok(screen_error_result(&strategy_id, &strategy_name, &e));
@@ -854,6 +854,8 @@ pub async fn probe_strategy_screen(
         strategy_name,
         youtube_status: yt.status,
         youtube_ms: yt.latency_ms,
+        discord_status: discord.status,
+        discord_ms: discord.latency_ms,
         engine_running: true,
         error: None,
     })
@@ -995,6 +997,8 @@ fn screen_error_result(
         strategy_name: strategy_name.to_string(),
         youtube_status: ProbeStatus::Blocked,
         youtube_ms: None,
+        discord_status: ProbeStatus::Blocked,
+        discord_ms: None,
         engine_running: false,
         error: Some(error.to_string()),
     }

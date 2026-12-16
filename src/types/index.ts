@@ -46,15 +46,16 @@ export interface StrategyProbeResult {
   error: string | null;
 }
 
-/** YouTube-only screen result: phase 1 of the two-phase auto-tune.
- *  Discord/voice were NOT measured here; finalists get the full
- *  StrategyProbeResult in phase 2. */
+/** Light YouTube Web and Discord Gateway checks. Video transfer and CDN
+ *  checks are deferred to the full StrategyProbeResult in phase 2. */
 export interface StrategyScreenResult {
   strategy_id: string;
   engine_pid: number | null;
   strategy_name: string;
   youtube_status: ProbeStatus;
   youtube_ms: number | null;
+  discord_status: ProbeStatus;
+  discord_ms: number | null;
   engine_running: boolean;
   error: string | null;
 }

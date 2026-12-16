@@ -216,12 +216,8 @@ pub struct StrategyProbeResult {
     pub error: Option<String>,
 }
 
-/// Lightweight YouTube-only screen result: phase 1 of the two-phase
-/// auto-tune. Same engine discipline as StrategyProbeResult (the engine
-/// was really started on this strategy and the result carries whether it
-/// stayed Running), but only YouTube was measured, so a screen pass is
-/// cheaper than a full probe. Discord/voice are NOT measured here and
-/// must never be inferred from this result.
+/// Light YouTube Web and Discord Gateway checks. Video body transfer and
+/// Discord CDN are deferred to the full probe; voice is not measured here.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StrategyScreenResult {
     pub strategy_id: String,
@@ -230,6 +226,8 @@ pub struct StrategyScreenResult {
     pub strategy_name: String,
     pub youtube_status: ProbeStatus,
     pub youtube_ms: Option<u64>,
+    pub discord_status: ProbeStatus,
+    pub discord_ms: Option<u64>,
     /// False when the engine never reached Running for this strategy.
     pub engine_running: bool,
     /// Set when the strategy could not be screened at all (unknown id,
@@ -239,23 +237,35 @@ pub struct StrategyScreenResult {
 }
 
 impl StrategyScreenResult {
-    /// Viable for the finals: the engine really ran, nothing failed, and
-    /// YouTube was reachable (operational or degraded) through it. A
-    /// blocked YouTube means the strategy does not help the main pain
-    /// point, however well Discord might do.
+    /// Either service can justify a full check: their availability can differ
+    /// on the same provider. The engine must have stayed running throughout.
     pub fn is_viable(&self) -> bool {
         self.engine_running
             && self.error.is_none()
-            && matches!(
-                self.youtube_status,
-                ProbeStatus::Operational | ProbeStatus::Degraded
-            )
+            && [self.youtube_status, self.discord_status]
+                .iter()
+                .any(|status| matches!(status, ProbeStatus::Operational | ProbeStatus::Degraded))
+    }
+
+    fn latency(&self) -> u64 {
+        let values: Vec<_> = [
+            (self.youtube_status, self.youtube_ms),
+            (self.discord_status, self.discord_ms),
+        ]
+        .into_iter()
+        .filter(|(status, _)| screen_status_rank(*status) < 2)
+        .filter_map(|(_, ms)| ms)
+        .collect();
+        if values.is_empty() {
+            u64::MAX
+        } else {
+            (values.iter().map(|&n| n as u128).sum::<u128>() / values.len() as u128) as u64
+        }
     }
 }
 
-/// Screen-phase rank: reachable YouTube first, lower latency breaks
-/// ties. Blocked/Checking sort last — they are never finalists, but the
-/// order stays total so the ranking is stable and testable.
+/// Combined status rank, then mean latency of reachable services. Neither
+/// service can exclude a candidate solely because the other is unavailable.
 ///
 /// Canonical ordering, mirrored by the frontend auto-tune loop
 /// (AutoTuneModal.tsx): the loop runs in the frontend, so Rust cannot
@@ -272,13 +282,12 @@ pub fn screen_status_rank(status: ProbeStatus) -> u8 {
 
 #[allow(dead_code)]
 pub fn compare_screen_results(a: &StrategyScreenResult, b: &StrategyScreenResult) -> Ordering {
-    screen_status_rank(a.youtube_status)
-        .cmp(&screen_status_rank(b.youtube_status))
-        .then_with(|| {
-            a.youtube_ms
-                .unwrap_or(u64::MAX)
-                .cmp(&b.youtube_ms.unwrap_or(u64::MAX))
-        })
+    let rank = |r: &StrategyScreenResult| {
+        screen_status_rank(r.youtube_status) + screen_status_rank(r.discord_status)
+    };
+    rank(a)
+        .cmp(&rank(b))
+        .then_with(|| a.latency().cmp(&b.latency()))
 }
 
 /// Finalists for phase 2: viable screens only, best first, capped at
@@ -1361,6 +1370,8 @@ mod tests {
             strategy_name: id.to_string(),
             youtube_status: status,
             youtube_ms: ms,
+            discord_status: ProbeStatus::Blocked,
+            discord_ms: None,
             engine_running: true,
             error: None,
         }
@@ -1376,6 +1387,8 @@ mod tests {
         assert_eq!(v["strategy_name"], "yt4k");
         assert_eq!(v["youtube_status"], "operational");
         assert_eq!(v["youtube_ms"], 84);
+        assert_eq!(v["discord_status"], "blocked");
+        assert!(v["discord_ms"].is_null());
         assert_eq!(v["engine_running"], true);
         assert_eq!(v["engine_pid"], 42);
         assert!(v["error"].is_null());
@@ -1441,7 +1454,7 @@ mod tests {
     }
 
     #[test]
-    fn test_screen_viability_needs_engine_and_reachable_youtube() {
+    fn test_screen_viability_needs_engine_and_either_reachable_service() {
         assert!(screen("ok", ProbeStatus::Operational, Some(90)).is_viable());
         assert!(screen("ok", ProbeStatus::Degraded, Some(90)).is_viable());
         assert!(!screen("ok", ProbeStatus::Blocked, None).is_viable());
@@ -1456,6 +1469,24 @@ mod tests {
             ..screen("ok", ProbeStatus::Operational, Some(90))
         }
         .is_viable());
+    }
+
+    #[test]
+    fn independent_service_failures_do_not_discard_useful_strategies() {
+        let discord = StrategyScreenResult {
+            discord_status: ProbeStatus::Operational, discord_ms: Some(40),
+            ..screen("discord-only", ProbeStatus::Blocked, Some(1))
+        };
+        let both = StrategyScreenResult {
+            discord_status: ProbeStatus::Operational, discord_ms: Some(300),
+            ..screen("both", ProbeStatus::Operational, Some(300))
+        };
+        let youtube = screen("youtube-only", ProbeStatus::Operational, Some(80));
+        let input = vec![youtube, screen("no-connection", ProbeStatus::Blocked, None), discord, both];
+        let result = select_finalists(&input, 8);
+        assert_eq!(result.iter().map(|r| r.strategy_id.as_str()).collect::<Vec<_>>(),
+            vec!["both", "discord-only", "youtube-only"]);
+        assert_eq!(result[1].latency(), 40, "unavailable service latency must not win the tie");
     }
 
     #[test]
