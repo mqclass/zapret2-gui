@@ -289,6 +289,12 @@ export interface Translations {
     autoTuneScreening: string;
     autoTuneFinal: string;
     autoTuneFastMode: string;
+    autoTuneGoalLabel: string;
+    autoTuneGoalYoutube: string;
+    autoTuneGoalDiscord: string;
+    autoTuneGoalAll: string;
+    autoTuneScope: string;
+    autoTunePartial: string;
     autoTuneCancel: string;
     autoTuneWinner: string;
     autoTuneEngineFailed: string;

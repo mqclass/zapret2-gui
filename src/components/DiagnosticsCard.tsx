@@ -16,7 +16,7 @@ import { DiagnosticsReport, ProbeMetric } from "../types";
 import { NavTab } from "./Sidebar";
 import { useI18n } from "../i18n";
 import { formatErrorMessage } from "../utils/error";
-import { useAutoTune } from "./AutoTuneModal";
+import { AUTO_TUNE_DEFAULT_GOAL, AutoTuneGoalSelect, useAutoTune, type AutoTuneGoal } from "./AutoTuneModal";
 import { ProbeStatusBadge } from "./ProbeStatusBadge";
 
 // The candidate list moved to AutoTuneModal.tsx with the cycle itself;
@@ -46,11 +46,13 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
 
     // Visible error for user-initiated actions (previously only console.error)
     const [actionError, setActionError] = useState<string | null>(null);
+    const [autoTuneGoal, setAutoTuneGoal] = useState<AutoTuneGoal>(AUTO_TUNE_DEFAULT_GOAL);
 
     // Auto-tune cycle + results modal: shared with the dashboard via
     // useAutoTune; this card only hosts the header button and the
     // action-error banner the cycle reports into.
     const { isAutoTuning, startAutoTune, autoTuneModal } = useAutoTune({
+      goal: autoTuneGoal,
       onSelectAndStartStrategy,
       onNavigateTab,
       onError: setActionError,
@@ -112,19 +114,22 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={startAutoTune}
-              disabled={isAutoTuning}
-              className="flex items-center gap-1.5 rounded-control border border-accent-line bg-accent-wash px-2.5 py-1 text-xs font-semibold text-accent-soft hover:bg-accent-fill/20 hover:text-ink transition-all cursor-pointer shadow-sm shadow-accent/10 disabled:opacity-50"
-            >
-              {isAutoTuning ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Sparkles className="h-3.5 w-3.5 text-accent" />
-              )}
-              <span>{isAutoTuning ? t.diagnostics.autoTuneRunning : t.dashboard.autoTuneBtn}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <AutoTuneGoalSelect value={autoTuneGoal} onChange={setAutoTuneGoal} disabled={isAutoTuning} />
+              <button
+                type="button"
+                onClick={startAutoTune}
+                disabled={isAutoTuning}
+                className="flex items-center gap-1.5 rounded-control border border-accent-line bg-accent-wash px-2.5 py-1 text-xs font-semibold text-accent-soft hover:bg-accent-fill/20 hover:text-ink transition-all cursor-pointer shadow-sm shadow-accent/10 disabled:opacity-50"
+              >
+                {isAutoTuning ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5 text-accent" />
+                )}
+                <span>{isAutoTuning ? t.diagnostics.autoTuneRunning : t.dashboard.autoTuneBtn}</span>
+              </button>
+            </div>
           </div>
 
           <ServiceCards diagnostics={report} refreshing={isRefreshing}/>
@@ -155,19 +160,22 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={startAutoTune}
-            disabled={isAutoTuning}
-            className="flex items-center gap-1.5 rounded-control border border-accent-line bg-accent-wash px-2.5 py-1 text-xs font-semibold text-accent-soft hover:bg-accent-fill/20 hover:text-ink transition-all cursor-pointer shadow-sm shadow-accent/10 disabled:opacity-50"
-          >
-            {isAutoTuning ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Sparkles className="h-3.5 w-3.5 text-accent" />
-            )}
-            <span>{isAutoTuning ? t.diagnostics.autoTuneRunning : t.diagnostics.autoTuneBtn}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <AutoTuneGoalSelect value={autoTuneGoal} onChange={setAutoTuneGoal} disabled={isAutoTuning} />
+            <button
+              type="button"
+              onClick={startAutoTune}
+              disabled={isAutoTuning}
+              className="flex items-center gap-1.5 rounded-control border border-accent-line bg-accent-wash px-2.5 py-1 text-xs font-semibold text-accent-soft hover:bg-accent-fill/20 hover:text-ink transition-all cursor-pointer shadow-sm shadow-accent/10 disabled:opacity-50"
+            >
+              {isAutoTuning ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5 text-accent" />
+              )}
+              <span>{isAutoTuning ? t.diagnostics.autoTuneRunning : t.diagnostics.autoTuneBtn}</span>
+            </button>
+          </div>
         </div>
 
         <ServiceCards diagnostics={report} shown={targets} detailed refreshing={isRefreshing}/>

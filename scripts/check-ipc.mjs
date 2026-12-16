@@ -15,6 +15,7 @@ function wireType(raw) {
   const generic = /^(Option|Vec)<(.+)>$/.exec(name);
   if (generic) return wireType(generic[2]) + (generic[1] === 'Option' ? '|null' : '[]');
   if (name === 'HashMap<String, TransportConfig>') return 'Record<string,TransportConfig>';
+  if (name === 'BTreeMap<String, String>') return 'Record<string,string>';
   return types[name] ?? name;
 }
 

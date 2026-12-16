@@ -22,7 +22,7 @@ import { useI18n } from "../../i18n";
 import { HorizonScene } from '../HorizonScene';
 import { EngineUptime } from '../EngineUptime';
 import './dashboard.css';
-import { useAutoTune } from "../AutoTuneModal";
+import { AUTO_TUNE_DEFAULT_GOAL, AutoTuneGoalSelect, useAutoTune, type AutoTuneGoal } from "../AutoTuneModal";
 import { NavTab } from "../Sidebar";
 
 const ExpertDashboard = React.lazy(() => import('./ExpertDashboard'));
@@ -105,6 +105,8 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
 
     // --- Simple view: auto-tune, wizard custom goal, app-split summary ---
 
+    const [autoTuneGoal, setAutoTuneGoal] = React.useState<AutoTuneGoal>(AUTO_TUNE_DEFAULT_GOAL);
+
     // The very same auto-tune cycle + modal the diagnostics tab hosts;
     // pre-check errors land in a small line under the strategy row.
     const [autoTuneError, setAutoTuneError] = React.useState<string | null>(null);
@@ -136,6 +138,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
       setDriverRepair(null);
     }, [status.last_engine_error]);
     const { isAutoTuning, startAutoTune, autoTuneModal } = useAutoTune({
+      goal: autoTuneGoal,
       onSelectAndStartStrategy: onStartStrategy,
       onNavigateTab,
       onError: setAutoTuneError,
@@ -340,6 +343,9 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
             </div>
           </section>
           {autoTuneError && <p role="alert" className="text-xs text-rose-300">{autoTuneError}</p>}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <AutoTuneGoalSelect value={autoTuneGoal} onChange={setAutoTuneGoal} disabled={isAutoTuning || isTransitioning} />
+          </div>
 
           {/* ── What to unblock ── */}
           <section>

@@ -5,6 +5,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -35,6 +36,22 @@ struct Profile {
     signature: String,
     #[serde(default)]
     verified_at: u64,
+    #[serde(default)]
+    services: BTreeMap<String, ServiceVerification>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct ServiceVerification {
+    strategy: String,
+    signature: String,
+    verified_at: u64,
+}
+
+pub struct StrategySuccess {
+    pub strategy: String,
+    pub youtube: bool,
+    // Gateway and CDN; this does not establish voice connectivity.
+    pub discord: bool,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -58,6 +75,7 @@ pub struct NetworkContext {
     pub economy: bool,
     pub label: String,
     pub preferred_strategy: Option<String>,
+    pub preferred_strategies: BTreeMap<String, String>,
     pub verified_at: Option<u64>,
 }
 
@@ -201,6 +219,28 @@ fn preferred(profile: &Profile, signature: &str, time: u64) -> Option<String> {
         .flatten()
 }
 
+fn preferred_services(profile: &Profile, signature: &str, time: u64) -> BTreeMap<String, String> {
+    let mut services: BTreeMap<String, String> = profile
+        .services
+        .iter()
+        .filter(|(goal, record)| {
+            matches!(goal.as_str(), "youtube" | "discord")
+                && record.signature == signature
+                && time >= record.verified_at
+                && time - record.verified_at < PROFILE_TTL
+        })
+        .map(|(goal, record)| (goal.clone(), record.strategy.clone()))
+        .collect();
+    if let Some(strategy) = preferred(profile, signature, time) {
+        services.insert("all".into(), strategy.clone());
+        services
+            .entry("youtube".into())
+            .or_insert_with(|| strategy.clone());
+        services.entry("discord".into()).or_insert(strategy);
+    }
+    services
+}
+
 fn economy(mode: EconomyMode, metered: Option<bool>) -> bool {
     mode == EconomyMode::On || (mode == EconomyMode::Auto && metered == Some(true))
 }
@@ -225,8 +265,10 @@ pub fn context() -> Result<NetworkContext, String> {
     let profile = id
         .as_ref()
         .and_then(|id| store.profiles.iter().find(|p| &p.id == id));
-    let preferred_strategy =
-        profile.and_then(|p| signature().ok().and_then(|s| preferred(p, &s, now())));
+    let preferred_strategies = profile
+        .and_then(|p| signature().ok().map(|s| preferred_services(p, &s, now())))
+        .unwrap_or_default();
+    let preferred_strategy = preferred_strategies.get("all").cloned();
     Ok(NetworkContext {
         id,
         kind: observed.kind.into(),
@@ -238,6 +280,7 @@ pub fn context() -> Result<NetworkContext, String> {
             .as_ref()
             .and_then(|_| profile.map(|p| p.verified_at)),
         preferred_strategy,
+        preferred_strategies,
     })
 }
 
@@ -287,7 +330,10 @@ fn verify_configuration(start: &Verification, signature: &str) -> Result<(), Str
     Ok(())
 }
 
-pub async fn finish(start: Option<Verification>, strategy: Option<String>) -> Result<(), String> {
+pub async fn finish(
+    start: Option<Verification>,
+    strategy: Option<StrategySuccess>,
+) -> Result<(), String> {
     let Some(start) = start else {
         return Ok(());
     };
@@ -308,7 +354,12 @@ pub async fn finish(start: Option<Verification>, strategy: Option<String>) -> Re
     .map_err(|_| "NETWORK_STORAGE")?
 }
 
-fn record(store: &mut Store, start: Verification, strategy: Option<String>, time: u64) -> bool {
+fn record(
+    store: &mut Store,
+    start: Verification,
+    strategy: Option<StrategySuccess>,
+    time: u64,
+) -> bool {
     // Forgetting a profile during a slow check must remain effective.
     if store.generation != start.generation {
         return false;
@@ -316,10 +367,27 @@ fn record(store: &mut Store, start: Verification, strategy: Option<String>, time
     let Some(strategy) = strategy else {
         return false;
     };
+    if !strategy.youtube && !strategy.discord {
+        return false;
+    }
     let profile = profile_mut(store, &start.id);
-    profile.strategy = Some(strategy);
-    profile.signature = start.signature;
-    profile.verified_at = time;
+    for (goal, success) in [("youtube", strategy.youtube), ("discord", strategy.discord)] {
+        if success {
+            profile.services.insert(
+                goal.into(),
+                ServiceVerification {
+                    strategy: strategy.strategy.clone(),
+                    signature: start.signature.clone(),
+                    verified_at: time,
+                },
+            );
+        }
+    }
+    if strategy.youtube && strategy.discord {
+        profile.strategy = Some(strategy.strategy);
+        profile.signature = start.signature;
+        profile.verified_at = time;
+    }
     true
 }
 
@@ -332,7 +400,14 @@ fn profile_mut<'a>(store: &'a mut Store, id: &str) -> &'a mut Profile {
             .profiles
             .iter()
             .enumerate()
-            .min_by_key(|(_, p)| p.verified_at)
+            .min_by_key(|(_, p)| {
+                p.services
+                    .values()
+                    .map(|r| r.verified_at)
+                    .max()
+                    .unwrap_or(0)
+                    .max(p.verified_at)
+            })
             .map(|(i, _)| i)
             .unwrap_or(0);
         store.profiles.remove(oldest);
@@ -555,15 +630,89 @@ mod tests {
             "NETWORK_CONFIGURATION_CHANGED"
         );
         assert!(!record(&mut store, start(), None, 100));
-        assert!(record(&mut store, start(), Some("orbit".into()), 100));
+        let success = || {
+            Some(StrategySuccess {
+                strategy: "orbit".into(),
+                youtube: true,
+                discord: true,
+            })
+        };
+        assert!(record(&mut store, start(), success(), 100));
         assert_eq!(
             preferred(&store.profiles[0], "before", 101).as_deref(),
             Some("orbit")
         );
         store.profiles.clear();
         store.generation += 1;
-        assert!(!record(&mut store, start(), Some("orbit".into()), 102));
+        assert!(!record(&mut store, start(), success(), 102));
         assert!(store.profiles.is_empty());
+    }
+
+    #[test]
+    fn service_success_is_scoped_and_legacy_profiles_remain_usable() {
+        let mut store = Store::default();
+        let start = || Verification {
+            id: "home".into(),
+            signature: "v1".into(),
+            generation: 0,
+        };
+        assert!(record(
+            &mut store,
+            start(),
+            Some(StrategySuccess {
+                strategy: "youtube-only".into(),
+                youtube: true,
+                discord: false,
+            }),
+            100
+        ));
+        assert!(record(
+            &mut store,
+            start(),
+            Some(StrategySuccess {
+                strategy: "discord-only".into(),
+                youtube: false,
+                discord: true,
+            }),
+            101
+        ));
+        let profile = &store.profiles[0];
+        let services = preferred_services(profile, "v1", 102);
+        assert_eq!(
+            services.get("youtube").map(String::as_str),
+            Some("youtube-only")
+        );
+        assert_eq!(
+            services.get("discord").map(String::as_str),
+            Some("discord-only")
+        );
+        assert!(!services.contains_key("all"));
+        assert!(preferred_services(profile, "v2", 102).is_empty());
+        assert!(preferred_services(profile, "v1", 99).is_empty());
+        assert!(preferred_services(profile, "v1", 101 + PROFILE_TTL).is_empty());
+        let stored = serde_json::to_vec(&store).unwrap();
+        let reloaded: Store = serde_json::from_slice(&stored).unwrap();
+        assert_eq!(
+            preferred_services(&reloaded.profiles[0], "v1", 102),
+            services
+        );
+        let legacy: Profile = serde_json::from_str(
+            r#"{"id":"home","strategy":"legacy","signature":"v1","verified_at":100}"#,
+        )
+        .unwrap();
+        let services = preferred_services(&legacy, "v1", 102);
+        assert_eq!(services.len(), 3);
+        assert!(services.values().all(|id| id == "legacy"));
+        assert!(!record(
+            &mut store,
+            start(),
+            Some(StrategySuccess {
+                strategy: "failed".into(),
+                youtube: false,
+                discord: false,
+            }),
+            103
+        ));
     }
 
     #[test]

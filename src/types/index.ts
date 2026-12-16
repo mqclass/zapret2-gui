@@ -312,6 +312,7 @@ export interface NetworkContext {
   economy: boolean;
   label: string;
   preferred_strategy: string | null;
+  preferred_strategies?: Record<string, string>;
   verified_at: number | null;
 }
 

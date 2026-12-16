@@ -104,11 +104,13 @@ In **1.7.0-beta.1**, you can add up to eight of your own Workers compatible with
 
 In the [dev branch](https://github.com/mqclass/zapret2-gui/tree/dev), the sun doubles as the start button. In Expert mode, you can reorder or hide dashboard sections and choose which services to plot. Telegram has a dedicated tab, and each service card lets you prepare feedback.
 
+Before automatic selection on Home or Diagnostics, choose YouTube, Discord or both. This controls candidate selection, recommendations and when quick mode stops. Partial results are marked separately. Discord checks cover Gateway and CDN; test voice calls in Discord itself.
+
 Open **Expert → Speed & DNS → Test your DNS server** to compare response times with your system DNS and save a profile locally. You can test UDP, TCP, DoH, DoT or DoQ. Custom ports work with `dns.example.com:5353` and `[2001:db8::1]:5353`. For DoH, enter a full URL such as `https://dns.example.com:8443/dns-query`. Testing and saving a profile leave network settings intact. On Windows you can transfer IPv4 addresses tested over UDP on port 53 to the system DNS list.
 
 Open **Settings → Theme** to choose from six dark themes and two light ones, Mist and Daylight. You can also preview the experimental Slate design and adjust the accent color independently.
 
-On Windows, **Settings → Network and data savings** remembers successful automatic selections separately for each network and checks the saved strategy first. Results stay current for seven days until settings or engine files change. You can name the current network or forget its profile. Enable data savings manually or let Windows' metered connection setting control it: response checks run less often, while automatic list downloads and the watchdog pause. Manual checks remain available. This reduces the app's background requests; it does not change video quality or your provider's billing rules.
+On Windows, **Settings → Network and data savings** remembers successful checks for YouTube, Discord and both services separately for each network. Automatic selection checks the saved strategy for the selected goal first. Results stay current for seven days until settings or engine files change. You can name the current network or forget its profile. Enable data savings manually or let Windows' metered connection setting control it: response checks run less often, while automatic list downloads and the watchdog pause. Manual checks remain available. This reduces the app's background requests; it does not change video quality or your provider's billing rules.
 
 <p align="center">
   <img src="assets/themes-en.png" width="820" alt="Beta themes including Dawn, Dusk, Aurora, Deep, Sakura, Graphite, Mist and Daylight" />

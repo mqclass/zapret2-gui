@@ -248,7 +248,8 @@ export const ClassifierModal: React.FC<ClassifierModalProps> = ({
 
   return createPortal(
     <div className="fixed inset-0 z-50 flex bg-overlay backdrop-blur-md p-4 overflow-y-auto no-scrollbar modal-backdrop-enter">
-      <div className="m-auto w-full max-w-lg rounded-card border border-line bg-card p-5 shadow-2xl modal-panel-enter">
+      <div role="dialog" aria-modal="true" aria-label={t.classifier.modalTitle}
+        className="m-auto w-full max-w-lg rounded-card border border-line bg-card p-5 shadow-2xl modal-panel-enter">
         <div className="flex items-center justify-between pb-3 border-b border-raise">
           <div className="flex items-center gap-2">
             <HelpCircle className="h-5 w-5 text-accent" />
@@ -256,6 +257,7 @@ export const ClassifierModal: React.FC<ClassifierModalProps> = ({
           </div>
           <button
             type="button"
+            aria-label={t.speedtest.closeBtn}
             onClick={busy ? handleCancelRun : onClose}
             className="rounded-control p-1 text-ink4 hover:text-ink hover:bg-raise transition-colors cursor-pointer"
           >

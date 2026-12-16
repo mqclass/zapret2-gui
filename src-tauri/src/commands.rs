@@ -775,7 +775,13 @@ pub async fn probe_strategy(
         if *revision != expected.engine_revision || state.exit_started.load(Ordering::SeqCst) {
             return Ok(probe_error_result(&strategy_id, &strategy_name, "ENGINE_CHANGED"));
         }
-        if let Err(e) = crate::network::finish(network, (score == 6).then(|| strategy_id.clone())).await {
+        let success = crate::network::StrategySuccess {
+            strategy: strategy_id.clone(),
+            youtube: yt.status == crate::engine::probes::ProbeStatus::Operational,
+            discord: disc.status == crate::engine::probes::ProbeStatus::Operational
+                && voice.status == crate::engine::probes::ProbeStatus::Operational,
+        };
+        if let Err(e) = crate::network::finish(network, Some(success)).await {
             let mut result = probe_error_result(&strategy_id, &strategy_name, &e);
             // The check failed after we launched this process. Preserve its
             // ownership so cancellation can restore or stop our own engine.

@@ -51,7 +51,7 @@ export function useNetwork(): NetworkContext | null {
   return useSyncExternalStore(listener => { listeners.add(listener); return () => { listeners.delete(listener); }; }, networkSnapshot);
 }
 
-export function preferCandidate(candidates: string[], network: NetworkContext | null): string[] {
-  const id = network?.preferred_strategy;
+export function preferCandidate(candidates: string[], network: NetworkContext | null, goal: 'youtube' | 'discord' | 'all' = 'all'): string[] {
+  const id = network?.preferred_strategies?.[goal] ?? network?.preferred_strategy;
   return id && candidates.includes(id) ? [id, ...candidates.filter(candidate => candidate !== id)] : candidates;
 }

@@ -57,7 +57,7 @@ let engineRevision = 0;
 let autostart = false;
 const previewNetwork: NetworkContext = {
   id: 'demo-network', kind: 'wifi', metered: false, economy_mode: 'auto', economy: false,
-  label: '', preferred_strategy: null, verified_at: null,
+  label: '', preferred_strategy: null, preferred_strategies: {}, verified_at: null,
 };
 const settings: AppSettings = { split_tunnel_mode: 'full', game_filter_tcp: '1024-65535', game_filter_udp: '1024-65535',
   dns_provider: 'system', accent_color: readStoredAccent(), notifications_enabled: false, watchdog_enabled: false };
@@ -135,6 +135,12 @@ async function simulateProbe(id: string, screenOnly: boolean, reuseRunning: bool
     previewNetwork.preferred_strategy = id;
     previewNetwork.verified_at = epoch();
   }
+  if (sameRun) {
+    previewNetwork.preferred_strategies = {
+      ...previewNetwork.preferred_strategies, youtube: id,
+      ...(discordOk ? { discord: id, all: id } : {}),
+    };
+  }
   return result;
 }
 
@@ -161,7 +167,7 @@ mockIPC(async (command, payload) => {
     case 'get_network_context': return { ...previewNetwork };
     case 'set_network_preferences': {
       if (args?.networkId && args.networkId !== previewNetwork.id) throw new Error('NETWORK_CHANGED');
-      if (args?.forget) { previewNetwork.label = ''; previewNetwork.preferred_strategy = null; previewNetwork.verified_at = null; }
+      if (args?.forget) { previewNetwork.label = ''; previewNetwork.preferred_strategy = null; previewNetwork.preferred_strategies = {}; previewNetwork.verified_at = null; }
       else if (typeof args?.label === 'string') previewNetwork.label = args.label;
       previewNetwork.economy_mode = args?.mode as NetworkContext['economy_mode'];
       previewNetwork.economy = previewNetwork.economy_mode === 'on' || (previewNetwork.economy_mode === 'auto' && previewNetwork.metered === true);

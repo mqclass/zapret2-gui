@@ -13,13 +13,15 @@ const errorCode = compile('src/utils/error.ts');
 const cycleCode = compile('src/utils/watchdog.ts');
 // Exercise the actual modal's pure screening rules, without loading React.
 const screenSource = ts.createSourceFile('AutoTuneModal.tsx', read('src/components/AutoTuneModal.tsx'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const screenFunctions = ['screenStatusRank', 'compareScreenResults', 'measured', 'isViableScreen', 'selectFinalists'];
+const screenFunctions = ['screenStatusRank', 'compareScreenResults', 'measured', 'isViableScreen', 'selectFinalists',
+  'statusScore', 'probeGoalScore', 'confirmsGoal', 'compareGoalResults'];
 const screenDeclarations = screenSource.statements.filter(node => ts.isFunctionDeclaration(node) && screenFunctions.includes(node.name?.text));
 assert.equal(screenDeclarations.length, screenFunctions.length);
 const screenModule = { exports: {} };
-vm.runInNewContext(ts.transpileModule(screenDeclarations.map(node => node.getText(screenSource)).join('\n') + '\nexports.selectFinalists = selectFinalists;', {
+vm.runInNewContext(ts.transpileModule(screenDeclarations.map(node => node.getText(screenSource)).join('\n')
+  + '\nObject.assign(exports, { selectFinalists, probeGoalScore, confirmsGoal, compareGoalResults });', {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-}).outputText, { exports: screenModule.exports, AUTO_TUNE_FINALIST_LIMIT: 8 });
+}).outputText, { exports: screenModule.exports, AUTO_TUNE_FINALIST_LIMIT: 8, AUTO_TUNE_DEFAULT_GOAL: 'all' });
 
 function fixture({ outcomes = {}, installed = ['a', 'current', 'b'], onProbe, onList, networkError } = {}) {
   let state = {
@@ -190,6 +192,61 @@ await check('screening retains Discord when YouTube is unavailable, and the reve
   ];
   assert.equal(screenModule.exports.selectFinalists(failed).length, 0);
   assert.equal(screenModule.exports.selectFinalists(Array.from({ length: 20 }, (_, i) => ({ ...candidates[2], strategy_id: String(i) }))).length, 8);
+});
+
+const goals = screenModule.exports;
+const probe = (id, youtube, discord, cdn = discord, ms = [100, 100, 100]) => ({
+  strategy_id: id, engine_running: true, error: null,
+  youtube_status: youtube, discord_status: discord, voice_status: cdn,
+  youtube_ms: ms[0], discord_ms: ms[1], voice_ms: ms[2],
+});
+const matrix = [
+  probe('youtube-only', 'operational', 'blocked'),
+  probe('discord-only', 'blocked', 'operational'),
+  probe('both', 'operational', 'operational'),
+  probe('neither', 'blocked', 'blocked'),
+];
+for (const goal of ['youtube', 'discord', 'all']) {
+  await check(`${goal}: screening, score and quick completion respect the service matrix`, () => {
+    const expected = goal === 'youtube' ? [2, 0, 2, 0] : goal === 'discord' ? [0, 4, 4, 0] : [2, 4, 6, 0];
+    const maximum = goal === 'youtube' ? 2 : goal === 'discord' ? 4 : 6;
+    for (let i = 0; i < matrix.length; i++) {
+      const row = matrix[i];
+      assert.equal(goals.probeGoalScore(row, goal), expected[i]);
+      assert.equal(goals.confirmsGoal(row, goal), expected[i] === maximum);
+      assert.equal(goals.selectFinalists([row], 8, goal).length, expected[i] > 0 ? 1 : 0);
+    }
+    const irrelevant = goal === 'youtube' ? matrix[1] : goal === 'discord' ? matrix[0] : matrix[3];
+    const ranked = [...matrix].sort((a, b) => goals.compareGoalResults(a, b, goal));
+    assert.equal(goals.probeGoalScore(ranked[0], goal), maximum);
+    assert.equal(goals.selectFinalists([irrelevant], 8, goal).length, 0);
+  });
+}
+await check('partial success never completes a quick search for that goal', () => {
+  const partial = probe('partial', 'degraded', 'operational', 'degraded');
+  for (const goal of ['youtube', 'discord', 'all']) {
+    assert.equal(goals.confirmsGoal(partial, goal), false);
+    assert(goals.probeGoalScore(partial, goal) > 0);
+  }
+  assert.equal(goals.confirmsGoal(probe('cdn-only', 'blocked', 'blocked', 'operational'), 'discord'), false);
+  for (const invalid of [{ ...matrix[2], engine_running: false }, { ...matrix[2], error: 'NETWORK_CHANGED' }]) {
+    for (const goal of ['youtube', 'discord', 'all']) {
+      assert.equal(goals.confirmsGoal(invalid, goal), false);
+      assert.equal(goals.selectFinalists([invalid], 8, goal).length, 0);
+      assert(goals.compareGoalResults(matrix[0], invalid, goal) < 0);
+    }
+  }
+});
+await check('ranking ignores latency of unrelated and blocked services', () => {
+  const ytFast = probe('yt-fast', 'operational', 'operational', 'operational', [20, 1000, 1000]);
+  const discFast = probe('discord-fast', 'operational', 'operational', 'operational', [1000, 20, 20]);
+  assert(goals.compareGoalResults(ytFast, discFast, 'youtube') < 0);
+  assert(goals.compareGoalResults(ytFast, discFast, 'discord') > 0);
+  const slow = probe('slow', 'operational', 'blocked', 'blocked', [80, 1, 1]);
+  const fast = probe('fast', 'blocked', 'operational', 'blocked', [1, 40, 1]);
+  assert(goals.compareGoalResults(fast, slow, 'all') < 0);
+  assert.equal(goals.selectFinalists([ytFast, discFast], 1, 'youtube')[0].strategy_id, 'yt-fast');
+  assert.equal(goals.selectFinalists([ytFast, discFast], 1, 'discord')[0].strategy_id, 'discord-fast');
 });
 
 console.log(`${checked} auto-tune checks passed`);

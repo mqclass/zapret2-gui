@@ -94,15 +94,44 @@ export const AUTO_TUNE_CANDIDATES = [
   "kinlay0-circular1",
 ];
 
+export type AutoTuneGoal = 'youtube' | 'discord' | 'all';
+export const AUTO_TUNE_DEFAULT_GOAL: AutoTuneGoal = 'all';
+
+function statusScore(status: ProbeStatus): number {
+  return status === 'operational' ? 2 : status === 'degraded' ? 1 : 0;
+}
+
+export function probeGoalScore(result: StrategyProbeResult, goal: AutoTuneGoal): number {
+  return goal === 'youtube' ? statusScore(result.youtube_status)
+    : goal === 'discord' ? statusScore(result.discord_status) + statusScore(result.voice_status)
+    : statusScore(result.youtube_status) + statusScore(result.discord_status) + statusScore(result.voice_status);
+}
+
+export function AutoTuneGoalSelect({ value, onChange, disabled }: {
+  value: AutoTuneGoal;
+  onChange: (goal: AutoTuneGoal) => void;
+  disabled?: boolean;
+}) {
+  const { t } = useI18n();
+  return <label className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink3">
+    <span>{t.diagnostics.autoTuneGoalLabel}</span>
+    <select value={value} disabled={disabled}
+      onChange={event => onChange(event.target.value as AutoTuneGoal)}
+      className="rounded-control border border-line bg-cardin px-2 py-1 text-xs text-ink2 disabled:opacity-50">
+      <option value="all">{t.diagnostics.autoTuneGoalAll}</option>
+      <option value="youtube">{t.diagnostics.autoTuneGoalYoutube}</option>
+      <option value="discord">{t.diagnostics.autoTuneGoalDiscord}</option>
+    </select>
+  </label>;
+}
+
 /** Ranked finalists after screening, in addition to early confirmations. */
 export const AUTO_TUNE_FINALIST_LIMIT = 8;
 /** Confirm a few viable screens before scanning the entire candidate pool. */
 const AUTO_TUNE_EARLY_CONFIRM_LIMIT = 3;
 
-// Screen-phase ranking: a transliteration of the canonical ordering in
-// Rust (probes.rs: screen_status_rank / compare_screen_results /
-// select_finalists). Either service may qualify a candidate; providers
-// can restrict YouTube and Discord independently.
+// Either service may qualify a candidate for 'all'; a specific goal only
+// ranks its own screen. Providers can restrict the services independently.
 function screenStatusRank(status: ProbeStatus): number {
   switch (status) {
     case "operational":
@@ -114,11 +143,15 @@ function screenStatusRank(status: ProbeStatus): number {
   }
 }
 
-function compareScreenResults(a: StrategyScreenResult, b: StrategyScreenResult): number {
-  const rank = (result: StrategyScreenResult) => screenStatusRank(result.youtube_status) + screenStatusRank(result.discord_status);
+function compareScreenResults(a: StrategyScreenResult, b: StrategyScreenResult, goal: AutoTuneGoal): number {
+  const statuses = (result: StrategyScreenResult) => goal === 'youtube' ? [result.youtube_status]
+    : goal === 'discord' ? [result.discord_status] : [result.youtube_status, result.discord_status];
+  const rank = (result: StrategyScreenResult) => statuses(result).reduce((sum, status) => sum + screenStatusRank(status), 0);
   const latency = (result: StrategyScreenResult) => {
-    const values = [[result.youtube_status, result.youtube_ms], [result.discord_status, result.discord_ms]]
-      .filter(([status, ms]) => screenStatusRank(status as ProbeStatus) < 2 && typeof ms === 'number')
+    const metrics = goal === 'youtube' ? [[result.youtube_status, result.youtube_ms]]
+      : goal === 'discord' ? [[result.discord_status, result.discord_ms]]
+      : [[result.youtube_status, result.youtube_ms], [result.discord_status, result.discord_ms]];
+    const values = metrics.filter(([status, ms]) => screenStatusRank(status as ProbeStatus) < 2 && typeof ms === 'number')
       .map(([, ms]) => ms as number);
     return values.length ? Math.floor(values.reduce((sum, ms) => sum + ms, 0) / values.length) : Number.MAX_SAFE_INTEGER;
   };
@@ -131,26 +164,43 @@ function measured(result: StrategyScreenResult): boolean {
   return result.engine_running && result.error == null;
 }
 
-function isViableScreen(r: StrategyScreenResult): boolean {
+function isViableScreen(r: StrategyScreenResult, goal: AutoTuneGoal = AUTO_TUNE_DEFAULT_GOAL): boolean {
   return (
     measured(r) &&
-    [r.youtube_status, r.discord_status].some(status => status === 'operational' || status === 'degraded')
+    (goal === 'youtube' ? [r.youtube_status] : goal === 'discord' ? [r.discord_status]
+      : [r.youtube_status, r.discord_status]).some(status => status === 'operational' || status === 'degraded')
   );
 }
 
 function selectFinalists(
   screened: StrategyScreenResult[],
-  limit: number = AUTO_TUNE_FINALIST_LIMIT
+  limit: number = AUTO_TUNE_FINALIST_LIMIT,
+  goal: AutoTuneGoal = AUTO_TUNE_DEFAULT_GOAL,
 ): StrategyScreenResult[] {
-  return [...screened].filter(isViableScreen).sort(compareScreenResults).slice(0, limit);
+  return [...screened].filter(result => isViableScreen(result, goal)).sort((a, b) => compareScreenResults(a, b, goal)).slice(0, limit);
 }
 
-/** A perfect full score: all three probes Operational (2 points each). */
-function isPerfectProbeResult(res: StrategyProbeResult): boolean {
-  return res.score === 6 && measured(res);
+function confirmsGoal(res: StrategyProbeResult, goal: AutoTuneGoal): boolean {
+  if (!measured(res)) return false;
+  return goal === 'youtube' ? res.youtube_status === 'operational'
+    : goal === 'discord' ? res.discord_status === 'operational' && res.voice_status === 'operational'
+    : res.youtube_status === 'operational' && res.discord_status === 'operational' && res.voice_status === 'operational';
+}
+
+function compareGoalResults(a: StrategyProbeResult, b: StrategyProbeResult, goal: AutoTuneGoal): number {
+  const latency = (result: StrategyProbeResult) => {
+    const metrics = goal === 'youtube' ? [[result.youtube_status, result.youtube_ms]]
+      : goal === 'discord' ? [[result.discord_status, result.discord_ms], [result.voice_status, result.voice_ms]]
+      : [[result.youtube_status, result.youtube_ms], [result.discord_status, result.discord_ms], [result.voice_status, result.voice_ms]];
+    const values = metrics.filter(([status, ms]) => (status === 'operational' || status === 'degraded') && typeof ms === 'number')
+      .map(([, ms]) => ms as number);
+    return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : Number.MAX_SAFE_INTEGER;
+  };
+  return Number(measured(b)) - Number(measured(a)) || probeGoalScore(b, goal) - probeGoalScore(a, goal) || latency(a) - latency(b);
 }
 
 export interface UseAutoTuneOptions {
+  goal?: AutoTuneGoal;
   onSelectAndStartStrategy?: (strategyId: string) => void;
   onNavigateTab?: (tab: NavTab) => void;
   /** Sink for user-initiated action errors (auto-tune pre-check failures). */
@@ -174,6 +224,7 @@ export interface UseAutoTuneResult {
  * utils/watchdog keeps two cycles from ever interleaving.
  */
 export function useAutoTune({
+  goal = AUTO_TUNE_DEFAULT_GOAL,
   onSelectAndStartStrategy,
   onNavigateTab,
   onError,
@@ -194,6 +245,8 @@ export function useAutoTune({
     id: string;
   } | null>(null);
   const [probeResults, setProbeResults] = useState<StrategyProbeResult[] | null>(null);
+  // Keep the measured goal with the results, even if the launch selector changes.
+  const [runGoal, setRunGoal] = useState<AutoTuneGoal>(goal);
   // Phase-1 screens: kept for the classifier gate when phase 2 is
   // skipped (total screen failure) — the screened evidence is what makes
   // that failure honest and classifiable.
@@ -228,9 +281,11 @@ export function useAutoTune({
       return;
     }
     setClassifierBusy(false);
-    setClassifierReq({ target: "youtube", targetName: "YouTube" });
+    setClassifierReq(runGoal === 'discord'
+      ? { target: 'discord', targetName: 'Discord' }
+      : { target: 'youtube', targetName: 'YouTube' });
     setIsClassifierOpen(true);
-  }, []);
+  }, [runGoal]);
 
   // Publish the modal state for the watchdog: it never ticks while the
   // manual modal is open, and never starts a cycle under it. The
@@ -292,7 +347,7 @@ export function useAutoTune({
       candidates = await installedCandidates(AUTO_TUNE_CANDIDATES);
       const network = await readNetwork().catch(() => null);
       networkId = network?.id ?? null;
-      candidates = preferCandidate(candidates, network);
+      candidates = preferCandidate(candidates, network, goal);
     } catch (err) {
       console.error("Auto-tune pre-check error:", err);
       reportError(formatErrorMessage(err));
@@ -302,6 +357,7 @@ export function useAutoTune({
     }
 
     setIsAutoTuning(true);
+    setRunGoal(goal);
     setProbeResults(null);
     setScreenResults(null);
     setClassifierBusy(false);
@@ -349,7 +405,7 @@ export function useAutoTune({
           reportError(t.adminGate.message);
           aborted = true;
         }
-        return !aborted && isPerfectProbeResult(res);
+        return !aborted && confirmsGoal(res, goal);
       } catch (err) {
         console.error("Probe error:", err);
         results.push({
@@ -403,7 +459,7 @@ export function useAutoTune({
           }
           // Confirm while the screened process is still running. Limit
           // early work so difficult networks retain the ranked fallback.
-          if (fastModeRef.current && confirmed.size < AUTO_TUNE_EARLY_CONFIRM_LIMIT && isViableScreen(res)) {
+          if (fastModeRef.current && confirmed.size < AUTO_TUNE_EARLY_CONFIRM_LIMIT && isViableScreen(res, goal)) {
             if (!await canContinue()) {
               aborted = true;
               break;
@@ -436,7 +492,7 @@ export function useAutoTune({
       // survived the screen — in the last case the classifier hint below
       // reads the screened evidence instead of full results.
       const finalists = aborted || autoTuneCancelRef.current || earlyWinner ? []
-        : selectFinalists(screened).filter(result => !confirmed.has(result.strategy_id));
+        : selectFinalists(screened, AUTO_TUNE_FINALIST_LIMIT, goal).filter(result => !confirmed.has(result.strategy_id));
       for (let i = 0; i < finalists.length; i++) {
         if (!await canContinue()) {
           aborted = true;
@@ -486,18 +542,15 @@ export function useAutoTune({
       setProbeCycleRunning(false);
       void readNetwork().catch(() => {});
     }
-  }, [t, reportError]);
+  }, [t, reportError, goal]);
 
   const handleCancelAutoTune = useCallback(() => {
     autoTuneCancelRef.current = true;
     setIsAutoTuneModalOpen(false);
   }, []);
 
-  const sortedProbeResults = React.useMemo(() => [...(probeResults ?? [])].sort((a, b) =>
-    Number(measured(b)) - Number(measured(a)) || b.score - a.score ||
-    (a.average_ping_ms ?? Number.MAX_SAFE_INTEGER) - (b.average_ping_ms ?? Number.MAX_SAFE_INTEGER)
-  ), [probeResults]);
-  const autoTuneWinner = sortedProbeResults.find(r => measured(r) && r.score > 0) ?? null;
+  const sortedProbeResults = React.useMemo(() => [...(probeResults ?? [])].sort((a, b) => compareGoalResults(a, b, runGoal)), [probeResults, runGoal]);
+  const autoTuneWinner = sortedProbeResults.find(r => measured(r) && probeGoalScore(r, runGoal) > 0) ?? null;
   const evidence = sortedProbeResults.length ? sortedProbeResults : screenResults;
   const offerClassifier = shouldOfferClassifier(evidence, autoTuneWinner);
   const rerun = () => {
@@ -528,6 +581,9 @@ export function useAutoTune({
                 <X className="h-4 w-4" />
               </button>
             </div>
+
+            <p className="mt-3 text-xs text-ink2">{t.diagnostics.autoTuneGoalLabel}: {runGoal === 'youtube'
+              ? t.diagnostics.autoTuneGoalYoutube : runGoal === 'discord' ? t.diagnostics.autoTuneGoalDiscord : t.diagnostics.autoTuneGoalAll}</p>
 
             {isAutoTuning ? (
               <div className="mt-4 space-y-3">
@@ -560,6 +616,10 @@ export function useAutoTune({
             ) : (
               <>
                 <div className="mt-3 text-xs text-ink3">{t.diagnostics.autoTuneDesc}</div>
+                <p className="mt-2 text-[11px] leading-relaxed text-ink4">{t.diagnostics.autoTuneScope}</p>
+                {autoTuneWinner && !confirmsGoal(autoTuneWinner, runGoal) && (
+                  <p role="status" className="mt-2 text-xs text-ink2">{t.diagnostics.autoTunePartial}</p>
+                )}
                 <label className="mt-3 flex items-center gap-3 cursor-pointer">
                   <input
                     type="checkbox"
@@ -631,7 +691,7 @@ export function useAutoTune({
                         className={`rounded-panel border p-3 text-xs transition-all ${
                           isWinner
                             ? "border-emerald-500/60 bg-emerald-950/30"
-                            : res.score > 0
+                            : probeGoalScore(res, runGoal) > 0
                               ? "border-raise bg-cardin/40"
                               : "border-raise bg-cardin/40 opacity-70"
                         }`}
@@ -666,7 +726,7 @@ export function useAutoTune({
                             {res.error || t.diagnostics.autoTuneEngineFailed}
                           </p>
                         )}
-                        {res.score > 0 && measured(res) && onSelectAndStartStrategy && (
+                        {probeGoalScore(res, runGoal) > 0 && measured(res) && onSelectAndStartStrategy && (
                           <button
                             type="button"
                             onClick={() => {

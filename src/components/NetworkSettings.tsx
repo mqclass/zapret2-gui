@@ -47,7 +47,11 @@ export function NetworkSettings() {
         <button type="button" className="t-btn t-btn-ghost" disabled={busy} onClick={() => void save(current.economy_mode, false, true)}>{busy ? <Loader2 size={14} className="animate-spin" /> : text.save}</button>
         <button type="button" className="t-btn t-btn-ghost" disabled={busy} onClick={() => void save(current.economy_mode, true)}>{text.forget}</button>
       </div>}
-      <p className="text-xs text-ink3">{current.preferred_strategy ? `${text.remembered}: ${current.preferred_strategy}` : text.noStrategy}</p>
+      <p className="text-xs text-ink3">{current.preferred_strategy || Object.keys(current.preferred_strategies ?? {}).length ? text.remembered : text.noStrategy}</p>
+      {current.preferred_strategy && <p className="text-xs text-ink3">{t.diagnostics.autoTuneGoalAll}: {current.preferred_strategy}</p>}
+      {(['youtube', 'discord'] as const).map(goal => current.preferred_strategies?.[goal] && (
+        <p key={goal} className="text-xs text-ink3">{goal === 'youtube' ? 'YouTube' : 'Discord'}: {current.preferred_strategies[goal]}</p>
+      ))}
       {current.verified_at != null && <p className="text-xs text-ink4">{text.verified}: <time dateTime={new Date(current.verified_at * 1000).toISOString()}>{new Date(current.verified_at * 1000).toLocaleString(language)}</time></p>}
       <p className="text-xs text-ink4">{text.privacy}</p>
     </> : <p className="text-xs text-ink4">{text.unknown}</p>}
