@@ -276,7 +276,7 @@ export const uk: Translations = {
     autoTuneApply: "Увімкнути цю стратегію",
     autoTuneScreening: "Швидка перевірка",
     autoTuneFinal: "Точна перевірка",
-    autoTuneFastMode: "Зупинятися на першому ідеальному результаті",
+    autoTuneFastMode: "Швидкий підбір: завершити після успішних перевірок",
     autoTuneCancel: "Скасувати перевірку",
     autoTuneWinner: "Найкращий результат",
     autoTuneEngineFailed: "Рушій не запустився",

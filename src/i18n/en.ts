@@ -276,7 +276,7 @@ export const en: Translations = {
     autoTuneApply: "Activate this strategy",
     autoTuneScreening: "Quick check",
     autoTuneFinal: "Full check",
-    autoTuneFastMode: "Stop at the first perfect result",
+    autoTuneFastMode: "Quick selection: stop when all checks pass",
     autoTuneCancel: "Cancel check",
     autoTuneWinner: "Best result",
     autoTuneEngineFailed: "Engine failed to start",

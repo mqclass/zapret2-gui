@@ -63,6 +63,8 @@ jobs:
 
       - name: Check Lua syntax and run Windows tests
         run: |
+          npm run test:autotune
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/check-lua.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src-tauri/Cargo.toml
@@ -201,7 +203,9 @@ jobs:
         run: npm ci
 
       - name: Build frontend
-        run: npm run build
+        run: |
+          npm run test:autotune
+          npm run build
 
       - name: Setup runtime binaries
         run: ./scripts/setup_binaries.sh

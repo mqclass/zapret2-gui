@@ -1,0 +1,152 @@
+// Run the real watchdog cycle against an isolated engine model. No network,
+// native processes, settings files or changes to the user's connection.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import ts from 'typescript';
+
+const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+const compile = path => ts.transpileModule(read(path), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText;
+const errorCode = compile('src/utils/error.ts');
+const cycleCode = compile('src/utils/watchdog.ts');
+
+function fixture({ outcomes = {}, installed = ['a', 'current', 'b'], onProbe, onList } = {}) {
+  let state = {
+    engine_revision: 7, state: 'running', pid: 1,
+    active_strategy: 'current', active_custom_args: false,
+  };
+  const trigger = { ...state };
+  let pid = 1;
+  const probes = [], starts = [];
+  let cancelled = false;
+  const snapshot = () => ({ ...state });
+  const invoke = async (command, args) => {
+    if (command === 'list_strategies') {
+      await onList?.(() => state.engine_revision++);
+      return installed.map(id => ({ id, category: 'zapret2' }));
+    }
+    if (command === 'get_supervisor_status') {
+      return { supervisor: snapshot(), engine_revision: state.engine_revision };
+    }
+    if (command === 'start_supervisor' || command === 'probe_strategy') {
+      assert.deepEqual({ ...args.expected }, state, 'request must own the current process');
+      const id = args.strategyId;
+      state = { ...state, state: 'running', pid: ++pid, active_strategy: id };
+      if (command === 'start_supervisor') { starts.push(id); return; }
+      probes.push(id);
+      await onProbe?.(id, {
+        cancel: () => { cancelled = true; },
+        intervene: () => { state.engine_revision++; state.active_strategy = 'manual'; },
+      });
+      const statuses = outcomes[id] ?? ['degraded', 'degraded', 'operational'];
+      if (statuses === null) return null;
+      const points = status => status === 'operational' ? 2 : status === 'degraded' ? 1 : 0;
+      return {
+        strategy_id: id, strategy_name: id, engine_pid: state.pid,
+        engine_running: true, error: null,
+        youtube_status: statuses[0], discord_status: statuses[1], voice_status: statuses[2],
+        youtube_ms: 50, discord_ms: 60, voice_ms: 70, average_ping_ms: 60,
+        score: statuses.reduce((sum, status) => sum + points(status), 0),
+      };
+    }
+    throw new Error(`Unexpected command ${command}`);
+  };
+  const error = { exports: {} };
+  vm.runInNewContext(errorCode, { exports: error.exports });
+  const cycle = { exports: {} };
+  vm.runInNewContext(cycleCode, {
+    exports: cycle.exports, console: { error() {}, warn() {} }, setTimeout,
+    require(name) {
+      if (name === '@tauri-apps/api/core') return { invoke };
+      if (name === './error') return error.exports;
+      throw new Error(`Unexpected import ${name}`);
+    },
+  });
+  const api = cycle.exports;
+  return {
+    api, probes, starts, snapshot,
+    run: () => api.runHeadlessAutoTune({ candidates: installed, trigger, isCancelled: () => cancelled }),
+  };
+}
+
+let checked = 0;
+async function check(name, run) {
+  await run();
+  checked++;
+  console.log(`PASS ${name}`);
+}
+
+await check('recovered present stops the search before any alternative', async () => {
+  const f = fixture({ outcomes: { current: ['operational', 'operational', 'operational'] } });
+  const result = await f.run();
+  assert.deepEqual(f.probes, ['current']);
+  assert.deepEqual(f.starts, []);
+  assert.equal(result.restore.state, 'restored');
+  assert.equal(f.snapshot().active_strategy, 'current');
+  assert.equal(f.api.isProbeCycleRunning(), false);
+});
+
+await check('both relevant services passing ends the search even if CDN fails', async () => {
+  const f = fixture({ outcomes: { a: ['operational', 'operational', 'blocked'] } });
+  const result = await f.run();
+  assert.deepEqual(f.probes, ['current', 'a']);
+  assert.deepEqual(f.starts, ['current']);
+  assert.equal(result.restore.state, 'restored');
+  assert.equal(f.api.pickWinner(result.results).strategy_id, 'a');
+});
+
+await check('partial scores still explore all installed candidates', async () => {
+  const f = fixture({ outcomes: { a: ['operational', 'blocked', 'operational'] } });
+  const result = await f.run();
+  assert.deepEqual(f.probes, ['current', 'a', 'b']);
+  assert.equal(result.results.length, 3);
+  assert.equal(result.restore.state, 'restored');
+});
+
+await check('manual intervention wins over restoration and the candidate score', async () => {
+  const f = fixture({ onProbe: (id, controls) => { if (id === 'a') controls.intervene(); } });
+  assert.equal(await f.run(), null);
+  assert.deepEqual(f.starts, []);
+  assert.equal(f.snapshot().active_strategy, 'manual');
+  assert.equal(f.api.isProbeCycleRunning(), false);
+});
+
+await check('cancel after one measurement restores without starting another', async () => {
+  const f = fixture({ onProbe: (id, controls) => { if (id === 'a') controls.cancel(); } });
+  const result = await f.run();
+  assert.deepEqual(f.probes, ['current', 'a']);
+  assert.deepEqual(f.starts, ['current']);
+  assert.equal(result.restore.state, 'restored');
+});
+
+await check('changed engine during candidate discovery causes no launch', async () => {
+  const f = fixture({ onList: intervene => intervene() });
+  assert.equal(await f.run(), null);
+  assert.deepEqual(f.probes, []);
+  assert.equal(f.api.isProbeCycleRunning(), false);
+});
+
+await check('overlapping cycles cannot restart or measure the shared engine', async () => {
+  let release;
+  let entered;
+  const waiting = new Promise(resolve => { entered = resolve; });
+  const held = new Promise(resolve => { release = resolve; });
+  const f = fixture({ onProbe: async id => { if (id === 'current') { entered(); await held; } } });
+  const first = f.run();
+  await waiting;
+  assert.equal(await f.run(), null);
+  assert.deepEqual(f.probes, ['current']);
+  release();
+  assert.equal((await first).restore.state, 'restored');
+  assert.equal(f.api.isProbeCycleRunning(), false);
+});
+
+await check('an absent present preset is not added to the installed pool', async () => {
+  const f = fixture({ installed: ['a', 'b'], outcomes: { a: ['operational', 'operational', 'operational'] } });
+  assert.equal((await f.run()).restore.state, 'restored');
+  assert.deepEqual(f.probes, ['a']);
+});
+
+console.log(`${checked} auto-tune checks passed`);

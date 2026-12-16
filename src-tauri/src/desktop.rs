@@ -93,6 +93,7 @@ async fn main() {
                     crate::svc_client::SupervisorBackend::Local(supervisor.clone()),
                 )),
                 diagnostics,
+                strategy_probe_lock: tokio::sync::Mutex::new(()),
                 cached_binaries: Arc::new(parking_lot::RwLock::new(CachedBinaries {
                     resolved: None,
                     resolved_at: None,

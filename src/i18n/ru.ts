@@ -276,7 +276,7 @@ export const ru: Translations = {
     autoTuneApply: "Включить эту стратегию",
     autoTuneScreening: "Быстрая проверка",
     autoTuneFinal: "Точная проверка",
-    autoTuneFastMode: "Останавливаться на первом идеальном результате",
+    autoTuneFastMode: "Быстрый подбор: завершить после успешных проверок",
     autoTuneCancel: "Отменить проверку",
     autoTuneWinner: "Лучший результат",
     autoTuneEngineFailed: "Движок не запустился",

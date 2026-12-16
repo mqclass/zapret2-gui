@@ -52,6 +52,9 @@ pub struct AppState {
     /// Swapped to Remote when the GUI attaches to a running service.
     pub backend: Arc<parking_lot::RwLock<crate::svc_client::SupervisorBackend>>,
     pub diagnostics: Arc<DiagnosticsService>,
+    /// One strategy measurement owns the shared engine. Manual start/stop
+    /// and Quit remain available while its HTTP checks are in flight.
+    pub strategy_probe_lock: tokio::sync::Mutex<()>,
     pub cached_binaries: Arc<parking_lot::RwLock<CachedBinaries>>,
     /// Auxiliary long-lived processes (sidecars) managed by the app.
     /// `install_update` fails closed while any of them is active, so the
@@ -714,8 +717,10 @@ pub async fn ping_custom_target(
 pub async fn probe_strategy(
     strategy_id: String,
     expected: EngineSnapshot,
+    reuse_running: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<crate::engine::probes::StrategyProbeResult, String> {
+    let _probe = state.strategy_probe_lock.try_lock().map_err(|_| "PROBE_BUSY".to_string())?;
     let strategy_name = match resolve_strategy_name(&strategy_id) {
         Some(name) => name,
         None => {
@@ -728,7 +733,9 @@ pub async fn probe_strategy(
     };
 
     let diag = state.diagnostics.for_strategy().map_err(|e| e.to_string())?;
-    let (backend, running) = match start_engine_for_probe(&state, &expected, &strategy_id).await {
+    let (backend, running) = match start_engine_for_probe(
+        &state, &expected, &strategy_id, reuse_running.unwrap_or(false),
+    ).await {
         Ok(running) => running,
         Err(e) => return Ok(probe_error_result(&strategy_id, &strategy_name, &e)),
     };
@@ -788,6 +795,7 @@ pub async fn probe_strategy_screen(
     expected: EngineSnapshot,
     state: State<'_, AppState>,
 ) -> Result<crate::engine::probes::StrategyScreenResult, String> {
+    let _probe = state.strategy_probe_lock.try_lock().map_err(|_| "PROBE_BUSY".to_string())?;
     let strategy_name = match resolve_strategy_name(&strategy_id) {
         Some(name) => name,
         None => {
@@ -800,7 +808,7 @@ pub async fn probe_strategy_screen(
     };
 
     let diag = state.diagnostics.for_strategy().map_err(|e| e.to_string())?;
-    let (backend, running) = match start_engine_for_probe(&state, &expected, &strategy_id).await {
+    let (backend, running) = match start_engine_for_probe(&state, &expected, &strategy_id, false).await {
         Ok(running) => running,
         Err(e) => return Ok(screen_error_result(&strategy_id, &strategy_name, &e)),
     };
@@ -842,6 +850,7 @@ async fn start_engine_for_probe(
     state: &AppState,
     expected: &EngineSnapshot,
     strategy_id: &str,
+    reuse_running: bool,
 ) -> Result<(crate::svc_client::SupervisorBackend, u32), String> {
     // Quit must wait for an in-flight launch, but never for network probes.
     let backend = {
@@ -849,6 +858,11 @@ async fn start_engine_for_probe(
         ensure_not_exiting(state)?;
         let backend = state.backend.read().clone();
         expected.verify(*revision, &backend).await?;
+        // The screen already waited for this exact process. A full check
+        // uses a fresh HTTP pool without another engine launch or delay.
+        if reuse_running {
+            return Ok((backend, confirmation_pid(expected, strategy_id)?));
+        }
         backend.start_probe(strategy_id.to_string()).await?;
         backend
     };
@@ -864,6 +878,17 @@ async fn start_engine_for_probe(
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
     Err("Движок не перешёл в состояние Running".into())
+}
+
+fn confirmation_pid(expected: &EngineSnapshot, strategy_id: &str) -> Result<u32, String> {
+    if expected.state == SupervisorState::Running && !expected.active_custom_args
+        && expected.active_strategy.as_deref() == Some(strategy_id)
+    {
+        if let Some(pid) = expected.pid.filter(|pid| *pid > 0) {
+            return Ok(pid);
+        }
+    }
+    Err("ENGINE_CHANGED".into())
 }
 
 async fn live_probe_status(backend: &crate::svc_client::SupervisorBackend) -> Result<SupervisorStatus, String> {
@@ -2261,6 +2286,30 @@ pub async fn restore_classifier_session_at_startup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirmation_requires_the_screened_preset_and_a_live_process() {
+        let original = || EngineSnapshot {
+            engine_revision: 7, state: SupervisorState::Running, pid: Some(52),
+            active_strategy: Some("preset".into()), active_custom_args: false,
+        };
+        assert_eq!(confirmation_pid(&original(), "preset").unwrap(), 52);
+        assert_eq!(confirmation_pid(&original(), "other").unwrap_err(), "ENGINE_CHANGED");
+        for state in [SupervisorState::Stopped, SupervisorState::Starting,
+                      SupervisorState::Stopping, SupervisorState::Error] {
+            let mut changed = original();
+            changed.state = state;
+            assert!(confirmation_pid(&changed, "preset").is_err());
+        }
+        for pid in [None, Some(0)] {
+            let mut changed = original();
+            changed.pid = pid;
+            assert!(confirmation_pid(&changed, "preset").is_err());
+        }
+        let mut changed = original();
+        changed.active_custom_args = true;
+        assert!(confirmation_pid(&changed, "preset").is_err());
+    }
 
     #[test]
     fn diagnostic_bundle_omits_private_settings_and_old_bridge_keys() {

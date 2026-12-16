@@ -212,7 +212,8 @@ export interface HeadlessCycleDeps {
 }
 
 /**
- * Headless auto-tune cycle: probe every candidate with probe_strategy,
+ * Headless auto-tune cycle: recheck the present preset first, then probe
+ * alternatives until YouTube and Discord Gateway are both Operational,
  * then restore the original engine state exactly like the manual modal
  * does. A winner can only be applied to the verified restored process.
  */
@@ -226,7 +227,10 @@ export async function runHeadlessAutoTune(
   try {
     // Only the process that produced both failed checks can trigger a cycle.
     // List discovery may take time, so verify ownership after it finishes.
-    const candidates = await installedCandidates(deps.candidates);
+    const installed = await installedCandidates(deps.candidates);
+    const currentId = deps.trigger.active_strategy;
+    const candidates = installed.includes(currentId)
+      ? [currentId, ...installed.filter(id => id !== currentId)] : installed;
     if (!candidates.length || !sameRun(await liveStatus(), deps.trigger)) return null;
     const results: StrategyProbeResult[] = [];
     let owned: EngineSnapshot = deps.trigger;
@@ -274,6 +278,10 @@ export async function runHeadlessAutoTune(
         const current = await liveStatus();
         if (!ownsEngine(current, owned)) return null;
         owned = current;
+        // No later candidate can improve on two Operational services. CDN
+        // availability and a few milliseconds do not justify more restarts.
+        const result = results[results.length - 1];
+        if (result?.engine_running && !result.error && probeYtDiscScore(result) === 4) break;
       }
     } catch (err) {
       // No decision based on partial results if the service disappeared.

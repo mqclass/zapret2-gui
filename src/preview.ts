@@ -102,10 +102,12 @@ function changeEngine(id: string | null) {
 
 // Exercise both ranking phases and the normal cancel/restore path without
 // making requests. Make it explicit that these are simulated measurements.
-async function simulateProbe(id: string, screenOnly: boolean): Promise<StrategyScreenResult | StrategyProbeResult> {
+async function simulateProbe(id: string, screenOnly: boolean, reuseRunning: boolean): Promise<StrategyScreenResult | StrategyProbeResult> {
   const index = strategies.findIndex(strategy => strategy.id === id);
   if (index < 0) throw new Error('Неизвестная стратегия в демо');
-  changeEngine(id);
+  if (reuseRunning) {
+    if (active !== id) throw new Error('ENGINE_CHANGED');
+  } else changeEngine(id);
   const pid = simulatedPid;
   await new Promise(resolve => setTimeout(resolve, screenOnly ? 70 : 200));
   const sameRun = active === id && simulatedPid === pid;
@@ -165,7 +167,7 @@ mockIPC(async (command, payload) => {
     case 'probe_strategy_screen':
     case 'probe_strategy': {
       verifyExpected(args?.expected as EngineSnapshot);
-      return simulateProbe(String(args?.strategyId), command === 'probe_strategy_screen');
+      return simulateProbe(String(args?.strategyId), command === 'probe_strategy_screen', args?.reuseRunning === true);
     }
     case 'start_supervisor':
     case 'stop_supervisor': {

@@ -93,8 +93,10 @@ export const AUTO_TUNE_CANDIDATES = [
   "kinlay0-circular1",
 ];
 
-/** Finalists for phase 2: the full probe set runs only on these. */
+/** Ranked finalists after screening, in addition to early confirmations. */
 export const AUTO_TUNE_FINALIST_LIMIT = 8;
+/** Confirm a few viable screens before scanning the entire candidate pool. */
+const AUTO_TUNE_EARLY_CONFIRM_LIMIT = 3;
 
 // Screen-phase ranking: a transliteration of the canonical ordering in
 // Rust (probes.rs: screen_status_rank / compare_screen_results /
@@ -192,8 +194,8 @@ export function useAutoTune({
   // that failure honest and classifiable.
   const [screenResults, setScreenResults] = useState<StrategyScreenResult[] | null>(null);
   const [isAutoTuneModalOpen, setIsAutoTuneModalOpen] = useState(false);
-  // Fast mode (default on): stop phase 2 at the first perfect full
-  // score. The ref mirrors the checkbox so the running loop reads the
+  // Fast mode confirms early candidates before scanning the whole pool.
+  // The ref mirrors the checkbox so the running loop reads the
   // live value — state captured at loop start would be stale.
   const [fastMode, setFastMode] = useState(true);
   const fastModeRef = useRef(true);
@@ -297,6 +299,7 @@ export function useAutoTune({
     setIsAutoTuneModalOpen(true);
     const results: StrategyProbeResult[] = [];
     const screened: StrategyScreenResult[] = [];
+    const confirmed = new Set<string>();
     let probedAny = false;
     let owned = initial;
     // Check before every launch, including the first finalist. A tray action
@@ -314,10 +317,43 @@ export function useAutoTune({
     // probe can measure anything, and phase 2 would only repeat the
     // same failure on the finalists.
     let aborted = false;
+    let earlyWinner = false;
+    const confirmCandidate = async (id: string, reuseRunning: boolean): Promise<boolean> => {
+      confirmed.add(id);
+      try {
+        const res = await invoke<StrategyProbeResult>("probe_strategy", {
+          strategyId: id, expected: owned, reuseRunning,
+        });
+        if (res == null || typeof res !== "object") {
+          throw new Error("Проверка не вернула результат");
+        }
+        results.push(res);
+        owned = afterProbe(owned, res);
+        if (res.error === 'ENGINE_CHANGED' || res.error === 'APP_EXITING') aborted = true;
+        else if (res.error?.includes("SVC_UNREACHABLE")) {
+          reportError(res.error);
+          aborted = true;
+        } else if (res.error?.includes("ADMIN_REQUIRED")) {
+          reportError(t.adminGate.message);
+          aborted = true;
+        }
+        return !aborted && isPerfectProbeResult(res);
+      } catch (err) {
+        console.error("Probe error:", err);
+        results.push({
+          strategy_id: id, engine_pid: null, strategy_name: id,
+          youtube_status: "blocked", youtube_ms: null,
+          discord_status: "blocked", discord_ms: null,
+          voice_status: "blocked", voice_ms: null,
+          score: 0, average_ping_ms: null, engine_running: false,
+          error: formatErrorMessage(err),
+        });
+        return false;
+      }
+    };
     try {
-      // Phase 1: screen every candidate, YouTube only. Cheap per
-      // candidate (one probe instead of three) — the full set runs only
-      // on the finalists in phase 2.
+      // Screen YouTube first. Quick mode may confirm an early candidate
+      // immediately; otherwise, rank the complete pool for phase 2.
       for (let i = 0; i < candidates.length; i++) {
         if (!await canContinue()) {
           aborted = true;
@@ -352,6 +388,21 @@ export function useAutoTune({
             aborted = true;
             break;
           }
+          // Confirm while the screened process is still running. Limit
+          // early work so difficult networks retain the ranked fallback.
+          if (fastModeRef.current && confirmed.size < AUTO_TUNE_EARLY_CONFIRM_LIMIT && isViableScreen(res)) {
+            if (!await canContinue()) {
+              aborted = true;
+              break;
+            }
+            setAutoTuneProgress({ phase: "final", index: confirmed.size + 1, total: AUTO_TUNE_EARLY_CONFIRM_LIMIT, id });
+            const perfect = await confirmCandidate(id, true);
+            if (aborted) break;
+            if (perfect && fastModeRef.current) {
+              earlyWinner = true;
+              break;
+            }
+          }
         } catch (err) {
           console.error("Screen error:", err);
           screened.push({
@@ -369,7 +420,8 @@ export function useAutoTune({
       // order. Skipped on cancel, on abort, and when no candidate
       // survived the screen — in the last case the classifier hint below
       // reads the screened evidence instead of full results.
-      const finalists = aborted || autoTuneCancelRef.current ? [] : selectFinalists(screened);
+      const finalists = aborted || autoTuneCancelRef.current || earlyWinner ? []
+        : selectFinalists(screened).filter(result => !confirmed.has(result.strategy_id));
       for (let i = 0; i < finalists.length; i++) {
         if (!await canContinue()) {
           aborted = true;
@@ -378,55 +430,8 @@ export function useAutoTune({
         const id = finalists[i].strategy_id;
         setAutoTuneProgress({ phase: "final", index: i + 1, total: finalists.length, id });
         probedAny = true;
-        try {
-          const res = await invoke<StrategyProbeResult>("probe_strategy", { strategyId: id, expected: owned });
-          if (res == null || typeof res !== "object") {
-            // A transport that resolves without a value must not poison
-            // the results array: a null entry crashes the sorted results
-            // comparator (null.score) and the ErrorBoundary kills the
-            // dashboard. Treat it exactly like a failed probe.
-            throw new Error("Проверка не вернула результат");
-          }
-          results.push(res);
-          owned = afterProbe(owned, res);
-          if (res.error === 'ENGINE_CHANGED' || res.error === 'APP_EXITING') {
-            aborted = true;
-            break;
-          }
-          if (res.error && res.error.includes("SVC_UNREACHABLE")) {
-            // Linux: the engine lives in zapret2-svc and the GUI could
-            // not reach it. Report the probe's own message, not the
-            // admin gate text — there is no admin flow on Linux.
-            reportError(res.error);
-            aborted = true;
-            break;
-          }
-          if (res.error && res.error.includes("ADMIN_REQUIRED")) {
-            reportError(t.adminGate.message);
-            aborted = true;
-            break;
-          }
-          // Fast mode: the first perfect full score ends the run — the
-          // remaining finalists cannot beat all-Operational.
-          if (fastModeRef.current && isPerfectProbeResult(res)) break;
-        } catch (err) {
-          console.error("Probe error:", err);
-          results.push({
-            strategy_id: id,
-            engine_pid: null,
-            strategy_name: id,
-            youtube_status: "blocked",
-            youtube_ms: null,
-            discord_status: "blocked",
-            discord_ms: null,
-            voice_status: "blocked",
-            voice_ms: null,
-            score: 0,
-            average_ping_ms: null,
-            engine_running: false,
-            error: formatErrorMessage(err),
-          });
-        }
+        const perfect = await confirmCandidate(id, false);
+        if (aborted || (fastModeRef.current && perfect)) break;
       }
     } catch (err) {
       aborted = true;
