@@ -301,6 +301,19 @@ export interface AppSettings {
   active_transport_id?: string | null;
 }
 
+export type EconomyMode = 'auto' | 'on' | 'off';
+
+export interface NetworkContext {
+  id: string | null;
+  kind: string;
+  metered: boolean | null;
+  economy_mode: EconomyMode;
+  economy: boolean;
+  label: string;
+  preferred_strategy: string | null;
+  verified_at: number | null;
+}
+
 /** Release information returned by the `check_for_updates` IPC command. */
 export interface UpdateInfo {
   current_version: string;

@@ -55,14 +55,14 @@ if (!targets || !ts.isArrayLiteralExpression(targets) || !targets.elements.every
 }
 
 for (const platform of ['windows', 'linux']) {
-  const files = ['commands', 'dns_check', 'engine/probes', 'engine/supervisor', 'engine/tgproxy', 'engine/transport',
+  const files = ['commands', 'dns_check', 'network', 'engine/probes', 'engine/supervisor', 'engine/tgproxy', 'engine/transport',
     'engine/youtube_probe', 'engine/youtube_assets', 'engine/block_classifier', 'engine/speedtest',
     'platform/mod', 'platform/windivert_common', ...['settings', 'updater', 'doctor', 'dns', 'lists', 'process', 'smart_hosts', 'conflicts']
       .map(name => `platform/${platform}/${name}`)];
   const rust = files.map(file => read(`src-tauri/src/${file}.rs`)).join('\n');
   const structs = new Map(Array.from(rust.matchAll(/^pub struct (\w+) \{([\s\S]*?)^\}/gm), m => [m[1], m[2]]));
   const enums = new Map(Array.from(rust.matchAll(/^#\[serde\(rename_all = "(lowercase|snake_case)"\)\]\s*pub enum (\w+) \{([\s\S]*?)^\}/gm), m => [m[2], m]));
-  for (const name of ['DnsProtocol', 'SupervisorState', 'ProbeStatus', 'SplitTunnelMode', 'YoutubeNodeVerdict', 'AssetVerdict', 'DiagnosisClass', 'ClassifierStage']) {
+  for (const name of ['DnsProtocol', 'EconomyMode', 'SupervisorState', 'ProbeStatus', 'SplitTunnelMode', 'YoutubeNodeVerdict', 'AssetVerdict', 'DiagnosisClass', 'ClassifierStage']) {
     const declaration = source.statements.find(s => ts.isTypeAliasDeclaration(s) && s.name.text === name);
     if (!declaration) throw new Error(`Missing TypeScript alias for ${name}`);
     checkEnum(`${platform} ${name}`, enums.get(names[name] ?? name), literalValues(declaration.type));

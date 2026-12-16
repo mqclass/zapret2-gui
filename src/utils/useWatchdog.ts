@@ -31,6 +31,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useI18n } from "../i18n";
 import { notifyUser } from "./notify";
 import { formatErrorMessage } from './error';
+import { readNetwork } from './network';
 import { AUTO_TUNE_CANDIDATES } from "../components/DiagnosticsCard";
 import {
   degradedServices,
@@ -55,6 +56,7 @@ import type {
 export interface UseWatchdogOptions {
   enabled: boolean;
   intervalMinutes: number;
+  networkId?: string | null;
   strategies: LuaStrategy[];
   onApplyStrategy: (
     id: string,
@@ -92,7 +94,7 @@ export function useWatchdog(options: UseWatchdogOptions): void {
     };
     // Tick reads fresh values from optsRef; only the cadence restarts here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [options.enabled, options.intervalMinutes]);
+  }, [options.enabled, options.intervalMinutes, options.networkId]);
 
   async function tick(): Promise<void> {
     // A tick is async and the interval does not await it: a slow
@@ -112,8 +114,12 @@ export function useWatchdog(options: UseWatchdogOptions): void {
   }
 
   async function tickOnce(version: number): Promise<void> {
+    // The window may have spent hours in the tray on a different connection.
+    // Refresh the OS cost before issuing any background network request.
+    const network = await readNetwork();
     const cancelled = () => version !== revision.current || !optsRef.current.enabled ||
-      isAutoTuneModalOpen() || isClassifierModalOpen();
+      isAutoTuneModalOpen() || isClassifierModalOpen() || network.economy ||
+      network.id !== optsRef.current.networkId;
     if (cancelled() || isProbeCycleRunning()) return;
     // A hidden window has no heartbeat. Even the same preset may have
     // restarted in the tray, so bind both samples to the live process.
@@ -169,6 +175,7 @@ export function useWatchdog(options: UseWatchdogOptions): void {
         candidates: AUTO_TUNE_CANDIDATES,
         trigger,
         isCancelled: cancelled,
+        networkId: optsRef.current.networkId ?? null,
       });
       if (!cycle || cycle.restore.state === 'interrupted') return;
       const { results, restore } = cycle;

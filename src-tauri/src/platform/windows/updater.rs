@@ -644,7 +644,7 @@ fn is_user_list_file(name: &str) -> bool {
 /// personal domain additions.
 fn restore_user_data(backup: &Path, install: &Path) -> Result<(), String> {
     // 1. Known user-owned config files.
-    for rel in ["configs/app_settings.json", "configs/custom_profiles.json"] {
+    for rel in ["configs/app_settings.json", "configs/custom_profiles.json", "configs/network_profiles.json", "installed.txt"] {
         let src = backup.join(rel);
         if src.is_file() {
             let dst = install.join(rel);
@@ -654,6 +654,17 @@ fn restore_user_data(backup: &Path, install: &Path) -> Result<(), String> {
             }
             fs::copy(&src, &dst)
                 .map_err(|e| format!("Cannot restore {}: {e}", src.display()))?;
+        }
+    }
+
+    // Inno's uninstall log must travel with its executable. A previous
+    // installation can use another index; do not assume unins000.
+    for entry in fs::read_dir(backup).map_err(|e| format!("Cannot read backup: {e}"))? {
+        let entry = entry.map_err(|e| format!("Cannot read backup: {e}"))?;
+        if entry.file_type().map_err(|e| e.to_string())?.is_file()
+            && is_uninstaller_file(&entry.file_name().to_string_lossy()) {
+            fs::copy(entry.path(), install.join(entry.file_name()))
+                .map_err(|e| format!("Cannot restore uninstaller: {e}"))?;
         }
     }
 
@@ -695,6 +706,13 @@ fn restore_user_data(backup: &Path, install: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn is_uninstaller_file(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let Some((stem, ext)) = name.rsplit_once('.') else { return false; };
+    let Some(index) = stem.strip_prefix("unins") else { return false; };
+    index.len() == 3 && index.bytes().all(|b| b.is_ascii_digit()) && matches!(ext, "exe" | "dat" | "msg")
 }
 
 /// The single backup slot next to the installation directory:
@@ -1304,8 +1322,18 @@ mod tests {
         // A shipped (non-user) list must NOT be carried over.
         fs::write(backup.join("bin/lists/list-general.txt"), "shipped\r\n").unwrap();
         fs::create_dir_all(&install).unwrap();
+        fs::create_dir_all(backup.join("configs")).unwrap();
+        fs::write(backup.join("configs/network_profiles.json"), "local-profile").unwrap();
+        for name in ["installed.txt", "unins001.exe", "unins001.dat", "unins001.msg", "unins-custom.exe"] {
+            fs::write(backup.join(name), name).unwrap();
+        }
 
         restore_user_data(&backup, &install).unwrap();
+        assert_eq!(fs::read_to_string(install.join("configs/network_profiles.json")).unwrap(), "local-profile");
+        for name in ["installed.txt", "unins001.exe", "unins001.dat", "unins001.msg"] {
+            assert_eq!(fs::read_to_string(install.join(name)).unwrap(), name);
+        }
+        assert!(!install.join("unins-custom.exe").exists());
 
         let dest = install.join("bin/lists");
         assert_eq!(

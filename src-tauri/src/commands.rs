@@ -718,9 +718,14 @@ pub async fn probe_strategy(
     strategy_id: String,
     expected: EngineSnapshot,
     reuse_running: Option<bool>,
+    network_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<crate::engine::probes::StrategyProbeResult, String> {
     let _probe = state.strategy_probe_lock.try_lock().map_err(|_| "PROBE_BUSY".to_string())?;
+    let network = match crate::network::begin(network_id).await {
+        Ok(network) => network,
+        Err(e) => return Ok(probe_error_result(&strategy_id, &strategy_id, &e)),
+    };
     let strategy_name = match resolve_strategy_name(&strategy_id) {
         Some(name) => name,
         None => {
@@ -765,6 +770,20 @@ pub async fn probe_strategy(
         return Ok(probe_error_result(&strategy_id, &strategy_name, &e));
     }
 
+    {
+        let revision = state.start_gate.read().await;
+        if *revision != expected.engine_revision || state.exit_started.load(Ordering::SeqCst) {
+            return Ok(probe_error_result(&strategy_id, &strategy_name, "ENGINE_CHANGED"));
+        }
+        if let Err(e) = crate::network::finish(network, (score == 6).then(|| strategy_id.clone())).await {
+            let mut result = probe_error_result(&strategy_id, &strategy_name, &e);
+            // The check failed after we launched this process. Preserve its
+            // ownership so cancellation can restore or stop our own engine.
+            result.engine_pid = Some(running);
+            return Ok(result);
+        }
+    }
+
     Ok(crate::engine::probes::StrategyProbeResult {
         strategy_id,
         engine_pid: Some(running),
@@ -793,9 +812,14 @@ pub async fn probe_strategy(
 pub async fn probe_strategy_screen(
     strategy_id: String,
     expected: EngineSnapshot,
+    network_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<crate::engine::probes::StrategyScreenResult, String> {
     let _probe = state.strategy_probe_lock.try_lock().map_err(|_| "PROBE_BUSY".to_string())?;
+    let network = match crate::network::begin(network_id).await {
+        Ok(network) => network,
+        Err(e) => return Ok(screen_error_result(&strategy_id, &strategy_id, &e)),
+    };
     let strategy_name = match resolve_strategy_name(&strategy_id) {
         Some(name) => name,
         None => {
@@ -817,6 +841,11 @@ pub async fn probe_strategy_screen(
 
     if let Err(e) = probe_engine_state(&backend, &strategy_id, running).await {
         return Ok(screen_error_result(&strategy_id, &strategy_name, &e));
+    }
+    if let Err(e) = crate::network::finish(network, None).await {
+        let mut result = screen_error_result(&strategy_id, &strategy_name, &e);
+        result.engine_pid = Some(running);
+        return Ok(result);
     }
 
     Ok(crate::engine::probes::StrategyScreenResult {

@@ -209,6 +209,7 @@ export interface HeadlessCycleDeps {
   trigger: RunningPreset;
   /** Abort between probes (e.g. the user opened the manual modal). */
   isCancelled: () => boolean;
+  networkId?: string | null;
 }
 
 /**
@@ -242,6 +243,7 @@ export async function runHeadlessAutoTune(
           const res = await invoke<StrategyProbeResult>("probe_strategy", {
             strategyId: id,
             expected: owned,
+            networkId: deps.networkId ?? null,
           });
           if (res == null || typeof res !== "object") {
             // Same latent hole as the manual modal: a null probe result
@@ -251,7 +253,7 @@ export async function runHeadlessAutoTune(
           }
           results.push(res);
           owned = afterProbe(owned, res);
-          if (res.error && /ADMIN_REQUIRED|SVC_UNREACHABLE|ENGINE_CHANGED|APP_EXITING/.test(res.error)) {
+          if (res.error && /ADMIN_REQUIRED|SVC_UNREACHABLE|ENGINE_CHANGED|APP_EXITING|NETWORK_/.test(res.error)) {
             results.length = 0;
             break;
           }

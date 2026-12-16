@@ -1,5 +1,6 @@
 mod commands;
 mod dns_check;
+mod network;
 mod gui_instance;
 mod warp;
 mod engine;
@@ -44,6 +45,13 @@ async fn main() {
 
     // 0. WebView2 pre-flight: the UI cannot render without the system WebView2
     //    runtime. Show a plain-language dialog instead of a raw framework error.
+    #[cfg(windows)]
+    let _installer_guard = unsafe {
+        // Inno Setup checks this handle before replacing or deleting files.
+        // It remains open for the entire GUI lifetime, including time in tray.
+        windows::Win32::System::Threading::CreateMutexW(None, false,
+            windows::core::w!("Global\\zapret2-gui-install-running")).ok()
+    };
     crate::platform::webview_check::ensure_webview2();
 
     // 1. Enforce Administrator elevation for WinDivert driver registration.
@@ -403,6 +411,8 @@ async fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            network::get_network_context,
+            network::set_network_preferences,
             commands::get_system_status,
             commands::get_supervisor_status,
             commands::list_strategies,

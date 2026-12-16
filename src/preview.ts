@@ -4,7 +4,7 @@ import { emit } from '@tauri-apps/api/event';
 import { readStoredAccent } from './utils/accent';
 import { targets, type Target } from './utils/probeHistory';
 import type { Language, Translations } from './i18n/types';
-import type { AppSettings, DnsStatus, EngineSnapshot, ProbeMetric, SmartHostsStatus, StrategyProbeResult, StrategyScreenResult, TelegramRoutes, TgProxyStatus, UpdatePrefs } from './types';
+import type { AppSettings, DnsStatus, EngineSnapshot, NetworkContext, ProbeMetric, SmartHostsStatus, StrategyProbeResult, StrategyScreenResult, TelegramRoutes, TgProxyStatus, UpdatePrefs } from './types';
 
 document.title = 'zapret2 • Демо';
 document.documentElement.dataset.preview = 'true';
@@ -55,6 +55,10 @@ let started = 0;
 let simulatedPid = 1000;
 let engineRevision = 0;
 let autostart = false;
+const previewNetwork: NetworkContext = {
+  id: 'demo-network', kind: 'wifi', metered: false, economy_mode: 'auto', economy: false,
+  label: '', preferred_strategy: null, verified_at: null,
+};
 const settings: AppSettings = { split_tunnel_mode: 'full', game_filter_tcp: '1024-65535', game_filter_udp: '1024-65535',
   dns_provider: 'system', accent_color: readStoredAccent(), notifications_enabled: false, watchdog_enabled: false };
 const telegram: TgProxyStatus = { state: 'stopped', host: '127.0.0.1', port: 1443, secret: '', tg_link: '', uptime_secs: 0,
@@ -120,12 +124,17 @@ async function simulateProbe(id: string, screenOnly: boolean, reuseRunning: bool
   };
   if (screenOnly) return screen;
   const discordOk = index % 3 !== 0;
-  return {
+  const result: StrategyProbeResult = {
     ...screen, discord_status: !sameRun ? 'blocked' : discordOk ? 'operational' : 'degraded',
     discord_ms: sameRun ? latency + 3 : null, voice_status: sameRun ? 'operational' : 'blocked',
     voice_ms: sameRun ? latency + 6 : null, score: !sameRun ? 0 : discordOk ? 6 : 5,
     average_ping_ms: sameRun ? latency + 3 : null,
   };
+  if (result.score === 6) {
+    previewNetwork.preferred_strategy = id;
+    previewNetwork.verified_at = epoch();
+  }
+  return result;
 }
 
 const measured = new Map<Target, ProbeMetric>();
@@ -148,6 +157,15 @@ function probes(requested: readonly Target[] = targets) {
 mockIPC(async (command, payload) => {
   const args = payload as Record<string, unknown> | undefined;
   switch (command) {
+    case 'get_network_context': return { ...previewNetwork };
+    case 'set_network_preferences': {
+      if (args?.networkId && args.networkId !== previewNetwork.id) throw new Error('NETWORK_CHANGED');
+      if (args?.forget) { previewNetwork.label = ''; previewNetwork.preferred_strategy = null; previewNetwork.verified_at = null; }
+      else if (typeof args?.label === 'string') previewNetwork.label = args.label;
+      previewNetwork.economy_mode = args?.mode as NetworkContext['economy_mode'];
+      previewNetwork.economy = previewNetwork.economy_mode === 'on' || (previewNetwork.economy_mode === 'auto' && previewNetwork.metered === true);
+      return { ...previewNetwork };
+    }
     // The browser owns its title bar. Mock the desktop window controls too.
     case 'plugin:window|start_dragging':
     case 'plugin:window|toggle_maximize':

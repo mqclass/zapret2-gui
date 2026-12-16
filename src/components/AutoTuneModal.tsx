@@ -14,6 +14,7 @@ import { shouldOfferClassifier } from "../utils/classifier";
 import { NavTab } from "./Sidebar";
 import { useI18n } from "../i18n";
 import { formatErrorMessage } from "../utils/error";
+import { preferCandidate, readNetwork } from '../utils/network';
 import {
   installedCandidates,
   afterProbe,
@@ -263,6 +264,7 @@ export function useAutoTune({
     // probe fails fast with ADMIN_REQUIRED, which aborts the loop below.
     let initial: EngineSnapshot;
     let candidates: string[];
+    let networkId: string | null = null;
     try {
       let st = await liveStatus();
       for (
@@ -284,6 +286,9 @@ export function useAutoTune({
         throw new Error(t.diagnostics.autoTuneCustom);
       }
       candidates = await installedCandidates(AUTO_TUNE_CANDIDATES);
+      const network = await readNetwork().catch(() => null);
+      networkId = network?.id ?? null;
+      candidates = preferCandidate(candidates, network);
     } catch (err) {
       console.error("Auto-tune pre-check error:", err);
       reportError(formatErrorMessage(err));
@@ -322,14 +327,17 @@ export function useAutoTune({
       confirmed.add(id);
       try {
         const res = await invoke<StrategyProbeResult>("probe_strategy", {
-          strategyId: id, expected: owned, reuseRunning,
+          strategyId: id, expected: owned, reuseRunning, networkId,
         });
         if (res == null || typeof res !== "object") {
           throw new Error("Проверка не вернула результат");
         }
         results.push(res);
         owned = afterProbe(owned, res);
-        if (res.error === 'ENGINE_CHANGED' || res.error === 'APP_EXITING') aborted = true;
+        if (res.error === 'ENGINE_CHANGED' || res.error === 'APP_EXITING' || res.error?.startsWith('NETWORK_')) {
+          if (res.error?.startsWith('NETWORK_')) reportError(t.network.changed);
+          aborted = true;
+        }
         else if (res.error?.includes("SVC_UNREACHABLE")) {
           reportError(res.error);
           aborted = true;
@@ -363,7 +371,7 @@ export function useAutoTune({
         setAutoTuneProgress({ phase: "screen", index: i + 1, total: candidates.length, id });
         probedAny = true;
         try {
-          const res = await invoke<StrategyScreenResult>("probe_strategy_screen", { strategyId: id, expected: owned });
+          const res = await invoke<StrategyScreenResult>("probe_strategy_screen", { strategyId: id, expected: owned, networkId });
           if (res == null || typeof res !== "object") {
             // Same null-transport guard as the full probe below: a null
             // entry would crash the ranking comparator.
@@ -371,7 +379,8 @@ export function useAutoTune({
           }
           screened.push(res);
           owned = afterProbe(owned, res);
-          if (res.error === 'ENGINE_CHANGED' || res.error === 'APP_EXITING') {
+          if (res.error === 'ENGINE_CHANGED' || res.error === 'APP_EXITING' || res.error?.startsWith('NETWORK_')) {
+            if (res.error?.startsWith('NETWORK_')) reportError(t.network.changed);
             aborted = true;
             break;
           }
@@ -469,6 +478,7 @@ export function useAutoTune({
       setAutoTuneProgress(null);
       autoTuneRunningRef.current = false;
       setProbeCycleRunning(false);
+      void readNetwork().catch(() => {});
     }
   }, [t, reportError]);
 

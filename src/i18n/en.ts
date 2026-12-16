@@ -1,6 +1,20 @@
 import { Translations } from "./types";
 
 export const en: Translations = {
+  network: {
+    changed: 'The network or settings changed during auto-tune. Run the check again.',
+    verified: 'Last successful check', retry: 'Retry',
+    title: 'Network and data saving', description: 'Successful selection is remembered separately for each network. The saved candidate is checked first.',
+    connection: 'Connection', unknown: 'Unknown', wifi: 'Wi-Fi', wired: 'Wired network', cellular: 'Mobile network',
+    costUnknown: 'Data limit unknown', metered: 'Windows reports a data restriction', unrestricted: 'Windows reports no data restriction',
+    economy: 'Data saving', auto: 'Use Windows settings', on: 'On', off: 'Off', active: 'Active', inactive: 'Inactive',
+    economyHint: 'Checks response times less often, pauses automatic list downloads and background strategy selection. Manual checks remain available. Does not change video quality or your data plan.',
+    label: 'Name this network', labelPlaceholder: 'Home, work or hotspot', save: 'Save', forget: 'Forget network',
+    remembered: 'Check first', noStrategy: 'No recent successful selection for this network.',
+    privacy: 'Profiles stay on this computer. Results remain current for 7 days; changes to settings or engine files clear their priority.',
+    watchdogPaused: 'Watchdog paused by data savings mode',
+    error: 'Could not read or save this profile. Check your connection and try again.',
+  },
   header: {
     title: "zapret2",
     version: "v1.7.0-beta.1",

@@ -41,6 +41,8 @@ import {
   writeDraftAccent,
 } from "../../utils/accent";
 import { ThemePicker } from "../ThemePicker";
+import { NetworkSettings } from '../NetworkSettings';
+import { useNetwork } from '../../utils/network';
 import { ExpertNav } from '../ExpertNav';
 import { useTheme } from "../../utils/theme";
 
@@ -159,6 +161,7 @@ engineDebug,
     updateInfo,
   }) => {
     const { language, setLanguage, t } = useI18n();
+    const network = useNetwork();
     // Subscribed so the accent swatches re-evaluate the theme default
     // (currentAccentFill) right after a theme switch.
     useTheme();
@@ -391,6 +394,7 @@ engineDebug,
       // 7px scrollable at 1050x760.
       return (
         <div className="space-y-3 max-w-4xl">
+          <NetworkSettings />
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
             <ThemePicker className="lg:col-span-2 stagger-item" />
             {/* Accent color — full width */}
@@ -506,6 +510,7 @@ engineDebug,
               <p className="text-[11px] text-ink4 leading-relaxed">
                 {t.settingsTab.watchdogShort}
               </p>
+              {watchdogOn && network?.economy && <p className="text-[11px] text-accent">{t.network.watchdogPaused}</p>}
 
               {/* Label above the chips: label + 4 chips on one line
                   wrapped "60 мин" onto a second row. */}
@@ -646,6 +651,7 @@ engineDebug,
 
     return (
       <div className="expert-page expert-settings">
+        <NetworkSettings />
         <ExpertNav links={[["expert-system", t.expert.system], ["expert-watchdog", t.expert.watchdog],
           ["expert-updates", t.expert.updates], ["expert-theme", t.expert.appearance], ["expert-apps", t.expert.apps]]}/>
         {/* System & Engine Section */}
@@ -900,6 +906,7 @@ engineDebug,
                 <p className="text-[11px] text-ink4 max-w-lg leading-relaxed">
                   {t.settingsTab.watchdogDesc}
                 </p>
+                {watchdogOn && network?.economy && <p className="text-[11px] text-accent">{t.network.watchdogPaused}</p>}
                 <label className="flex items-center gap-2 pt-1 text-[11px] text-ink4">
                   <span>{t.settingsTab.watchdogIntervalLabel}</span>
                   <select

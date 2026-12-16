@@ -1,6 +1,13 @@
 export type Language = "ru" | "en" | "uk";
 
 export interface Translations {
+  network: {
+    title: string; description: string; connection: string; unknown: string;
+    wifi: string; wired: string; cellular: string; costUnknown: string; metered: string; unrestricted: string;
+    economy: string; auto: string; on: string; off: string; active: string; inactive: string; economyHint: string;
+    label: string; labelPlaceholder: string; save: string; forget: string; remembered: string; noStrategy: string;
+    privacy: string; error: string; changed: string; verified: string; retry: string; watchdogPaused: string;
+  };
   header: {
     title: string;
     version: string;

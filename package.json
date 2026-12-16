@@ -9,6 +9,7 @@
     "build": "node scripts/check-ipc.mjs && tsc && vite build",
     "lint": "oxlint --deny correctness src",
     "test:autotune": "node scripts/check-autotune.mjs",
+    "test:network": "node scripts/check-network.mjs",
     "preview": "vite preview",
     "predemo": "vite build --mode demo --outDir dist-demo",
     "demo": "vite preview --outDir dist-demo --host 127.0.0.1",

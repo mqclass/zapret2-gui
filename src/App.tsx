@@ -49,6 +49,7 @@ import {
   readDraftAccent,
 } from "./utils/accent";
 import { useWatchdog } from "./utils/useWatchdog";
+import { networkSnapshot, readNetwork, useNetwork } from './utils/network';
 import { EngineLogContext, useEngineLogs } from './utils/useEngineLogs';
 import { isProbeCycleRunning, onProbeCycleEnd } from "./utils/watchdog";
 import { save } from "@tauri-apps/plugin-dialog";
@@ -70,6 +71,14 @@ const pageVariants = {
 };
 
 export const App: React.FC = () => {
+  const network = useNetwork();
+  useEffect(() => {
+    const refresh = () => { if (!document.hidden) void readNetwork().catch(() => {}); };
+    refresh();
+    const timer = window.setInterval(refresh, 30_000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', refresh); };
+  }, []);
   const { t } = useI18n();
 
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
@@ -592,6 +601,7 @@ export const App: React.FC = () => {
     let cancelled = false;
     const maybeRefreshHosts = async () => {
       try {
+        if ((await readNetwork()).economy) return;
         await invoke("maybe_refresh_smart_hosts");
       } catch (err) {
         if (!cancelled) console.debug("Smart hosts refresh skipped:", err);
@@ -669,14 +679,16 @@ export const App: React.FC = () => {
     setDiagnostics(null);
   }, []);
 
+  useEffect(() => { invalidateMetrics(); }, [network?.id, invalidateMetrics]);
+
   // Treat a fast stop/start pair as one change. If nobody is displaying
   // measurements, let the next visible panel request just its own services.
   const scheduleRefresh = useCallback(() => {
     invalidateMetrics();
-    if (document.hidden || isProbeCycleRunning()) return;
+    if (document.hidden || isProbeCycleRunning() || networkSnapshot()?.economy) return;
     refreshTimer.current = window.setTimeout(() => {
       refreshTimer.current = undefined;
-      if (!document.hidden && scheduleMetrics.current) void handleRefreshProbes();
+      if (!document.hidden && scheduleMetrics.current && !networkSnapshot()?.economy) void handleRefreshProbes();
     }, 1000);
   }, [handleRefreshProbes, invalidateMetrics]);
   useEffect(() => () => window.clearTimeout(refreshTimer.current), []);
@@ -696,11 +708,11 @@ export const App: React.FC = () => {
     : expertLayout.hidden.includes('services') ? null : expertLayout.services;
   const changingEngine = status.state === 'starting' || status.state === 'stopping';
   useEffect(() => {
-    if (!visibleTargets?.length || changingEngine) return;
+    if (!visibleTargets?.length || changingEngine || !network) return;
     let disposed = false;
     let pending = false;
     let timer: number | undefined;
-    const nextCheck = (id: Target) => (lastMetrics.current[id] ?? -Infinity) + 30000;
+    const nextCheck = (id: Target) => (lastMetrics.current[id] ?? -Infinity) + (network?.economy ? 300_000 : 30_000);
     const schedule = () => {
       window.clearTimeout(timer);
       if (disposed || pending || document.hidden || isProbeCycleRunning() ||
@@ -742,7 +754,7 @@ export const App: React.FC = () => {
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', schedule);
     };
-  }, [visibleTargets, changingEngine]);
+  }, [visibleTargets, changingEngine, network?.economy, network?.id, network != null]);
 
   // Initial data loading and event subscriptions
   useEffect(() => {
@@ -1060,10 +1072,11 @@ export const App: React.FC = () => {
   // Strategy watchdog: background light checks + auto-escalation on
   // confirmed degradation. Hook only, no UI of its own.
   useWatchdog({
-    enabled: watchdogOn,
+    enabled: watchdogOn && network != null && !network.economy,
     intervalMinutes: watchdogInterval,
     strategies,
     onApplyStrategy: handleStartStrategy,
+    networkId: network?.id ?? null,
   });
 
   const handleStop = useCallback(async () => {

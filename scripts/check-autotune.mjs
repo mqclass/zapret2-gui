@@ -12,7 +12,7 @@ const compile = path => ts.transpileModule(read(path), {
 const errorCode = compile('src/utils/error.ts');
 const cycleCode = compile('src/utils/watchdog.ts');
 
-function fixture({ outcomes = {}, installed = ['a', 'current', 'b'], onProbe, onList } = {}) {
+function fixture({ outcomes = {}, installed = ['a', 'current', 'b'], onProbe, onList, networkError } = {}) {
   let state = {
     engine_revision: 7, state: 'running', pid: 1,
     active_strategy: 'current', active_custom_args: false,
@@ -45,7 +45,7 @@ function fixture({ outcomes = {}, installed = ['a', 'current', 'b'], onProbe, on
       const points = status => status === 'operational' ? 2 : status === 'degraded' ? 1 : 0;
       return {
         strategy_id: id, strategy_name: id, engine_pid: state.pid,
-        engine_running: true, error: null,
+        engine_running: !networkError || id !== 'a', error: id === 'a' ? networkError ?? null : null,
         youtube_status: statuses[0], discord_status: statuses[1], voice_status: statuses[2],
         youtube_ms: 50, discord_ms: 60, voice_ms: 70, average_ping_ms: 60,
         score: statuses.reduce((sum, status) => sum + points(status), 0),
@@ -148,5 +148,17 @@ await check('an absent present preset is not added to the installed pool', async
   assert.equal((await f.run()).restore.state, 'restored');
   assert.deepEqual(f.probes, ['a']);
 });
+
+for (const networkError of ['NETWORK_CHANGED', 'NETWORK_CONFIGURATION_CHANGED', 'NETWORK_UNAVAILABLE']) {
+  await check(`${networkError} discards scores and restores the process launched by the cycle`, async () => {
+    const f = fixture({ networkError });
+    const result = await f.run();
+    assert.deepEqual(f.probes, ['current', 'a']);
+    assert.deepEqual(f.starts, ['current']);
+    assert.equal(result.results.length, 0);
+    assert.equal(result.restore.state, 'restored');
+    assert.equal(f.snapshot().active_strategy, 'current');
+  });
+}
 
 console.log(`${checked} auto-tune checks passed`);

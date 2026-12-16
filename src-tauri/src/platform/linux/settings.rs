@@ -379,7 +379,7 @@ pub(crate) fn config_dir() -> PathBuf {
     dir
 }
 
-fn get_settings_file_path() -> PathBuf {
+pub(crate) fn get_settings_file_path() -> PathBuf {
     config_dir().join("app_settings.json")
 }
 

@@ -65,6 +65,8 @@ jobs:
         run: |
           npm run test:autotune
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run test:network
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/check-lua.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src-tauri/Cargo.toml
@@ -157,6 +159,23 @@ jobs:
             Compress-Archive -Path "$pkgDir/*" -DestinationPath "./zapret2-${env:PKG_VER}-windows-x64.zip" -CompressionLevel Optimal
           }
 
+      - name: Build Windows installer
+        shell: pwsh
+        run: ./scripts/build_installer.ps1 -PackageDir ./release-pkg -OutputDir ./installer-output
+
+      - name: Test installer lifecycle without starting the engine
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem ./installer-output -Filter '*-setup.exe' | Select-Object -ExpandProperty FullName
+          ./scripts/test_installer.ps1 -SetupPath $setup
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: zapret2-${{ env.PKG_VER }}-windows-x64-setup
+          path: ./installer-output/
+          if-no-files-found: error
+
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
@@ -171,6 +190,8 @@ jobs:
           name: zapret2 ${{ github.ref_name }}
           files: |
             ./zapret2-*-windows-x64.zip
+            ./installer-output/*.exe
+            ./installer-output/*.sha256
           draft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
@@ -205,6 +226,7 @@ jobs:
       - name: Build frontend
         run: |
           npm run test:autotune
+          npm run test:network
           npm run build
 
       - name: Setup runtime binaries

@@ -108,6 +108,8 @@ Open **Expert → Speed & DNS → Test your DNS server** to compare response tim
 
 Open **Settings → Theme** to choose from six dark themes and two light ones, Mist and Daylight. You can also preview the experimental Slate design and adjust the accent color independently.
 
+On Windows, **Settings → Network and data savings** remembers successful automatic selections separately for each network and checks the saved strategy first. Results stay current for seven days until settings or engine files change. You can name the current network or forget its profile. Enable data savings manually or let Windows' metered connection setting control it: response checks run less often, while automatic list downloads and the watchdog pause. Manual checks remain available. This reduces the app's background requests; it does not change video quality or your provider's billing rules.
+
 <p align="center">
   <img src="assets/themes-en.png" width="820" alt="Beta themes including Dawn, Dusk, Aurora, Deep, Sakura, Graphite, Mist and Daylight" />
 </p>

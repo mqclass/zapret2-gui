@@ -424,7 +424,7 @@ fn dpapi_unprotect(stored: &str) -> Result<String, String> {
     text.map_err(|_| "dpapi payload is not UTF-8".to_string())
 }
 
-fn get_settings_file_path() -> PathBuf {
+pub(crate) fn get_settings_file_path() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
             let p = parent.join("configs");
