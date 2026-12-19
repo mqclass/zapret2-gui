@@ -1,6 +1,6 @@
 [package]
 name = "zapret2-supervisor"
-version = "1.7.0-beta.1"
+version = "1.7.0"
 description = "Desktop supervisor for zapret and zapret2"
 authors = ["zapret2-gui"]
 edition = "2021"

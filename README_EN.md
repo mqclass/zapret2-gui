@@ -21,7 +21,7 @@
 <p align="center">
   <img src="assets/screenshot-en.png" width="900" alt="Home in the Dawn theme with a sun-shaped start button, service shortcuts and response times" />
   <br />
-  <sub>Preview of 1.7.0-beta.1 · Dawn theme · Simulated connection data</sub>
+  <sub>Version 1.7.0 · Dawn theme · Simulated connection data</sub>
 </p>
 
 I wanted zapret2-gui to be easy to use from the first launch. Choose a service on the home screen and press the start button. The app loads a preset for that service.
@@ -36,15 +36,15 @@ The [zapret2](https://github.com/bol-van/zapret2) engine runs on your computer. 
 - **Per-app routing.** Apply settings only to selected programs, or exclude them instead.
 - **DNS.** Provider presets, your own IPv4 addresses, and split DNS for specific domains only.
 - **Strategy watchdog.** Checks the connection periodically and can run automatic selection and switch presets when quality drops.
-- **Diagnostics.** Check response times and view logs. In the beta, you can also prepare a report in the app.
-- **Themes and languages.** The beta includes eight themes. The interface supports English, Russian and Ukrainian.
+- **Diagnostics.** Check response times and view logs. You can also prepare a test report in the app.
+- **Themes and languages.** Eight themes are included. The interface supports English, Russian and Ukrainian.
 
 ## First launch
 
-Start with [stable release 1.6.0](https://github.com/mqclass/zapret2-gui/releases/tag/v1.6.0) on **Windows 10 or 11, x64**. Its layout differs from the beta preview above.
+Download [stable release 1.7.0](https://github.com/mqclass/zapret2-gui/releases/tag/v1.7.0) for **Windows 10 or 11, x64**.
 
-1. Under **Assets**, download `zapret2-v1.6.0-windows-x64.zip`. Skip the **Source code** archives.
-2. Extract the entire archive into its own folder. Run `zapret2.exe` and approve the Windows prompt. The WinDivert network driver requires administrator privileges.
+1. Under **Assets**, download `zapret2-v1.7.0-windows-x64-setup.exe` or `zapret2-v1.7.0-windows-x64.zip`. Skip the **Source code** archives.
+2. Run the installer and approve the Windows prompt, or extract the archive into its own folder and run `zapret2.exe`. The WinDivert network driver requires administrator privileges.
 3. On **Home**, choose **YouTube**, **Discord & games** or **Everything at once**. If you already have a preset selected, press the round start button.
 4. Click **Check now**, then try the feature you need. Play a YouTube video and skip ahead, or join a Discord voice channel and check that you can hear each other.
 
@@ -60,11 +60,11 @@ To **stop the bypass**, press the round button again. Closing the window hides i
 | Discord text chat works but voice fails | Test audio in both directions in the same channel. Note the step where the connection fails. |
 | The app reports a conflict or fails to start a preset | Open **Diagnostics & Logs** and save the first startup error. Check whether another copy of zapret or GoodbyeDPI is running. |
 | A preset that worked yesterday stopped working | Repeat the check on the same network. Run automatic selection and compare the results before and after switching presets. |
-| I can't find the Telegram tab | In 1.6.0, look under **Speed & DNS**. In 1.7.0-beta.1, open **Telegram** or press `Ctrl+4`. |
+| I can't find the Telegram tab | In 1.7.0, open **Telegram** or press `Ctrl+4`. |
 
 If the issue persists, [file a report](https://github.com/mqclass/zapret2-gui/issues/new/choose). Please include your app and Windows versions, provider, built-in preset name and what happened after a restart. “YouTube thumbnails load and playback starts, but skipping ahead leaves the player buffering” gives me much more to work with than “nothing works.”
 
-In the beta, expand a service card and click **Prepare feedback**. Add your own test result, review the text and copy it into the issue. The app never submits feedback automatically. The template excludes IP addresses, personal profile names and logs. Keep full logs, secrets and proxy links out of public reports.
+Expand a service card and click **Prepare feedback**. Add your own test result, review the text and copy it into the issue. The app never submits feedback automatically. The template excludes IP addresses, personal profile names and logs. Keep full logs, secrets and proxy links out of public reports.
 
 ## Customize your setup
 
@@ -76,7 +76,7 @@ Most of what you need is on **Home**. Turn on **Expert** at the bottom of the si
 | Apply settings only to a browser and Discord | Configure per-app routing on **Home**. You can include or exclude specific programs. |
 | Change DNS | In **Speed & DNS**, select a provider or enter custom IPv4 addresses. Split DNS applies the chosen servers only to the listed domains. |
 | Check the connection periodically | Enable the strategy watchdog in **Settings**. If quality drops repeatedly, it can run automatic selection and change the preset. |
-| Start at Windows sign-in | Enable **Autostart**. In the beta, Windows requests administrator approval when a standard user signs in. |
+| Start at Windows sign-in | Enable **Autostart**. Windows requests administrator approval when a standard user signs in. |
 
 <details>
 <summary><strong>Full, strict and gaming modes</strong></summary>
@@ -92,17 +92,17 @@ The switch applies to compatible Flowseal and Lua presets. `zapret2 RU Ultimate`
 <details>
 <summary><strong>Connect Telegram on a computer or phone</strong></summary>
 
-In 1.6.0, open **Speed & DNS → Telegram**. In the beta, choose **Telegram** in the sidebar. Enable the bridge, click **Open in Telegram** and confirm the connection in the client. Send a message and open a photo to check both functions.
+Choose **Telegram** in the sidebar. Enable the bridge, click **Open in Telegram** and confirm the connection in the client. Send a message and open a photo to check both functions.
 
 To connect a phone, enable LAN access and scan the QR code. The phone needs network access to your computer. Keep the computer and bridge running while your phone uses them. Keep the QR code and link private because they contain connection details.
 
-In **1.7.0-beta.1**, you can add up to eight of your own Workers compatible with tg-ws-proxy. Stop the bridge and enter one domain per line without a path or port. Select a media route, click **Save routes** and restart the bridge. Direct mode ignores saved Workers.
+In **1.7.0**, you can add up to eight of your own Workers compatible with tg-ws-proxy. Stop the bridge and enter one domain per line without a path or port. Select a media route, click **Save routes** and restart the bridge. Direct mode ignores saved Workers.
 
 </details>
 
-## What's new in 1.7.0-beta.1
+## What's new in 1.7.0
 
-In the [dev branch](https://github.com/mqclass/zapret2-gui/tree/dev), the sun doubles as the start button. In Expert mode, you can reorder or hide dashboard sections and choose which services to plot. Telegram has a dedicated tab, and each service card lets you prepare feedback.
+The sun doubles as the start button. In Expert mode, you can reorder or hide dashboard sections and choose which services to plot. Telegram has a dedicated tab, and each service card lets you prepare feedback.
 
 Before automatic selection on Home or Diagnostics, choose YouTube, Discord or both. This controls candidate selection, recommendations and when quick mode stops. Partial results are marked separately. Discord checks cover Gateway and CDN; test voice calls in Discord itself.
 
@@ -113,10 +113,10 @@ Open **Settings → Theme** to choose from six dark themes and two light ones, M
 On Windows, **Settings → Network and data savings** remembers successful checks for YouTube, Discord and both services separately for each network. Automatic selection checks the saved strategy for the selected goal first. Results stay current for seven days until settings or engine files change. You can name the current network or forget its profile. Enable data savings manually or let Windows' metered connection setting control it: response checks run less often, while automatic list downloads and the watchdog pause. Manual checks remain available. This reduces the app's background requests; it does not change video quality or your provider's billing rules.
 
 <p align="center">
-  <img src="assets/themes-en.png" width="820" alt="Beta themes including Dawn, Dusk, Aurora, Deep, Sakura, Graphite, Mist and Daylight" />
+  <img src="assets/themes-en.png" width="820" alt="Themes including Dawn, Dusk, Aurora, Deep, Sakura, Graphite, Mist and Daylight" />
 </p>
 
-To try the beta before release, choose a successful [dev build](https://github.com/mqclass/zapret2-gui/actions/workflows/build.yml?query=branch%3Adev) and download the Windows archive under **Artifacts**. GitHub requires sign-in. Extract the beta into a separate folder and quit the running version from the tray before switching. If you find a bug, please [report it in Issues](https://github.com/mqclass/zapret2-gui/issues/new/choose).
+Download official builds from [GitHub Releases](https://github.com/mqclass/zapret2-gui/releases). Quit the running version from the tray before installing an update. If you find a bug, please [report it in Issues](https://github.com/mqclass/zapret2-gui/issues/new/choose).
 
 ## Other platforms
 
@@ -141,7 +141,7 @@ To uninstall, disable launch at login and choose **Remove helper**. Wait for Ins
 
 ## For developers
 
-The UI uses React and TypeScript. Tauri 2 and Rust handle desktop integration and system commands. On Windows, `zapret2.exe` opens the UI, `zapret2-svc.exe` runs the background service and the beta's `zapret2-logon.exe` handles startup from a standard account.
+The UI uses React and TypeScript. Tauri 2 and Rust handle desktop integration and system commands. On Windows, `zapret2.exe` opens the UI, `zapret2-svc.exe` runs the background service and `zapret2-logon.exe` handles startup from a standard account.
 
 <details>
 <summary><strong>Preview the UI or build the Windows app</strong></summary>

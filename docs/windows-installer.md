@@ -1,8 +1,8 @@
 # Windows installer
 
-The Windows workflow builds an experimental Inno Setup installer alongside the
-portable package. Stable 1.6.0 remains a ZIP release. Check the workflow result
-before using a development installer.
+The Windows workflow builds an Inno Setup installer alongside the portable
+package for stable releases. The `v1.7.0` release includes both the installer
+and the portable ZIP.
 
 The installer uses the same `release-pkg` directory as the portable archive. It
 requires administrator rights, supports Windows 10/11 x64, and adds a Start Menu
