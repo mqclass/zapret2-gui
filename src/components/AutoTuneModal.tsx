@@ -7,6 +7,7 @@ import {
   ProbeStatus,
   StrategyProbeResult,
   StrategyScreenResult,
+  ProbeEvidence,
 } from "../types";
 import { ClassifierModal, ClassifierTargetRequest } from "./ClassifierModal";
 import { ProbeStatusBadge } from "./ProbeStatusBadge";
@@ -97,14 +98,25 @@ export const AUTO_TUNE_CANDIDATES = [
 export type AutoTuneGoal = 'youtube' | 'discord' | 'all';
 export const AUTO_TUNE_DEFAULT_GOAL: AutoTuneGoal = 'all';
 
+const unavailableEvidence = (measurement_scope: string): ProbeEvidence => ({
+  schema_version: 1,
+  measurement_scope,
+  attempt_count: 0,
+  success_count: 0,
+  median_ms: null,
+  mean_ms: null,
+  spread_ms: null,
+  unstable: false,
+});
+
 function statusScore(status: ProbeStatus): number {
   return status === 'operational' ? 2 : status === 'degraded' ? 1 : 0;
 }
 
 export function probeGoalScore(result: StrategyProbeResult, goal: AutoTuneGoal): number {
   return goal === 'youtube' ? statusScore(result.youtube_status)
-    : goal === 'discord' ? statusScore(result.discord_status) + statusScore(result.voice_status)
-    : statusScore(result.youtube_status) + statusScore(result.discord_status) + statusScore(result.voice_status);
+    : goal === 'discord' ? statusScore(result.discord_status) + statusScore(result.discord_cdn_status)
+    : statusScore(result.youtube_status) + statusScore(result.discord_status) + statusScore(result.discord_cdn_status);
 }
 
 export function AutoTuneGoalSelect({ value, onChange, disabled }: {
@@ -145,12 +157,13 @@ function screenStatusRank(status: ProbeStatus): number {
 
 function compareScreenResults(a: StrategyScreenResult, b: StrategyScreenResult, goal: AutoTuneGoal): number {
   const statuses = (result: StrategyScreenResult) => goal === 'youtube' ? [result.youtube_status]
-    : goal === 'discord' ? [result.discord_status] : [result.youtube_status, result.discord_status];
+    : goal === 'discord' ? [result.discord_status, result.discord_cdn_status]
+      : [result.youtube_status, result.discord_status, result.discord_cdn_status];
   const rank = (result: StrategyScreenResult) => statuses(result).reduce((sum, status) => sum + screenStatusRank(status), 0);
   const latency = (result: StrategyScreenResult) => {
     const metrics = goal === 'youtube' ? [[result.youtube_status, result.youtube_ms]]
-      : goal === 'discord' ? [[result.discord_status, result.discord_ms]]
-      : [[result.youtube_status, result.youtube_ms], [result.discord_status, result.discord_ms]];
+      : goal === 'discord' ? [[result.discord_status, result.discord_ms], [result.discord_cdn_status, result.discord_cdn_ms]]
+        : [[result.youtube_status, result.youtube_ms], [result.discord_status, result.discord_ms], [result.discord_cdn_status, result.discord_cdn_ms]];
     const values = metrics.filter(([status, ms]) => screenStatusRank(status as ProbeStatus) < 2 && typeof ms === 'number')
       .map(([, ms]) => ms as number);
     return values.length ? Math.floor(values.reduce((sum, ms) => sum + ms, 0) / values.length) : Number.MAX_SAFE_INTEGER;
@@ -167,8 +180,8 @@ function measured(result: StrategyScreenResult): boolean {
 function isViableScreen(r: StrategyScreenResult, goal: AutoTuneGoal = AUTO_TUNE_DEFAULT_GOAL): boolean {
   return (
     measured(r) &&
-    (goal === 'youtube' ? [r.youtube_status] : goal === 'discord' ? [r.discord_status]
-      : [r.youtube_status, r.discord_status]).some(status => status === 'operational' || status === 'degraded')
+    (goal === 'youtube' ? [r.youtube_status] : goal === 'discord' ? [r.discord_status, r.discord_cdn_status]
+      : [r.youtube_status, r.discord_status, r.discord_cdn_status]).some(status => status === 'operational' || status === 'degraded')
   );
 }
 
@@ -182,16 +195,21 @@ function selectFinalists(
 
 function confirmsGoal(res: StrategyProbeResult, goal: AutoTuneGoal): boolean {
   if (!measured(res)) return false;
-  return goal === 'youtube' ? res.youtube_status === 'operational'
-    : goal === 'discord' ? res.discord_status === 'operational' && res.voice_status === 'operational'
-    : res.youtube_status === 'operational' && res.discord_status === 'operational' && res.voice_status === 'operational';
+  const stable = (evidence: ProbeEvidence) => evidence.attempt_count >= 2
+    && evidence.success_count === evidence.attempt_count && !evidence.unstable;
+  return goal === 'youtube' ? res.youtube_status === 'operational' && stable(res.youtube_evidence)
+    : goal === 'discord' ? res.discord_status === 'operational' && stable(res.discord_evidence)
+      && res.discord_cdn_status === 'operational' && stable(res.discord_cdn_evidence)
+    : res.youtube_status === 'operational' && stable(res.youtube_evidence)
+      && res.discord_status === 'operational' && stable(res.discord_evidence)
+      && res.discord_cdn_status === 'operational' && stable(res.discord_cdn_evidence);
 }
 
 function compareGoalResults(a: StrategyProbeResult, b: StrategyProbeResult, goal: AutoTuneGoal): number {
   const latency = (result: StrategyProbeResult) => {
     const metrics = goal === 'youtube' ? [[result.youtube_status, result.youtube_ms]]
-      : goal === 'discord' ? [[result.discord_status, result.discord_ms], [result.voice_status, result.voice_ms]]
-      : [[result.youtube_status, result.youtube_ms], [result.discord_status, result.discord_ms], [result.voice_status, result.voice_ms]];
+      : goal === 'discord' ? [[result.discord_status, result.discord_ms], [result.discord_cdn_status, result.discord_cdn_ms]]
+      : [[result.youtube_status, result.youtube_ms], [result.discord_status, result.discord_ms], [result.discord_cdn_status, result.discord_cdn_ms]];
     const values = metrics.filter(([status, ms]) => (status === 'operational' || status === 'degraded') && typeof ms === 'number')
       .map(([, ms]) => ms as number);
     return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : Number.MAX_SAFE_INTEGER;
@@ -411,8 +429,11 @@ export function useAutoTune({
         results.push({
           strategy_id: id, engine_pid: null, strategy_name: id,
           youtube_status: "blocked", youtube_ms: null,
+          youtube_evidence: unavailableEvidence('youtube_web_body'),
           discord_status: "blocked", discord_ms: null,
-          voice_status: "blocked", voice_ms: null,
+          discord_evidence: unavailableEvidence('discord_gateway'),
+          discord_cdn_status: "blocked", discord_cdn_ms: null,
+          discord_cdn_evidence: unavailableEvidence('discord_cdn_image'),
           score: 0, average_ping_ms: null, engine_running: false,
           error: formatErrorMessage(err),
         });
@@ -420,8 +441,8 @@ export function useAutoTune({
       }
     };
     try {
-      // Screen both services. Quick mode may confirm an early candidate
-      // immediately; otherwise, rank the complete pool for phase 2.
+      // Screen YouTube Web, Discord Gateway and CDN. Quick mode may confirm an
+      // early candidate immediately; otherwise, rank the pool for phase 2.
       for (let i = 0; i < candidates.length; i++) {
         if (!await canContinue()) {
           aborted = true;
@@ -480,8 +501,13 @@ export function useAutoTune({
             strategy_name: id,
             youtube_status: "blocked",
             youtube_ms: null,
+            youtube_evidence: unavailableEvidence('youtube_web'),
             discord_status: 'blocked',
             discord_ms: null,
+            discord_evidence: unavailableEvidence('discord_gateway'),
+            discord_cdn_status: 'blocked',
+            discord_cdn_ms: null,
+            discord_cdn_evidence: unavailableEvidence('discord_cdn_image'),
             engine_running: false,
             error: formatErrorMessage(err),
           });
@@ -679,6 +705,7 @@ export function useAutoTune({
                         <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-ink4">
                           <span className="flex items-center gap-1">YouTube <ProbeStatusBadge status={res.youtube_status} /></span>
                           <span className="flex items-center gap-1">Discord <ProbeStatusBadge status={res.discord_status} /></span>
+                          <span className="flex items-center gap-1">{t.dashboard.svcCdn} <ProbeStatusBadge status={res.discord_cdn_status} /></span>
                         </div>
                       ) : <p className="mt-1.5 text-[11px] text-rose-400">{res.error || t.diagnostics.autoTuneEngineFailed}</p>}
                     </div>
@@ -719,7 +746,14 @@ export function useAutoTune({
                             Discord <ProbeStatusBadge status={res.discord_status} />
                           </span>
                           <span className="flex items-center gap-1 text-ink4">
-                            {t.dashboard.svcVoice} <ProbeStatusBadge status={res.voice_status} />
+                            {t.dashboard.svcCdn} <ProbeStatusBadge status={res.discord_cdn_status} />
+                          </span>
+                          <span className="w-full text-[10px] text-ink5">
+                            {t.diagnostics.autoTuneRepeatLabel}: YouTube {res.youtube_evidence.success_count}/{res.youtube_evidence.attempt_count},
+                            Gateway {res.discord_evidence.success_count}/{res.discord_evidence.attempt_count},
+                            CDN {res.discord_cdn_evidence.success_count}/{res.discord_cdn_evidence.attempt_count}
+                            {[res.youtube_evidence, res.discord_evidence, res.discord_cdn_evidence].some(item => item.unstable)
+                              ? ` · ${t.diagnostics.autoTuneUnstable}` : ''}
                           </span>
                         </div> : (
                           <p className="mt-1.5 text-[11px] text-rose-400">

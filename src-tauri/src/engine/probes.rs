@@ -12,6 +12,7 @@
 //! 7. Custom Target Ping: User-specified domain or URL probing.
 
 use std::cmp::Ordering;
+use std::future::Future;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use parking_lot::RwLock;
@@ -44,6 +45,9 @@ pub const DEEP_PROBE_CHUNK_TIMEOUT: Duration = Duration::from_secs(5);
 /// this. The budget starts AFTER the DNS phase (up to 2 s), so the
 /// worst wall time of a deep probe is ~12 s, not 10.
 pub const DEEP_PROBE_DEADLINE: Duration = Duration::from_secs(10);
+/// Only the first part of an HTML response is needed to distinguish the real
+/// YouTube shell from a captive portal, bot wall or an unrelated HTTP 200.
+const YOUTUBE_HTML_SAMPLE_BYTES: usize = 64 * 1024;
 
 /// Outcome of one body download past the freeze zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +67,9 @@ pub enum BodyVerdict {
 pub struct BodySample {
     pub bytes_downloaded: u64,
     pub verdict: BodyVerdict,
+    /// Prefix retained for content validation. It is bounded independently of
+    /// the transfer target, so a deep probe never accumulates an unbounded body.
+    pub prefix: Vec<u8>,
 }
 
 #[derive(Clone, Copy)]
@@ -71,25 +78,52 @@ enum ResponseCheck {
     NoContent,
     Gateway,
     Sample(BodyCheck),
+    YoutubeHtml,
+    YoutubeDeep(BodyCheck),
     Avatar,
 }
 
 // A sign-in page and a partial transfer can both arrive with HTTP 200.
-// Read through EOF under the request timeout, with a separate memory bound.
+// Read the bounded response prefix under the request timeout; callers that
+// require the complete object choose a limit larger than its expected size.
 async fn small_body(mut response: reqwest::Response, limit: usize) -> Option<Vec<u8>> {
-    if response.status() != reqwest::StatusCode::OK
-        || response.content_length().is_some_and(|len| len > limit as u64)
-    {
+    if response.status() != reqwest::StatusCode::OK {
         return None;
     }
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if chunk.len() > limit - body.len() {
-            return None;
+    while body.len() < limit {
+        match response.chunk().await.ok()? {
+            Some(chunk) => {
+                let take = (limit - body.len()).min(chunk.len());
+                body.extend_from_slice(&chunk[..take]);
+            }
+            None => break,
         }
-        body.extend_from_slice(&chunk);
     }
     Some(body)
+}
+
+/// A YouTube Web check is only useful when the response contains the site's
+/// application shell. A successful HTTP status alone also covers consent,
+/// captcha and provider block pages, so those must not become Operational.
+pub(crate) fn valid_youtube_html(body: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(body).to_ascii_lowercase();
+    let shell = text.contains("<ytd-app")
+        || (text.contains("ytinitialdata") && text.contains("innertube_api_key"))
+        || (text.contains("ytcfg.set") && text.contains("youtube"));
+    let wall = [
+        "captcha",
+        "unusual traffic",
+        "automated queries",
+        "access denied",
+        "verify you are human",
+        "before you continue to youtube",
+        "consent.youtube.com",
+        "consent.google.com",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker));
+    shell && !wall
 }
 
 fn valid_gateway(body: &[u8]) -> bool {
@@ -128,13 +162,20 @@ pub(crate) async fn download_body_sample(
     debug_assert!(target_bytes >= pass_bytes && pass_bytes > 0);
     let mut bytes: u64 = 0;
     let mut eof = false;
+    let mut prefix = Vec::with_capacity(YOUTUBE_HTML_SAMPLE_BYTES.min(target_bytes as usize));
     while bytes < target_bytes {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             break;
         }
         match timeout(chunk_timeout.min(remaining), resp.chunk()).await {
-            Ok(Ok(Some(chunk))) => bytes += chunk.len() as u64,
+            Ok(Ok(Some(chunk))) => {
+                bytes += chunk.len() as u64;
+                if prefix.len() < YOUTUBE_HTML_SAMPLE_BYTES {
+                    let take = (YOUTUBE_HTML_SAMPLE_BYTES - prefix.len()).min(chunk.len());
+                    prefix.extend_from_slice(&chunk[..take]);
+                }
+            }
             Ok(Ok(None)) => {
                 eof = true;
                 break;
@@ -155,6 +196,7 @@ pub(crate) async fn download_body_sample(
     BodySample {
         bytes_downloaded: bytes,
         verdict,
+        prefix,
     }
 }
 
@@ -172,6 +214,174 @@ pub struct ProbeMetric {
     pub last_checked_epoch: u64,
     pub ip_address: Option<String>,
     pub message: String,
+}
+
+/// Evidence attached to a strategy probe. The schema is deliberately small
+/// and serializable so Rust, TypeScript and a future Adaptive implementation
+/// use the same meaning for a result. `success_count` counts only Operational
+/// attempts; Degraded is reachable, but not a clean pass.
+pub const PROBE_EVIDENCE_SCHEMA_VERSION: u16 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProbeEvidence {
+    pub schema_version: u16,
+    pub measurement_scope: String,
+    pub attempt_count: u8,
+    pub success_count: u8,
+    pub median_ms: Option<u64>,
+    pub mean_ms: Option<u64>,
+    pub spread_ms: Option<u64>,
+    pub unstable: bool,
+}
+
+impl ProbeEvidence {
+    pub fn unavailable(scope: &str) -> Self {
+        Self {
+            schema_version: PROBE_EVIDENCE_SCHEMA_VERSION,
+            measurement_scope: scope.to_string(),
+            attempt_count: 0,
+            success_count: 0,
+            median_ms: None,
+            mean_ms: None,
+            spread_ms: None,
+            unstable: false,
+        }
+    }
+}
+
+/// Result of a repeated probe before it is projected into the legacy status/ms
+/// fields of `StrategyProbeResult`.
+#[derive(Debug, Clone)]
+pub struct RepeatedProbe {
+    pub metric: ProbeMetric,
+    pub evidence: ProbeEvidence,
+}
+
+fn status_is_reachable(status: ProbeStatus) -> bool {
+    matches!(status, ProbeStatus::Operational | ProbeStatus::Degraded)
+}
+
+/// Conservative aggregate: all clean attempts are Operational; all failed
+/// attempts are Blocked; any mixture is Degraded. This prevents one lucky HTTP
+/// response from hiding an intermittent route.
+pub fn aggregate_probe_status(statuses: &[ProbeStatus]) -> ProbeStatus {
+    if statuses.is_empty() {
+        return ProbeStatus::Checking;
+    }
+    if statuses.iter().all(|status| *status == ProbeStatus::Operational) {
+        ProbeStatus::Operational
+    } else if statuses.iter().all(|status| !status_is_reachable(*status)) {
+        ProbeStatus::Blocked
+    } else {
+        ProbeStatus::Degraded
+    }
+}
+
+/// Two noticeably different latency samples warrant a third measurement. The
+/// absolute floor avoids chasing normal small jitter, while the relative part
+/// catches a slow route on both fast and slow connections.
+pub fn significant_latency_spread(values: &[u64]) -> bool {
+    if values.len() < 2 {
+        return false;
+    }
+    let min = *values.iter().min().unwrap_or(&0);
+    let max = *values.iter().max().unwrap_or(&0);
+    let spread = max.saturating_sub(min);
+    spread >= 150 || spread.saturating_mul(100) >= max.saturating_mul(50)
+}
+
+fn median(values: &mut [u64]) -> Option<u64> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_unstable();
+    let middle = values.len() / 2;
+    if values.len() % 2 == 1 {
+        Some(values[middle])
+    } else {
+        Some(((values[middle - 1] as u128 + values[middle] as u128) / 2) as u64)
+    }
+}
+
+/// Run two sequential samples, and a third only when the first two disagree
+/// materially. HTTP 429 is intentionally not retried immediately: it is a
+/// server-side rate signal, not evidence of a flaky route.
+pub async fn repeat_probe<F, Fut>(scope: &str, mut probe: F) -> RepeatedProbe
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = ProbeMetric>,
+{
+    let first = probe().await;
+    let first_is_rate_limited = first.http_status == Some(429);
+    let mut metrics = vec![first];
+    if !first_is_rate_limited {
+        metrics.push(probe().await);
+    }
+    let initial_statuses: Vec<_> = metrics.iter().map(|metric| metric.status).collect();
+    let initial_latencies: Vec<_> = metrics.iter().filter_map(|metric| metric.latency_ms).collect();
+    let has_rate_limit = metrics.iter().any(|metric| metric.http_status == Some(429));
+    let status_disagrees = initial_statuses.windows(2).any(|pair| pair[0] != pair[1]);
+    if !has_rate_limit && (status_disagrees || significant_latency_spread(&initial_latencies)) {
+        metrics.push(probe().await);
+    }
+
+    let statuses: Vec<_> = metrics.iter().map(|metric| metric.status).collect();
+    let reachable = statuses.iter().filter(|status| status_is_reachable(**status)).count();
+    let successful = statuses.iter().filter(|status| **status == ProbeStatus::Operational).count();
+    let latencies: Vec<_> = metrics.iter().filter_map(|metric| metric.latency_ms).collect();
+    let median_ms = median(&mut latencies.clone());
+    let mean_ms = if latencies.is_empty() {
+        None
+    } else {
+        Some((latencies.iter().map(|value| *value as u128).sum::<u128>()
+            / latencies.len() as u128) as u64)
+    };
+    let spread_ms = latencies.iter().min().zip(latencies.iter().max()).map(|(min, max)| max - min);
+    let unstable = has_rate_limit
+        || statuses.windows(2).any(|pair| pair[0] != pair[1])
+        || significant_latency_spread(&latencies);
+    let mut status = aggregate_probe_status(&statuses);
+    if status == ProbeStatus::Operational && unstable {
+        status = ProbeStatus::Degraded;
+    }
+    let representative = metrics
+        .iter()
+        .find(|metric| metric.latency_ms == median_ms)
+        .or_else(|| metrics.first())
+        .cloned()
+        .unwrap_or_else(|| unreachable!("repeat_probe always collects two samples"));
+    let mut metric = representative;
+    metric.status = status;
+    metric.latency_ms = median_ms;
+    if has_rate_limit {
+        metric.message = format!(
+            "Получен HTTP 429; немедленный повтор пропущен (полных успехов {}/{}).",
+            successful,
+            metrics.len()
+        );
+    } else if unstable {
+        metric.message = format!(
+            "{} Повторяемость: ответили {}/{}, полных успехов {}; разброс: {} мс",
+            metric.message,
+            reachable,
+            metrics.len(),
+            successful,
+            spread_ms.unwrap_or(0)
+        );
+    }
+    RepeatedProbe {
+        metric,
+        evidence: ProbeEvidence {
+            schema_version: PROBE_EVIDENCE_SCHEMA_VERSION,
+            measurement_scope: scope.to_string(),
+            attempt_count: metrics.len() as u8,
+            success_count: successful as u8,
+            median_ms,
+            mean_ms,
+            spread_ms,
+            unstable,
+        },
+    }
 }
 
 /// Comprehensive diagnostics snapshot covering all probed targets.
@@ -200,12 +410,18 @@ pub struct StrategyProbeResult {
     pub strategy_name: String,
     pub youtube_status: ProbeStatus,
     pub youtube_ms: Option<u64>,
+    pub youtube_evidence: ProbeEvidence,
     pub discord_status: ProbeStatus,
     pub discord_ms: Option<u64>,
-    pub voice_status: ProbeStatus,
-    pub voice_ms: Option<u64>,
+    pub discord_evidence: ProbeEvidence,
+    /// Discord CDN image transfer. This is intentionally not called voice:
+    /// HTTPS CDN access cannot prove RTC/UDP voice connectivity.
+    pub discord_cdn_status: ProbeStatus,
+    pub discord_cdn_ms: Option<u64>,
+    pub discord_cdn_evidence: ProbeEvidence,
     /// Operational counts 2, Degraded 1, Blocked/Checking 0, summed over the
-    /// three services (0-6). Higher is better; average latency breaks ties.
+    /// three measured transport sections (0-6). Higher is better; average
+    /// latency breaks ties. The CDN section is not a voice verdict.
     pub score: u32,
     pub average_ping_ms: Option<u64>,
     /// False when the engine never reached Running for this strategy: the
@@ -216,8 +432,8 @@ pub struct StrategyProbeResult {
     pub error: Option<String>,
 }
 
-/// Light YouTube Web and Discord Gateway checks. Video body transfer and
-/// Discord CDN are deferred to the full probe; voice is not measured here.
+/// Repeated YouTube Web, Discord Gateway and Discord CDN checks. Video body
+/// transfer is deferred to the full probe; voice/RTC is not measured here.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StrategyScreenResult {
     pub strategy_id: String,
@@ -226,8 +442,13 @@ pub struct StrategyScreenResult {
     pub strategy_name: String,
     pub youtube_status: ProbeStatus,
     pub youtube_ms: Option<u64>,
+    pub youtube_evidence: ProbeEvidence,
     pub discord_status: ProbeStatus,
     pub discord_ms: Option<u64>,
+    pub discord_evidence: ProbeEvidence,
+    pub discord_cdn_status: ProbeStatus,
+    pub discord_cdn_ms: Option<u64>,
+    pub discord_cdn_evidence: ProbeEvidence,
     /// False when the engine never reached Running for this strategy.
     pub engine_running: bool,
     /// Set when the strategy could not be screened at all (unknown id,
@@ -242,7 +463,7 @@ impl StrategyScreenResult {
     pub fn is_viable(&self) -> bool {
         self.engine_running
             && self.error.is_none()
-            && [self.youtube_status, self.discord_status]
+            && [self.youtube_status, self.discord_status, self.discord_cdn_status]
                 .iter()
                 .any(|status| matches!(status, ProbeStatus::Operational | ProbeStatus::Degraded))
     }
@@ -251,6 +472,7 @@ impl StrategyScreenResult {
         let values: Vec<_> = [
             (self.youtube_status, self.youtube_ms),
             (self.discord_status, self.discord_ms),
+            (self.discord_cdn_status, self.discord_cdn_ms),
         ]
         .into_iter()
         .filter(|(status, _)| screen_status_rank(*status) < 2)
@@ -283,7 +505,9 @@ pub fn screen_status_rank(status: ProbeStatus) -> u8 {
 #[allow(dead_code)]
 pub fn compare_screen_results(a: &StrategyScreenResult, b: &StrategyScreenResult) -> Ordering {
     let rank = |r: &StrategyScreenResult| {
-        screen_status_rank(r.youtube_status) + screen_status_rank(r.discord_status)
+        screen_status_rank(r.youtube_status)
+            + screen_status_rank(r.discord_status)
+            + screen_status_rank(r.discord_cdn_status)
     };
     rank(a)
         .cmp(&rank(b))
@@ -549,7 +773,7 @@ impl DiagnosticsService {
         // The client's 3.5 s total timeout would cut a body phase
         // short, so a deep probe gets its own per-request budget.
         let mut req = client.get(url);
-        if matches!(check, ResponseCheck::Sample(_)) {
+        if matches!(check, ResponseCheck::Sample(_) | ResponseCheck::YoutubeDeep(_)) {
             req = req.timeout(DEEP_PROBE_DEADLINE);
         }
         let http_res = req.send().await;
@@ -565,9 +789,9 @@ impl DiagnosticsService {
 
                 // Deep phase: headers alone cannot see the ~16 KB TCP
                 // freeze, so read the body past 32 KB before calling
-                // the endpoint healthy. A short body (clean EOF below
-                // 32 KB) cannot judge the path and leaves the header
-                // verdict standing. The response is consumed here;
+                // the endpoint healthy. A generic short sample leaves the
+                // header verdict standing; a short YouTube HTML page is
+                // degraded as incomplete. The response is consumed here;
                 // nothing below uses it (status was copied out first).
                 let mut body_sample = None;
                 let failure = match check {
@@ -583,6 +807,25 @@ impl DiagnosticsService {
                             .await,
                         );
                         None
+                    }
+                    ResponseCheck::YoutubeDeep(sample) if is_ok => {
+                        let sample = download_body_sample(
+                            resp,
+                            sample.target_bytes,
+                            sample.pass_bytes,
+                            sample.chunk_timeout,
+                            http_start + DEEP_PROBE_DEADLINE,
+                        )
+                        .await;
+                        let valid = valid_youtube_html(&sample.prefix);
+                        body_sample = Some(sample);
+                        (!valid).then_some("YouTube вернул HTTP-ответ без ожидаемой HTML-оболочки")
+                    }
+                    ResponseCheck::YoutubeHtml if is_ok => {
+                        let valid = small_body(resp, YOUTUBE_HTML_SAMPLE_BYTES)
+                            .await
+                            .is_some_and(|body| valid_youtube_html(&body));
+                        (!valid).then_some("YouTube вернул HTTP-ответ без ожидаемой HTML-оболочки")
                     }
                     ResponseCheck::NoContent => (status_code != 204)
                         .then_some("YouTube не вернул ожидаемый HTTP 204"),
@@ -602,6 +845,10 @@ impl DiagnosticsService {
                     body_sample.as_ref().map(|s| s.verdict),
                     Some(BodyVerdict::Stalled)
                 );
+                let short_body = matches!(check, ResponseCheck::YoutubeDeep(_)) && matches!(
+                    body_sample.as_ref().map(|s| s.verdict),
+                    Some(BodyVerdict::ShortBody)
+                );
 
                 let (status, msg) = if let Some(reason) = failure {
                     (ProbeStatus::Blocked, format!("{reason} (HTTP {status_code})"))
@@ -620,6 +867,11 @@ impl DiagnosticsService {
                         )
                     };
                     (ProbeStatus::Degraded, msg)
+                } else if short_body {
+                    (
+                        ProbeStatus::Degraded,
+                        "YouTube HTML завершился раньше контрольного объёма".to_string(),
+                    )
                 } else if is_ok {
                     if total_rtt > 450 {
                         (ProbeStatus::Degraded, format!("Работает с задержкой (RTT: {}мс, HTTP {})", total_rtt, status_code))
@@ -666,7 +918,8 @@ impl DiagnosticsService {
         }
     }
 
-    /// Probes YouTube Web, without streaming video.
+    /// Cheap YouTube availability check for periodic diagnostics. Keep this
+    /// on generate_204: the 30 s watchdog must not download HTML repeatedly.
     pub async fn probe_youtube(&self) -> ProbeMetric {
         self.measure_endpoint_with(
             &self.client(),
@@ -676,6 +929,21 @@ impl DiagnosticsService {
             "https://www.youtube.com/generate_204",
             ResponseCheck::NoContent,
         ).await
+    }
+
+    /// Content-aware YouTube Web check for explicit auto-tune screens only.
+    /// It reads at most 64 KiB and rejects a 200 block/captive page without
+    /// adding body traffic to the periodic dashboard/watchdog probe.
+    pub async fn probe_youtube_web_content(&self) -> ProbeMetric {
+        self.measure_endpoint_with(
+            &self.client(),
+            "YouTube Web",
+            "www.youtube.com",
+            443,
+            "https://www.youtube.com/",
+            ResponseCheck::YoutubeHtml,
+        )
+        .await
     }
 
     /// YouTube probe with a body phase: the plain probe stops at
@@ -694,7 +962,7 @@ impl DiagnosticsService {
             "www.youtube.com",
             443,
             "https://www.youtube.com/",
-            ResponseCheck::Sample(BodyCheck {
+            ResponseCheck::YoutubeDeep(BodyCheck {
                 target_bytes: DEEP_PROBE_TARGET_BYTES,
                 pass_bytes: DEEP_PROBE_PASS_BYTES,
                 chunk_timeout: DEEP_PROBE_CHUNK_TIMEOUT,
@@ -1028,7 +1296,8 @@ mod tests {
 
     use super::{
         download_body_sample, is_public_ip, parse_host_port, select_finalists, BodyCheck,
-        BodyVerdict, DiagnosticsService, ProbeStatus, StrategyScreenResult,
+        BodyVerdict, DiagnosticsService, ProbeEvidence, ProbeMetric, ProbeStatus,
+        StrategyScreenResult, PROBE_EVIDENCE_SCHEMA_VERSION, status_is_reachable,
     };
 
     #[test]
@@ -1216,7 +1485,7 @@ mod tests {
 
     #[tokio::test]
     async fn service_checks_require_the_expected_reply_and_report_the_actual_peer() {
-        use super::ResponseCheck::{Gateway, NoContent};
+        use super::ResponseCheck::{Gateway, NoContent, YoutubeHtml};
         let diag = DiagnosticsService::new();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         for (check, body, expected) in [
@@ -1227,6 +1496,8 @@ mod tests {
             (Gateway, TestBody::Payload(br#"{"url":"wss://example.org"}"#), ProbeStatus::Blocked),
             (Gateway, TestBody::Payload(b"<html>sign in</html>"), ProbeStatus::Blocked),
             (Gateway, TestBody::Full(4097), ProbeStatus::Blocked),
+            (YoutubeHtml, TestBody::Payload(br#"<ytd-app><script>ytInitialData INNERTUBE_API_KEY</script></ytd-app>"#), ProbeStatus::Operational),
+            (YoutubeHtml, TestBody::Payload(b"<html>HTTP 200 access denied captcha</html>"), ProbeStatus::Blocked),
         ] {
             let addr = spawn_test_server(body).await;
             let metric = diag.measure_endpoint_with(
@@ -1237,6 +1508,102 @@ mod tests {
             assert_eq!(metric.dns_ms, None);
             assert_eq!(metric.latency_ms.is_some(), expected == ProbeStatus::Operational);
         }
+    }
+
+    fn synthetic_metric(status: ProbeStatus, latency_ms: Option<u64>, http_status: Option<u16>) -> ProbeMetric {
+        ProbeMetric {
+            target: "fixture".into(),
+            status,
+            latency_ms,
+            dns_ms: None,
+            tcp_ms: None,
+            http_status,
+            packet_loss_pct: None,
+            last_checked_epoch: 1,
+            ip_address: Some("192.0.2.1".into()),
+            message: "fixture".into(),
+        }
+    }
+
+    #[test]
+    fn youtube_html_validator_rejects_http_200_walls() {
+        assert!(super::valid_youtube_html(
+            br#"<html><ytd-app><script>var ytInitialData={}; var INNERTUBE_API_KEY='x';</script></ytd-app></html>"#
+        ));
+        assert!(!super::valid_youtube_html(
+            br#"<html><body>captcha: unusual traffic</body></html>"#
+        ));
+        assert!(!super::valid_youtube_html(
+            br#"<ytd-app><title>Before you continue to YouTube</title></ytd-app>"#
+        ));
+        assert!(!super::valid_youtube_html(br#"<html><title>YouTube</title></html>"#));
+    }
+
+    #[tokio::test]
+    async fn repeated_probe_keeps_median_and_marks_instability() {
+        let mut samples = vec![
+            synthetic_metric(ProbeStatus::Operational, Some(40), Some(200)),
+            synthetic_metric(ProbeStatus::Operational, Some(42), Some(200)),
+        ];
+        let stable = super::repeat_probe("fixture", move || {
+            std::future::ready(samples.remove(0))
+        })
+        .await;
+        assert_eq!(stable.evidence.attempt_count, 2);
+        assert_eq!(stable.evidence.median_ms, Some(41));
+        assert_eq!(stable.evidence.mean_ms, Some(41));
+        assert_eq!(stable.evidence.success_count, 2);
+        assert!(!stable.evidence.unstable);
+
+        let mut samples = vec![
+            synthetic_metric(ProbeStatus::Operational, Some(40), Some(200)),
+            synthetic_metric(ProbeStatus::Blocked, None, None),
+            synthetic_metric(ProbeStatus::Degraded, Some(44), Some(200)),
+        ];
+        let unstable = super::repeat_probe("fixture", move || {
+            std::future::ready(samples.remove(0))
+        })
+        .await;
+        assert_eq!(unstable.evidence.attempt_count, 3);
+        assert_eq!(unstable.evidence.success_count, 1);
+        assert_eq!(unstable.metric.status, ProbeStatus::Degraded);
+        assert!(unstable.evidence.unstable);
+    }
+
+    #[tokio::test]
+    async fn repeated_probe_does_not_immediately_retry_rate_limit() {
+        let mut samples = vec![
+            synthetic_metric(ProbeStatus::Degraded, None, Some(429)),
+            synthetic_metric(ProbeStatus::Blocked, None, Some(429)),
+            synthetic_metric(ProbeStatus::Operational, Some(20), Some(200)),
+        ];
+        let result = super::repeat_probe("fixture", move || {
+            std::future::ready(samples.remove(0))
+        })
+        .await;
+        assert_eq!(result.evidence.attempt_count, 1);
+        assert_eq!(result.evidence.success_count, 0);
+        assert_eq!(result.metric.status, ProbeStatus::Degraded);
+        assert!(result.evidence.unstable);
+        assert!(result.metric.message.contains("HTTP 429"));
+    }
+
+    #[tokio::test]
+    async fn repeated_probe_marks_consistently_successful_but_jittery_latency_degraded() {
+        let mut samples = vec![
+            synthetic_metric(ProbeStatus::Operational, Some(40), Some(200)),
+            synthetic_metric(ProbeStatus::Operational, Some(400), Some(200)),
+            synthetic_metric(ProbeStatus::Operational, Some(45), Some(200)),
+        ];
+        let result = super::repeat_probe("fixture", move || {
+            std::future::ready(samples.remove(0))
+        })
+        .await;
+        assert_eq!(result.evidence.attempt_count, 3);
+        assert_eq!(result.evidence.median_ms, Some(45));
+        assert_eq!(result.evidence.spread_ms, Some(360));
+        assert!(result.evidence.unstable);
+        assert_eq!(result.metric.status, ProbeStatus::Degraded);
     }
 
     async fn sample_from(addr: std::net::SocketAddr) -> super::BodySample {
@@ -1304,6 +1671,19 @@ mod tests {
         .await
     }
 
+    async fn youtube_deep_metric_from(addr: std::net::SocketAddr) -> super::ProbeMetric {
+        let diag = DiagnosticsService::new();
+        diag.measure_endpoint_with(
+            &diag.client(),
+            "YouTube",
+            "127.0.0.1",
+            addr.port(),
+            &format!("http://{addr}/"),
+            super::ResponseCheck::YoutubeDeep(test_body_check()),
+        )
+        .await
+    }
+
     #[tokio::test]
     async fn test_deep_probe_marks_freeze_degraded() {
         // Headers arrive fine (200) but the body freezes at 16 KB:
@@ -1363,6 +1743,16 @@ mod tests {
         assert_eq!(metric.status, ProbeStatus::Operational);
     }
 
+    #[tokio::test]
+    async fn youtube_deep_probe_marks_a_valid_but_short_html_page_degraded() {
+        let body = br#"<ytd-app><script>ytInitialData INNERTUBE_API_KEY</script></ytd-app>"#;
+        let addr = spawn_test_server(TestBody::Payload(body)).await;
+        let metric = youtube_deep_metric_from(addr).await;
+        assert_eq!(metric.http_status, Some(200));
+        assert_eq!(metric.status, ProbeStatus::Degraded);
+        assert!(metric.message.contains("раньше контрольного объёма"));
+    }
+
     fn screen(id: &str, status: ProbeStatus, ms: Option<u64>) -> StrategyScreenResult {
         StrategyScreenResult {
             strategy_id: id.to_string(),
@@ -1370,8 +1760,22 @@ mod tests {
             strategy_name: id.to_string(),
             youtube_status: status,
             youtube_ms: ms,
+            youtube_evidence: ProbeEvidence {
+                schema_version: PROBE_EVIDENCE_SCHEMA_VERSION,
+                measurement_scope: "youtube_web".into(),
+                attempt_count: 1,
+                success_count: u8::from(status_is_reachable(status)),
+                median_ms: ms,
+                mean_ms: ms,
+                spread_ms: Some(0),
+                unstable: false,
+            },
             discord_status: ProbeStatus::Blocked,
             discord_ms: None,
+            discord_evidence: ProbeEvidence::unavailable("discord_gateway"),
+            discord_cdn_status: ProbeStatus::Blocked,
+            discord_cdn_ms: None,
+            discord_cdn_evidence: ProbeEvidence::unavailable("discord_cdn_image"),
             engine_running: true,
             error: None,
         }
@@ -1388,6 +1792,9 @@ mod tests {
         assert_eq!(v["youtube_status"], "operational");
         assert_eq!(v["youtube_ms"], 84);
         assert_eq!(v["discord_status"], "blocked");
+        assert_eq!(v["discord_cdn_status"], "blocked");
+        assert_eq!(v["youtube_evidence"]["schema_version"], 1);
+        assert_eq!(v["youtube_evidence"]["measurement_scope"], "youtube_web");
         assert!(v["discord_ms"].is_null());
         assert_eq!(v["engine_running"], true);
         assert_eq!(v["engine_pid"], 42);
@@ -1477,15 +1884,19 @@ mod tests {
             discord_status: ProbeStatus::Operational, discord_ms: Some(40),
             ..screen("discord-only", ProbeStatus::Blocked, Some(1))
         };
+        let cdn_only = StrategyScreenResult {
+            discord_cdn_status: ProbeStatus::Operational, discord_cdn_ms: Some(50),
+            ..screen("cdn-only", ProbeStatus::Blocked, None)
+        };
         let both = StrategyScreenResult {
             discord_status: ProbeStatus::Operational, discord_ms: Some(300),
             ..screen("both", ProbeStatus::Operational, Some(300))
         };
         let youtube = screen("youtube-only", ProbeStatus::Operational, Some(80));
-        let input = vec![youtube, screen("no-connection", ProbeStatus::Blocked, None), discord, both];
+        let input = vec![youtube, screen("no-connection", ProbeStatus::Blocked, None), discord, cdn_only, both];
         let result = select_finalists(&input, 8);
         assert_eq!(result.iter().map(|r| r.strategy_id.as_str()).collect::<Vec<_>>(),
-            vec!["both", "discord-only", "youtube-only"]);
+            vec!["both", "discord-only", "cdn-only", "youtube-only"]);
         assert_eq!(result[1].latency(), 40, "unavailable service latency must not win the tie");
     }
 

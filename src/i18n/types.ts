@@ -295,6 +295,8 @@ export interface Translations {
     autoTuneGoalAll: string;
     autoTuneScope: string;
     autoTunePartial: string;
+    autoTuneRepeatLabel: string;
+    autoTuneUnstable: string;
     autoTuneCancel: string;
     autoTuneWinner: string;
     autoTuneEngineFailed: string;
@@ -940,7 +942,7 @@ export interface Translations {
     simpleOffText: string;
     servicesTitle: string;
     checkBtn: string;
-    svcVoice: string;
+    svcCdn: string;
     svcWorks: string;
     svcSlow: string;
     svcDown: string;

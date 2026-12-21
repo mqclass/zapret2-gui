@@ -749,14 +749,14 @@ pub async fn probe_strategy(
     // body probe so a strategy that passes the handshake but freezes
     // at ~16 KB scores Degraded instead of winning the auto-pick.
     // The screen phase keeps the light probe.
-    let (yt, disc, voice) = tokio::join!(
-        diag.probe_youtube_deep(),
-        diag.probe_discord(),
-        diag.probe_discord_cdn()
+    let (yt, disc, cdn) = tokio::join!(
+        crate::engine::probes::repeat_probe("youtube_web_body", || diag.probe_youtube_deep()),
+        crate::engine::probes::repeat_probe("discord_gateway", || diag.probe_discord()),
+        crate::engine::probes::repeat_probe("discord_cdn_image", || diag.probe_discord_cdn())
     );
 
-    let score = score_of(yt.status) + score_of(disc.status) + score_of(voice.status);
-    let latencies: Vec<u64> = [yt.latency_ms, disc.latency_ms, voice.latency_ms]
+    let score = score_of(yt.metric.status) + score_of(disc.metric.status) + score_of(cdn.metric.status);
+    let latencies: Vec<u64> = [yt.metric.latency_ms, disc.metric.latency_ms, cdn.metric.latency_ms]
         .into_iter()
         .flatten()
         .collect();
@@ -777,9 +777,9 @@ pub async fn probe_strategy(
         }
         let success = crate::network::StrategySuccess {
             strategy: strategy_id.clone(),
-            youtube: yt.status == crate::engine::probes::ProbeStatus::Operational,
-            discord: disc.status == crate::engine::probes::ProbeStatus::Operational
-                && voice.status == crate::engine::probes::ProbeStatus::Operational,
+            youtube: yt.metric.status == crate::engine::probes::ProbeStatus::Operational,
+            discord: disc.metric.status == crate::engine::probes::ProbeStatus::Operational
+                && cdn.metric.status == crate::engine::probes::ProbeStatus::Operational,
         };
         if let Err(e) = crate::network::finish(network, Some(success)).await {
             let mut result = probe_error_result(&strategy_id, &strategy_name, &e);
@@ -794,12 +794,15 @@ pub async fn probe_strategy(
         strategy_id,
         engine_pid: Some(running),
         strategy_name,
-        youtube_status: yt.status,
-        youtube_ms: yt.latency_ms,
-        discord_status: disc.status,
-        discord_ms: disc.latency_ms,
-        voice_status: voice.status,
-        voice_ms: voice.latency_ms,
+        youtube_status: yt.metric.status,
+        youtube_ms: yt.metric.latency_ms,
+        youtube_evidence: yt.evidence,
+        discord_status: disc.metric.status,
+        discord_ms: disc.metric.latency_ms,
+        discord_evidence: disc.evidence,
+        discord_cdn_status: cdn.metric.status,
+        discord_cdn_ms: cdn.metric.latency_ms,
+        discord_cdn_evidence: cdn.evidence,
         score,
         average_ping_ms,
         engine_running: true,
@@ -807,11 +810,11 @@ pub async fn probe_strategy(
     })
 }
 
-/// Screens one strategy for real, YouTube Web and Discord Gateway: phase 1 of the
-/// two-phase auto-tune. Same engine discipline as probe_strategy
+/// Screens one strategy for real, YouTube Web, Discord Gateway and Discord CDN:
+/// phase 1 of the two-phase auto-tune. Same engine discipline as probe_strategy
 /// (start, wait for Running, 1s settle, Running-at-both-ends check) —
 /// only the probe set is smaller, so a screen pass is cheaper than a
-/// full probe. Video transfer and Discord CDN are not measured here. Finalists get the
+/// full probe. Deep YouTube body transfer is deferred. Finalists get the
 /// full probe_strategy in phase 2. Same unknown-id and start-failure
 /// rules as probe_strategy.
 #[tauri::command]
@@ -843,7 +846,11 @@ pub async fn probe_strategy_screen(
         Err(e) => return Ok(screen_error_result(&strategy_id, &strategy_name, &e)),
     };
 
-    let (yt, discord) = tokio::join!(diag.probe_youtube(), diag.probe_discord());
+    let (yt, discord, cdn) = tokio::join!(
+        crate::engine::probes::repeat_probe("youtube_web", || diag.probe_youtube_web_content()),
+        crate::engine::probes::repeat_probe("discord_gateway", || diag.probe_discord()),
+        crate::engine::probes::repeat_probe("discord_cdn_image", || diag.probe_discord_cdn()),
+    );
 
     if let Err(e) = probe_engine_state(&backend, &strategy_id, running).await {
         return Ok(screen_error_result(&strategy_id, &strategy_name, &e));
@@ -858,10 +865,15 @@ pub async fn probe_strategy_screen(
         strategy_id,
         engine_pid: Some(running),
         strategy_name,
-        youtube_status: yt.status,
-        youtube_ms: yt.latency_ms,
-        discord_status: discord.status,
-        discord_ms: discord.latency_ms,
+        youtube_status: yt.metric.status,
+        youtube_ms: yt.metric.latency_ms,
+        youtube_evidence: yt.evidence,
+        discord_status: discord.metric.status,
+        discord_ms: discord.metric.latency_ms,
+        discord_evidence: discord.evidence,
+        discord_cdn_status: cdn.metric.status,
+        discord_cdn_ms: cdn.metric.latency_ms,
+        discord_cdn_evidence: cdn.evidence,
         engine_running: true,
         error: None,
     })
@@ -980,10 +992,13 @@ fn probe_error_result(
         strategy_name: strategy_name.to_string(),
         youtube_status: ProbeStatus::Blocked,
         youtube_ms: None,
+        youtube_evidence: crate::engine::probes::ProbeEvidence::unavailable("youtube_web_body"),
         discord_status: ProbeStatus::Blocked,
         discord_ms: None,
-        voice_status: ProbeStatus::Blocked,
-        voice_ms: None,
+        discord_evidence: crate::engine::probes::ProbeEvidence::unavailable("discord_gateway"),
+        discord_cdn_status: ProbeStatus::Blocked,
+        discord_cdn_ms: None,
+        discord_cdn_evidence: crate::engine::probes::ProbeEvidence::unavailable("discord_cdn_image"),
         score: 0,
         average_ping_ms: None,
         engine_running: false,
@@ -1003,8 +1018,13 @@ fn screen_error_result(
         strategy_name: strategy_name.to_string(),
         youtube_status: ProbeStatus::Blocked,
         youtube_ms: None,
+        youtube_evidence: crate::engine::probes::ProbeEvidence::unavailable("youtube_web"),
         discord_status: ProbeStatus::Blocked,
         discord_ms: None,
+        discord_evidence: crate::engine::probes::ProbeEvidence::unavailable("discord_gateway"),
+        discord_cdn_status: ProbeStatus::Blocked,
+        discord_cdn_ms: None,
+        discord_cdn_evidence: crate::engine::probes::ProbeEvidence::unavailable("discord_cdn_image"),
         engine_running: false,
         error: Some(error.to_string()),
     }

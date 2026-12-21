@@ -28,8 +28,20 @@ import type {
   EngineSnapshot,
   StrategyScreenResult,
   SupervisorStatusResponse,
+  ProbeEvidence,
 } from "../types";
 import { formatErrorMessage } from "./error";
+
+const unavailableEvidence = (measurement_scope: string): ProbeEvidence => ({
+  schema_version: 1,
+  measurement_scope,
+  attempt_count: 0,
+  success_count: 0,
+  median_ms: null,
+  mean_ms: null,
+  spread_ms: null,
+  unstable: false,
+});
 
 export async function installedCandidates(defaults: string[]): Promise<string[]> {
   const list = await invoke<LuaStrategy[]>("list_strategies");
@@ -267,8 +279,11 @@ export async function runHeadlessAutoTune(
             youtube_ms: null,
             discord_status: "blocked",
             discord_ms: null,
-            voice_status: "blocked",
-            voice_ms: null,
+            discord_cdn_status: "blocked",
+            discord_cdn_ms: null,
+            youtube_evidence: unavailableEvidence('youtube_web_body'),
+            discord_evidence: unavailableEvidence('discord_gateway'),
+            discord_cdn_evidence: unavailableEvidence('discord_cdn_image'),
             score: 0,
             average_ping_ms: null,
             engine_running: false,

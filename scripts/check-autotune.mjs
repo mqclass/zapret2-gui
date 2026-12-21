@@ -23,6 +23,11 @@ vm.runInNewContext(ts.transpileModule(screenDeclarations.map(node => node.getTex
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText, { exports: screenModule.exports, AUTO_TUNE_FINALIST_LIMIT: 8, AUTO_TUNE_DEFAULT_GOAL: 'all' });
 
+const evidence = (scope, { count = 2, successCount = count, unstable = false } = {}) => ({
+  schema_version: 1, measurement_scope: scope, attempt_count: count,
+  success_count: successCount, median_ms: 50, mean_ms: 50, spread_ms: 0, unstable,
+});
+
 function fixture({ outcomes = {}, installed = ['a', 'current', 'b'], onProbe, onList, networkError } = {}) {
   let state = {
     engine_revision: 7, state: 'running', pid: 1,
@@ -57,8 +62,11 @@ function fixture({ outcomes = {}, installed = ['a', 'current', 'b'], onProbe, on
       return {
         strategy_id: id, strategy_name: id, engine_pid: state.pid,
         engine_running: !networkError || id !== 'a', error: id === 'a' ? networkError ?? null : null,
-        youtube_status: statuses[0], discord_status: statuses[1], voice_status: statuses[2],
-        youtube_ms: 50, discord_ms: 60, voice_ms: 70, average_ping_ms: 60,
+        youtube_status: statuses[0], discord_status: statuses[1], discord_cdn_status: statuses[2],
+        youtube_evidence: evidence('youtube_web_body', { successCount: statuses[0] === 'operational' ? 2 : 0 }),
+        discord_evidence: evidence('discord_gateway', { successCount: statuses[1] === 'operational' ? 2 : 0 }),
+        discord_cdn_evidence: evidence('discord_cdn_image', { successCount: statuses[2] === 'operational' ? 2 : 0 }),
+        youtube_ms: 50, discord_ms: 60, discord_cdn_ms: 70, average_ping_ms: 60,
         score: statuses.reduce((sum, status) => sum + points(status), 0),
       };
     }
@@ -173,18 +181,23 @@ for (const networkError of ['NETWORK_CHANGED', 'NETWORK_CONFIGURATION_CHANGED', 
 }
 
 await check('screening retains Discord when YouTube is unavailable, and the reverse', async () => {
-  const screen = (id, youtube, discord, ytMs, discordMs) => ({
+  const screen = (id, youtube, discord, ytMs, discordMs, cdn = 'blocked', cdnMs = null) => ({
     strategy_id: id, engine_running: true, error: null,
     youtube_status: youtube, discord_status: discord, youtube_ms: ytMs, discord_ms: discordMs,
+    youtube_evidence: evidence('youtube_web', { successCount: youtube === 'operational' ? 2 : 0 }),
+    discord_evidence: evidence('discord_gateway', { successCount: discord === 'operational' ? 2 : 0 }),
+    discord_cdn_status: cdn, discord_cdn_ms: cdnMs,
+    discord_cdn_evidence: evidence('discord_cdn_image', { successCount: cdn === 'operational' ? 2 : 0 }),
   });
   const candidates = [
     screen('youtube-only', 'operational', 'blocked', 80, 1),
     screen('offline', 'blocked', 'blocked', 1, 1),
     screen('discord-only', 'blocked', 'operational', 1, 40),
+    screen('cdn-only', 'blocked', 'blocked', null, null, 'operational', 50),
     screen('both', 'operational', 'operational', 300, 300),
   ];
   const finalists = screenModule.exports.selectFinalists(candidates);
-  assert.deepEqual(Array.from(finalists, result => result.strategy_id), ['both', 'discord-only', 'youtube-only']);
+  assert.deepEqual(Array.from(finalists, result => result.strategy_id), ['both', 'discord-only', 'cdn-only', 'youtube-only']);
   const failed = [
     { ...candidates[2], engine_running: false },
     { ...candidates[2], error: 'probe failed' },
@@ -197,18 +210,22 @@ await check('screening retains Discord when YouTube is unavailable, and the reve
 const goals = screenModule.exports;
 const probe = (id, youtube, discord, cdn = discord, ms = [100, 100, 100]) => ({
   strategy_id: id, engine_running: true, error: null,
-  youtube_status: youtube, discord_status: discord, voice_status: cdn,
-  youtube_ms: ms[0], discord_ms: ms[1], voice_ms: ms[2],
+  youtube_status: youtube, discord_status: discord, discord_cdn_status: cdn,
+  youtube_evidence: evidence('youtube_web_body', { successCount: youtube === 'operational' ? 2 : 0 }),
+  discord_evidence: evidence('discord_gateway', { successCount: discord === 'operational' ? 2 : 0 }),
+  discord_cdn_evidence: evidence('discord_cdn_image', { successCount: cdn === 'operational' ? 2 : 0 }),
+  youtube_ms: ms[0], discord_ms: ms[1], discord_cdn_ms: ms[2],
 });
 const matrix = [
   probe('youtube-only', 'operational', 'blocked'),
   probe('discord-only', 'blocked', 'operational'),
   probe('both', 'operational', 'operational'),
   probe('neither', 'blocked', 'blocked'),
+  probe('cdn-only', 'blocked', 'blocked', 'operational'),
 ];
 for (const goal of ['youtube', 'discord', 'all']) {
   await check(`${goal}: screening, score and quick completion respect the service matrix`, () => {
-    const expected = goal === 'youtube' ? [2, 0, 2, 0] : goal === 'discord' ? [0, 4, 4, 0] : [2, 4, 6, 0];
+    const expected = goal === 'youtube' ? [2, 0, 2, 0, 0] : goal === 'discord' ? [0, 4, 4, 0, 2] : [2, 4, 6, 0, 2];
     const maximum = goal === 'youtube' ? 2 : goal === 'discord' ? 4 : 6;
     for (let i = 0; i < matrix.length; i++) {
       const row = matrix[i];
@@ -228,7 +245,7 @@ await check('partial success never completes a quick search for that goal', () =
     assert.equal(goals.confirmsGoal(partial, goal), false);
     assert(goals.probeGoalScore(partial, goal) > 0);
   }
-  assert.equal(goals.confirmsGoal(probe('cdn-only', 'blocked', 'blocked', 'operational'), 'discord'), false);
+  assert.equal(goals.confirmsGoal(matrix[4], 'discord'), false);
   for (const invalid of [{ ...matrix[2], engine_running: false }, { ...matrix[2], error: 'NETWORK_CHANGED' }]) {
     for (const goal of ['youtube', 'discord', 'all']) {
       assert.equal(goals.confirmsGoal(invalid, goal), false);
@@ -236,6 +253,18 @@ await check('partial success never completes a quick search for that goal', () =
       assert(goals.compareGoalResults(matrix[0], invalid, goal) < 0);
     }
   }
+});
+await check('an unstable all-green sample cannot end quick mode', () => {
+  const unstable = probe('unstable', 'operational', 'operational', 'operational');
+  unstable.youtube_evidence = evidence('youtube_web_body', { unstable: true });
+  assert.equal(goals.confirmsGoal(unstable, 'youtube'), false);
+  assert.equal(goals.confirmsGoal(unstable, 'discord'), true);
+  unstable.discord_cdn_evidence = evidence('discord_cdn_image', { unstable: true });
+  assert.equal(goals.confirmsGoal(unstable, 'discord'), false);
+  assert.equal(goals.confirmsGoal(unstable, 'all'), false);
+  const incompleteEvidence = probe('incomplete', 'operational', 'operational', 'operational');
+  incompleteEvidence.youtube_evidence = evidence('youtube_web_body', { count: 2, successCount: 1 });
+  assert.equal(goals.confirmsGoal(incompleteEvidence, 'youtube'), false);
 });
 await check('ranking ignores latency of unrelated and blocked services', () => {
   const ytFast = probe('yt-fast', 'operational', 'operational', 'operational', [20, 1000, 1000]);

@@ -4,7 +4,7 @@ import { emit } from '@tauri-apps/api/event';
 import { readStoredAccent } from './utils/accent';
 import { targets, type Target } from './utils/probeHistory';
 import type { Language, Translations } from './i18n/types';
-import type { AppSettings, DnsStatus, EngineSnapshot, NetworkContext, ProbeMetric, SmartHostsStatus, StrategyProbeResult, StrategyScreenResult, TelegramRoutes, TgProxyStatus, UpdatePrefs } from './types';
+import type { AppSettings, DnsStatus, EngineSnapshot, NetworkContext, ProbeEvidence, ProbeMetric, SmartHostsStatus, StrategyProbeResult, StrategyScreenResult, TelegramRoutes, TgProxyStatus, UpdatePrefs } from './types';
 
 document.title = 'zapret2 • Демо';
 document.documentElement.dataset.preview = 'true';
@@ -82,6 +82,11 @@ const hosts: SmartHostsStatus = {
   youtube_blocked_count: 0, youtube_asset_healing_enabled: false, youtube_asset_fixed_count: 0,
 };
 const epoch = () => Math.floor(Date.now() / 1000);
+const evidence = (measurement_scope: string, measured: boolean, latency_ms: number, passed = measured): ProbeEvidence => ({
+  schema_version: 1, measurement_scope, attempt_count: measured ? 2 : 0,
+  success_count: measured && passed ? 2 : 0, median_ms: measured ? latency_ms : null,
+  mean_ms: measured ? latency_ms : null, spread_ms: measured ? 0 : null, unstable: false,
+});
 let logSequence = 0;
 const logs = [{ sequence: ++logSequence, timestamp: epoch(), level: 'info', message: 'Демо • Сеть и настройки Windows не изменяются' }];
 function snapshot(): EngineSnapshot {
@@ -121,14 +126,24 @@ async function simulateProbe(id: string, screenOnly: boolean, reuseRunning: bool
     engine_running: sameRun, engine_pid: sameRun ? pid : null,
     error: sameRun ? null : 'Демо • Состояние изменилось',
     youtube_status: sameRun ? 'operational' : 'blocked', youtube_ms: sameRun ? latency : null,
+    youtube_evidence: evidence('youtube_web', sameRun, latency),
     discord_status: sameRun ? 'operational' : 'blocked', discord_ms: sameRun ? latency + 3 : null,
+    discord_evidence: evidence('discord_gateway', sameRun, latency + 3),
+    discord_cdn_status: sameRun ? 'operational' : 'blocked',
+    discord_cdn_ms: sameRun ? latency + 6 : null,
+    discord_cdn_evidence: evidence('discord_cdn_image', sameRun, latency + 6),
   };
   if (screenOnly) return screen;
   const discordOk = index % 3 !== 0;
   const result: StrategyProbeResult = {
     ...screen, discord_status: !sameRun ? 'blocked' : discordOk ? 'operational' : 'degraded',
-    discord_ms: sameRun ? latency + 3 : null, voice_status: sameRun ? 'operational' : 'blocked',
-    voice_ms: sameRun ? latency + 6 : null, score: !sameRun ? 0 : discordOk ? 6 : 5,
+    discord_ms: sameRun ? latency + 3 : null,
+    discord_cdn_status: sameRun ? 'operational' : 'blocked',
+    discord_cdn_ms: sameRun ? latency + 6 : null,
+    youtube_evidence: evidence('youtube_web_body', sameRun, latency),
+    discord_evidence: evidence('discord_gateway', sameRun, latency + 3, sameRun && discordOk),
+    discord_cdn_evidence: evidence('discord_cdn_image', sameRun, latency + 6),
+    score: !sameRun ? 0 : discordOk ? 6 : 5,
     average_ping_ms: sameRun ? latency + 3 : null,
   };
   if (result.score === 6) {

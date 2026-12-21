@@ -36,26 +36,45 @@ export interface StrategyProbeResult {
   strategy_name: string;
   youtube_status: ProbeStatus;
   youtube_ms: number | null;
+  youtube_evidence: ProbeEvidence;
   discord_status: ProbeStatus;
   discord_ms: number | null;
-  voice_status: ProbeStatus;
-  voice_ms: number | null;
+  discord_evidence: ProbeEvidence;
+  discord_cdn_status: ProbeStatus;
+  discord_cdn_ms: number | null;
+  discord_cdn_evidence: ProbeEvidence;
   score: number;
   average_ping_ms: number | null;
   engine_running: boolean;
   error: string | null;
 }
 
-/** Light YouTube Web and Discord Gateway checks. Video transfer and CDN
- *  checks are deferred to the full StrategyProbeResult in phase 2. */
+export interface ProbeEvidence {
+  schema_version: number;
+  measurement_scope: string;
+  attempt_count: number;
+  success_count: number;
+  median_ms: number | null;
+  mean_ms: number | null;
+  spread_ms: number | null;
+  unstable: boolean;
+}
+
+/** Repeated YouTube Web, Discord Gateway and CDN checks. The deep YouTube
+ *  transfer is deferred to the full StrategyProbeResult in phase 2. */
 export interface StrategyScreenResult {
   strategy_id: string;
   engine_pid: number | null;
   strategy_name: string;
   youtube_status: ProbeStatus;
   youtube_ms: number | null;
+  youtube_evidence: ProbeEvidence;
   discord_status: ProbeStatus;
   discord_ms: number | null;
+  discord_evidence: ProbeEvidence;
+  discord_cdn_status: ProbeStatus;
+  discord_cdn_ms: number | null;
+  discord_cdn_evidence: ProbeEvidence;
   engine_running: boolean;
   error: string | null;
 }
