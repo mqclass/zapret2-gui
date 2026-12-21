@@ -297,6 +297,7 @@ export interface Translations {
     autoTunePartial: string;
     autoTuneRepeatLabel: string;
     autoTuneUnstable: string;
+    autoTuneProbeDetails: string;
     autoTuneCancel: string;
     autoTuneWinner: string;
     autoTuneEngineFailed: string;

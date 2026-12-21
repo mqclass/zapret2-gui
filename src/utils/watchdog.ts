@@ -37,6 +37,7 @@ const unavailableEvidence = (measurement_scope: string): ProbeEvidence => ({
   measurement_scope,
   attempt_count: 0,
   success_count: 0,
+  attempt_messages: [],
   median_ms: null,
   mean_ms: null,
   spread_ms: null,

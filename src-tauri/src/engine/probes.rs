@@ -228,6 +228,8 @@ pub struct ProbeEvidence {
     pub measurement_scope: String,
     pub attempt_count: u8,
     pub success_count: u8,
+    #[serde(default)]
+    pub attempt_messages: Vec<String>,
     pub median_ms: Option<u64>,
     pub mean_ms: Option<u64>,
     pub spread_ms: Option<u64>,
@@ -241,6 +243,7 @@ impl ProbeEvidence {
             measurement_scope: scope.to_string(),
             attempt_count: 0,
             success_count: 0,
+            attempt_messages: Vec::new(),
             median_ms: None,
             mean_ms: None,
             spread_ms: None,
@@ -376,6 +379,7 @@ where
             measurement_scope: scope.to_string(),
             attempt_count: metrics.len() as u8,
             success_count: successful as u8,
+            attempt_messages: metrics.iter().map(|metric| metric.message.clone()).collect(),
             median_ms,
             mean_ms,
             spread_ms,
@@ -1545,6 +1549,8 @@ mod tests {
             synthetic_metric(ProbeStatus::Operational, Some(40), Some(200)),
             synthetic_metric(ProbeStatus::Operational, Some(42), Some(200)),
         ];
+        samples[0].message = "first attempt".into();
+        samples[1].message = "second attempt".into();
         let stable = super::repeat_probe("fixture", move || {
             std::future::ready(samples.remove(0))
         })
@@ -1553,6 +1559,10 @@ mod tests {
         assert_eq!(stable.evidence.median_ms, Some(41));
         assert_eq!(stable.evidence.mean_ms, Some(41));
         assert_eq!(stable.evidence.success_count, 2);
+        assert_eq!(
+            stable.evidence.attempt_messages,
+            vec!["first attempt", "second attempt"]
+        );
         assert!(!stable.evidence.unstable);
 
         let mut samples = vec![
@@ -1765,6 +1775,7 @@ mod tests {
                 measurement_scope: "youtube_web".into(),
                 attempt_count: 1,
                 success_count: u8::from(status_is_reachable(status)),
+                attempt_messages: vec!["fixture".into()],
                 median_ms: ms,
                 mean_ms: ms,
                 spread_ms: Some(0),
@@ -1795,6 +1806,7 @@ mod tests {
         assert_eq!(v["discord_cdn_status"], "blocked");
         assert_eq!(v["youtube_evidence"]["schema_version"], 1);
         assert_eq!(v["youtube_evidence"]["measurement_scope"], "youtube_web");
+        assert_eq!(v["youtube_evidence"]["attempt_messages"][0], "fixture");
         assert!(v["discord_ms"].is_null());
         assert_eq!(v["engine_running"], true);
         assert_eq!(v["engine_pid"], 42);

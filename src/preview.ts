@@ -85,6 +85,7 @@ const epoch = () => Math.floor(Date.now() / 1000);
 const evidence = (measurement_scope: string, measured: boolean, latency_ms: number, passed = measured): ProbeEvidence => ({
   schema_version: 1, measurement_scope, attempt_count: measured ? 2 : 0,
   success_count: measured && passed ? 2 : 0, median_ms: measured ? latency_ms : null,
+  attempt_messages: measured ? Array(2).fill(passed ? 'Демо • проверка пройдена' : 'Демо • частичный результат') : [],
   mean_ms: measured ? latency_ms : null, spread_ms: measured ? 0 : null, unstable: false,
 });
 let logSequence = 0;

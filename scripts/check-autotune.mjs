@@ -26,6 +26,7 @@ vm.runInNewContext(ts.transpileModule(screenDeclarations.map(node => node.getTex
 const evidence = (scope, { count = 2, successCount = count, unstable = false } = {}) => ({
   schema_version: 1, measurement_scope: scope, attempt_count: count,
   success_count: successCount, median_ms: 50, mean_ms: 50, spread_ms: 0, unstable,
+  attempt_messages: Array(count).fill(successCount === count ? 'fixture ok' : 'fixture partial'),
 });
 
 function fixture({ outcomes = {}, installed = ['a', 'current', 'b'], onProbe, onList, networkError } = {}) {

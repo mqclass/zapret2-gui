@@ -299,6 +299,7 @@ export const ru: Translations = {
     autoTunePartial: "Это частичный результат: прошли не все проверки выбранной цели. Сравни статусы ниже перед применением.",
     autoTuneRepeatLabel: "Повторные пробы",
     autoTuneUnstable: "Нестабильно",
+    autoTuneProbeDetails: "Причины и ответы проб",
     autoTuneCancel: "Отменить проверку",
     autoTuneWinner: "Лучший результат",
     autoTuneEngineFailed: "Движок не запустился",

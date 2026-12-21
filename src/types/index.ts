@@ -54,6 +54,7 @@ export interface ProbeEvidence {
   measurement_scope: string;
   attempt_count: number;
   success_count: number;
+  attempt_messages: string[];
   median_ms: number | null;
   mean_ms: number | null;
   spread_ms: number | null;

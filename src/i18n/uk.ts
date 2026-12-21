@@ -299,6 +299,7 @@ export const uk: Translations = {
     autoTunePartial: "Це частковий результат: пройшли не всі перевірки обраної цілі. Порівняй статуси нижче перед застосуванням.",
     autoTuneRepeatLabel: "Повторні проби",
     autoTuneUnstable: "Нестабільно",
+    autoTuneProbeDetails: "Відповіді та причини проб",
     autoTuneCancel: "Скасувати перевірку",
     autoTuneWinner: "Найкращий результат",
     autoTuneEngineFailed: "Рушій не запустився",

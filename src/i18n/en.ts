@@ -299,6 +299,7 @@ export const en: Translations = {
     autoTunePartial: "This is a partial result: some checks for the selected goal did not pass. Review the statuses below before applying.",
     autoTuneRepeatLabel: "Repeated probes",
     autoTuneUnstable: "Unstable",
+    autoTuneProbeDetails: "Probe responses and reasons",
     autoTuneCancel: "Cancel check",
     autoTuneWinner: "Best result",
     autoTuneEngineFailed: "Engine failed to start",

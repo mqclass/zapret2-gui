@@ -103,6 +103,7 @@ const unavailableEvidence = (measurement_scope: string): ProbeEvidence => ({
   measurement_scope,
   attempt_count: 0,
   success_count: 0,
+  attempt_messages: [],
   median_ms: null,
   mean_ms: null,
   spread_ms: null,
@@ -135,6 +136,43 @@ export function AutoTuneGoalSelect({ value, onChange, disabled }: {
       <option value="discord">{t.diagnostics.autoTuneGoalDiscord}</option>
     </select>
   </label>;
+}
+
+function ProbeAttemptDetails({
+  youtubeEvidence,
+  discordEvidence,
+  discordCdnEvidence,
+}: {
+  youtubeEvidence: ProbeEvidence;
+  discordEvidence: ProbeEvidence;
+  discordCdnEvidence: ProbeEvidence;
+}) {
+  const { t } = useI18n();
+  const probes = [
+    { label: "YouTube", evidence: youtubeEvidence },
+    { label: "Gateway", evidence: discordEvidence },
+    { label: "CDN", evidence: discordCdnEvidence },
+  ].map(probe => ({ ...probe, messages: probe.evidence.attempt_messages ?? [] }))
+    .filter(probe => probe.messages.length > 0);
+  if (!probes.length) return null;
+
+  return (
+    <details className="w-full text-[10px] text-ink5">
+      <summary className="cursor-pointer select-text">{t.diagnostics.autoTuneProbeDetails}</summary>
+      <div className="mt-1 space-y-1 pl-2">
+        {probes.map(({ label, messages }) => (
+          <div key={label}>
+            <span className="text-ink4">{label}: </span>
+            {messages.map((message, index) => (
+              <span key={`${label}-${index}`}>
+                {index > 0 ? " · " : ""}{index + 1}. {message}
+              </span>
+            ))}
+          </div>
+        ))}
+      </div>
+    </details>
+  );
 }
 
 /** Ranked finalists after screening, in addition to early confirmations. */
@@ -706,6 +744,18 @@ export function useAutoTune({
                           <span className="flex items-center gap-1">YouTube <ProbeStatusBadge status={res.youtube_status} /></span>
                           <span className="flex items-center gap-1">Discord <ProbeStatusBadge status={res.discord_status} /></span>
                           <span className="flex items-center gap-1">{t.dashboard.svcCdn} <ProbeStatusBadge status={res.discord_cdn_status} /></span>
+                          <span className="w-full text-[10px] text-ink5">
+                            {t.diagnostics.autoTuneRepeatLabel}: YouTube {res.youtube_evidence.success_count}/{res.youtube_evidence.attempt_count},
+                            Gateway {res.discord_evidence.success_count}/{res.discord_evidence.attempt_count},
+                            CDN {res.discord_cdn_evidence.success_count}/{res.discord_cdn_evidence.attempt_count}
+                            {[res.youtube_evidence, res.discord_evidence, res.discord_cdn_evidence].some(item => item.unstable)
+                              ? ` · ${t.diagnostics.autoTuneUnstable}` : ''}
+                          </span>
+                          <ProbeAttemptDetails
+                            youtubeEvidence={res.youtube_evidence}
+                            discordEvidence={res.discord_evidence}
+                            discordCdnEvidence={res.discord_cdn_evidence}
+                          />
                         </div>
                       ) : <p className="mt-1.5 text-[11px] text-rose-400">{res.error || t.diagnostics.autoTuneEngineFailed}</p>}
                     </div>
@@ -755,6 +805,11 @@ export function useAutoTune({
                             {[res.youtube_evidence, res.discord_evidence, res.discord_cdn_evidence].some(item => item.unstable)
                               ? ` · ${t.diagnostics.autoTuneUnstable}` : ''}
                           </span>
+                          <ProbeAttemptDetails
+                            youtubeEvidence={res.youtube_evidence}
+                            discordEvidence={res.discord_evidence}
+                            discordCdnEvidence={res.discord_cdn_evidence}
+                          />
                         </div> : (
                           <p className="mt-1.5 text-[11px] text-rose-400">
                             {res.error || t.diagnostics.autoTuneEngineFailed}
