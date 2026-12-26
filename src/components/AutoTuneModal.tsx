@@ -328,6 +328,8 @@ export function useAutoTune({
   const [classifierReq, setClassifierReq] = useState<ClassifierTargetRequest | null>(null);
   const [isClassifierOpen, setIsClassifierOpen] = useState(false);
   const [classifierBusy, setClassifierBusy] = useState(false);
+  const classifierTarget = runGoal === 'discord' ? 'discord' : 'youtube';
+  const classifierName = classifierTarget === 'discord' ? 'Discord' : 'YouTube';
 
   const handleOfferClassifier = useCallback(() => {
     // §4.2: another cycle (watchdog) may have claimed the probe lock
@@ -337,11 +339,9 @@ export function useAutoTune({
       return;
     }
     setClassifierBusy(false);
-    setClassifierReq(runGoal === 'discord'
-      ? { target: 'discord', targetName: 'Discord' }
-      : { target: 'youtube', targetName: 'YouTube' });
+    setClassifierReq({ target: classifierTarget, targetName: classifierName });
     setIsClassifierOpen(true);
-  }, [runGoal]);
+  }, [classifierTarget, classifierName]);
 
   // Publish the modal state for the watchdog: it never ticks while the
   // manual modal is open, and never starts a cycle under it. The
@@ -717,7 +717,7 @@ export function useAutoTune({
                     screened evidence instead of full results. */}
                 {offerClassifier && (
                   <div className="mt-3 rounded-panel border border-raise bg-cardin/40 p-3">
-                    <p className="text-xs text-ink2">{t.classifier.hintText}</p>
+                    <p className="text-xs text-ink2">{t.classifier.hintText.replace('{target}', classifierName)}</p>
                     {classifierBusy && (
                       <p className="mt-1.5 text-[11px] text-amber-300">{t.classifier.busyNote}</p>
                     )}

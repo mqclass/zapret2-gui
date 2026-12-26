@@ -67,6 +67,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run test:network
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run test:diagnosis-copy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/check-lua.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src-tauri/Cargo.toml
@@ -227,6 +229,7 @@ jobs:
         run: |
           npm run test:autotune
           npm run test:network
+          npm run test:diagnosis-copy
           npm run build
 
       - name: Setup runtime binaries

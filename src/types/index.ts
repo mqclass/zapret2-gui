@@ -572,6 +572,8 @@ export interface DiagnosisDetails {
   partial_mode: boolean;
   ctrl_neutral_alive: boolean;
   deadline_hit: boolean;
+  /** Number of TCP-reachable addresses with repeated HTTPS timeouts. */
+  repeated_https_timeouts: number;
   addr_outcomes: string[];
   sys_https: string[];
   cert_valid: boolean | null;

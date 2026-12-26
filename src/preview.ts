@@ -4,7 +4,7 @@ import { emit } from '@tauri-apps/api/event';
 import { readStoredAccent } from './utils/accent';
 import { targets, type Target } from './utils/probeHistory';
 import type { Language, Translations } from './i18n/types';
-import type { AppSettings, DnsStatus, EngineSnapshot, NetworkContext, ProbeEvidence, ProbeMetric, SmartHostsStatus, StrategyProbeResult, StrategyScreenResult, TelegramRoutes, TgProxyStatus, UpdatePrefs } from './types';
+import type { AppSettings, Diagnosis, DnsStatus, EngineSnapshot, NetworkContext, ProbeEvidence, ProbeMetric, SmartHostsStatus, StrategyProbeResult, StrategyScreenResult, TelegramRoutes, TgProxyStatus, UpdatePrefs } from './types';
 
 document.title = 'zapret2 • Демо';
 document.documentElement.dataset.preview = 'true';
@@ -12,17 +12,22 @@ document.documentElement.dataset.preview = 'true';
 // Keep these labels out of the desktop bundle and show them in both phases.
 const previewLabels = {
   ru: ['Демо', 'Результаты смоделированы. Подбор не запускает движок и не меняет подключение.',
-    'Демонстрация без подключения к Telegram', 'Пример задержки в демо — {ms} мс'],
+    'Демонстрация без подключения к Telegram', 'Пример задержки в демо — {ms} мс',
+    'Демо: результат смоделирован. Подключение не меняется.'],
   en: ['Demo', 'These results are simulated. Auto-tune does not start the engine or change your connection.',
-    'Simulate a check without contacting Telegram', 'Simulated latency • {ms} ms'],
+    'Simulate a check without contacting Telegram', 'Simulated latency • {ms} ms',
+    'Demo: this result is simulated. Your connection stays unchanged.'],
   uk: ['Демо', 'Результати змодельовано. Підбір не запускає рушій і не змінює підключення.',
-    'Демонстрація без підключення до Telegram', 'Приклад затримки в демо — {ms} мс'],
+    'Демонстрація без підключення до Telegram', 'Приклад затримки в демо — {ms} мс',
+    'Демо: результат змодельовано. Підключення не змінюється.'],
 } as const;
 export function previewTranslations(language: Language, locale: Translations): Translations {
-  const [label, autoTuneDesc, testHint, testOk] = previewLabels[language];
+  const [label, autoTuneDesc, testHint, testOk, resultHeader] = previewLabels[language];
   return {
     ...locale,
     diagnostics: { ...locale.diagnostics, autoTuneModalTitle: `${label} • ${locale.diagnostics.autoTuneModalTitle}`, autoTuneDesc },
+    classifier: { ...locale.classifier, modalTitle: `${label} • ${locale.classifier.modalTitle}`, resultHeader,
+      confirmRunning: `{target} · {strategy}. ${resultHeader}`, confirmStopped: `{target}. ${resultHeader}` },
     feedback: { ...locale.feedback, title: `${label} • ${locale.feedback.title}` },
     header: { ...locale.header, version: `${locale.header.version} (${label})` },
     telegram: { ...locale.telegram, testHint, testOk },
@@ -54,6 +59,7 @@ let active: string | null = null;
 let started = 0;
 let simulatedPid = 1000;
 let engineRevision = 0;
+let classifierCancelled = false;
 let autostart = false;
 const previewNetwork: NetworkContext = {
   id: 'demo-network', kind: 'wifi', metered: false, economy_mode: 'auto', economy: false,
@@ -227,6 +233,34 @@ mockIPC(async (command, payload) => {
     case 'set_log_stream_active': return false;
     case 'get_logs': return logs.slice();
     case 'take_classifier_restored': return null;
+    case 'cancel_classify_target': classifierCancelled = true; return;
+    case 'classify_target': {
+      const expected = args?.expected as EngineSnapshot;
+      verifyExpected(expected);
+      const hosts = new Map([
+        ['youtube', 'www.youtube.com'], ['discord', 'discord.com'], ['discord_voice', 'cdn.discordapp.com'],
+        ['telegram', 'web.telegram.org'], ['twitter', 'x.com'],
+      ]);
+      const input = String(args?.target);
+      const target = hosts.get(input) ?? new URL(/^https?:\/\//i.test(input) ? input : `https://${input}`).hostname;
+      classifierCancelled = false;
+      await new Promise(resolve => setTimeout(resolve, 500));
+      verifyExpected(expected);
+      // A real pause and restore produces a new PID, including on cancellation.
+      if (active) simulatedPid++;
+      if (classifierCancelled) throw new Error('CLASSIFIER_CANCELLED');
+      return {
+        class: 'unknown', context: 'demo', target, target_name: hosts.has(input) ? String(args?.targetName) : target,
+        partial_mode: false, details: {
+          ctrl_alive: true, sys_addrs: ['192.0.2.1'], ref_addrs: ['192.0.2.1'],
+          ref_evidence_grade: true, ref_corroborated: true, partial_mode: false,
+          ctrl_neutral_alive: false, deadline_hit: false, cert_valid: null, cert_subject: null,
+          repeated_https_timeouts: 1,
+          addr_outcomes: ['192.0.2.1: tcp=Ok/NotMeasured tls=Timeout/Timeout foreign=Timeout/Timeout'],
+          sys_https: ['Blocked', 'Blocked'],
+        },
+      } satisfies Diagnosis;
+    }
     case 'clear_logs': {
       const through = logSequence;
       logs.length = 0;

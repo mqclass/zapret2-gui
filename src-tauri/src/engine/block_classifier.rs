@@ -394,6 +394,11 @@ pub struct DiagnosisDetails {
     pub partial_mode: bool,
     pub ctrl_neutral_alive: bool,
     pub deadline_hit: bool,
+    /// Addresses with a successful TCP probe and repeated timeouts in
+    /// the real-name checks. These are separate connections; a timeout
+    /// alone cannot locate the failure within the HTTPS exchange.
+    #[serde(default)]
+    pub repeated_https_timeouts: usize,
     /// Per-address outcome summary, e.g.
     /// "203.0.113.7: tcp=Ok/NotMeasured tls=Http(200)/Http(200) foreign=Survived/Survived".
     pub addr_outcomes: Vec<String>,
@@ -473,6 +478,15 @@ impl Diagnosis {
                 partial_mode: !s.ref_evidence_grade,
                 ctrl_neutral_alive: s.ctrl_neutral_alive,
                 deadline_hit: s.deadline_hit,
+                repeated_https_timeouts: s
+                    .addrs
+                    .iter()
+                    .filter(|a| {
+                        a.tcp_ok()
+                            && a.tls_real.len() >= 2
+                            && a.tls_real.iter().all(|o| *o == TlsRealOutcome::Timeout)
+                    })
+                    .count(),
                 addr_outcomes,
                 sys_https: s.sys_https.iter().map(|o| format!("{:?}", o)).collect(),
                 cert_valid: None,
@@ -553,6 +567,47 @@ mod tests {
         a.in_sys = sys;
         a.in_ref = refr;
         a
+    }
+
+    #[test]
+    fn report_counts_repeated_https_timeouts_without_assigning_a_cause() {
+        // As in #35 and #36, TCP succeeds on four addresses, but only
+        // two receive full HTTPS checks. Neither neutral outcome proves SNI.
+        for neutral_alive in [false, true] {
+            let mut s = base();
+            s.ctrl_neutral_alive = neutral_alive;
+            for n in 1..=4 {
+                let mut a = addr(n, true, true);
+                a.tcp_round1 = TcpOutcome::Ok;
+                if n <= 2 {
+                    a.tls_real = vec![TlsRealOutcome::Timeout; 2];
+                    a.tls_foreign = vec![ForeignOutcome::Timeout, ForeignOutcome::KilledPreCert];
+                }
+                s.addrs.push(a);
+            }
+            let report = Diagnosis::from_signals(decide(&s), "example.org", "Example", &s);
+            assert_eq!(report.class, DiagnosisClass::Unknown);
+            assert_eq!(report.details.repeated_https_timeouts, 2);
+        }
+    }
+
+    #[test]
+    fn report_excludes_incomplete_mixed_and_unreachable_addresses() {
+        let mut s = base();
+        s.deadline_hit = true;
+        let mut a = addr(1, true, true);
+        a.tcp_round1 = TcpOutcome::Ok;
+        a.tls_real = vec![TlsRealOutcome::Timeout];
+        s.addrs.push(a.clone());
+        a.ip = ip(2);
+        a.tls_real.push(TlsRealOutcome::Http(200));
+        s.addrs.push(a.clone());
+        a.ip = ip(3);
+        a.tcp_round1 = TcpOutcome::Dead;
+        a.tls_real = vec![TlsRealOutcome::Timeout; 2];
+        s.addrs.push(a);
+        let report = Diagnosis::from_signals(decide(&s), "example.org", "Example", &s);
+        assert_eq!(report.details.repeated_https_timeouts, 0);
     }
 
     // --- Gate ------------------------------------------------------------

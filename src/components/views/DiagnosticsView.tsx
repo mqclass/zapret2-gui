@@ -7,6 +7,7 @@ import { NavTab } from "../Sidebar";
 import { Wrench, HelpCircle } from "lucide-react";
 import { useI18n } from "../../i18n";
 import { isAutoTuneModalOpen, isProbeCycleRunning } from "../../utils/watchdog";
+import { classifierOrigin } from "../../utils/classifier";
 
 interface DiagnosticsViewProps {
   diagnostics: DiagnosticsReport;
@@ -48,6 +49,7 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(
     const [isClassifierOpen, setIsClassifierOpen] = useState(false);
     const [classifierBusyNote, setClassifierBusyNote] = useState(false);
     const [customDomain, setCustomDomain] = useState("");
+    const customInput = React.useRef<HTMLInputElement>(null);
 
     const startClassify = useCallback((req: ClassifierTargetRequest) => {
       // §4.2: never start under another probe cycle or the auto-tune
@@ -155,13 +157,28 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(
               onSubmit={(e) => {
                 e.preventDefault();
                 const value = customDomain.trim();
-                if (value) startClassify({ target: value, targetName: value });
+                if (!value) return;
+                // Only the origin is checked. Keep signed URLs and credentials
+                // out of the confirmation, IPC payload and copied report.
+                const url = classifierOrigin(value);
+                if (!url) {
+                  customInput.current?.setCustomValidity(t.classifier.customInvalid);
+                  customInput.current?.reportValidity();
+                  return;
+                }
+                const known = CLASSIFIER_TARGETS.find(item => item.id === value);
+                if (!known) setCustomDomain(url.host);
+                startClassify({ target: known?.id ?? url.target, targetName: known?.name ?? url.host });
               }}
             >
               <input
+                ref={customInput}
                 type="text"
                 value={customDomain}
-                onChange={(e) => setCustomDomain(e.target.value)}
+                onChange={(e) => {
+                  e.currentTarget.setCustomValidity("");
+                  setCustomDomain(e.target.value);
+                }}
                 placeholder={t.classifier.customPlaceholder}
                 className="min-w-0 flex-1 rounded-control border border-linestrong bg-raise px-3 py-1.5 text-[11px] text-ink placeholder:text-ink4 outline-none focus:border-accent"
               />

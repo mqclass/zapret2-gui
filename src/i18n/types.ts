@@ -315,6 +315,7 @@ export interface Translations {
     /** Target picker in Diagnostics. */
     targetLabel: string;
     customPlaceholder: string;
+    customInvalid: string;
     customBtn: string;
     /** Modal chrome. */
     modalTitle: string;
@@ -330,6 +331,14 @@ export interface Translations {
     stageVerdict: string;
     resultHeader: string;
     detailsTitle: string;
+    copyResult: string;
+    copiedResult: string;
+    copyFailed: string;
+    copyPrivacy: string;
+    youtubeNote: string;
+    discordNote: string;
+    httpsTimeoutNote: string;
+    deadlineNote: string;
     partialNote: string;
     okBtn: string;
     retryBtn: string;
