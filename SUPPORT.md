@@ -4,7 +4,21 @@
 
 I develop zapret2-gui in my spare time. Your support helps me test releases, cover server costs and build new features. All app features are free. Thank you!
 
-## xRocket
+## Рубли · RUB
+
+**[Поддержать через CloudTips · Support via CloudTips](https://pay.cloudtips.ru/p/b567c604)**
+
+Откройте ссылку или отсканируйте QR-код. На странице **mqclass** с подписью «Поддержать разработку zapret2-gui» выберите сумму и способ оплаты: СБП, T-Pay или банковская карта. Перед оплатой проверьте итоговую сумму и переключатель «Возместить комиссию сервиса».
+
+Open the link or scan the QR code. Check that the recipient is **mqclass** and the page mentions **zapret2-gui**. Choose the amount and pay via SBP, T-Pay or bank card. Review the total and the optional fee coverage before confirming.
+
+![CloudTips · zapret2-gui](assets/support-cloudtips.svg)
+
+## Криптовалюта · Crypto · xRocket
+
+**27.12.2026: xRocket сменил адреса TRON, Ethereum и Solana.** Не используйте сохранённые адреса и QR-коды этих сетей из старых версий приложения. Для TRON отправляйте только TRX, для Ethereum — только ETH, для Solana — только SOL. USDT принимается здесь только в сети TON.
+
+**27 Dec 2026: xRocket changed the TRON, Ethereum and Solana addresses.** Do not use saved addresses or QR codes for these networks from older app versions. Send only TRX on TRON, ETH on Ethereum and SOL on Solana. Use TON for USDT.
 
 Выберите монету и сеть из заголовка. QR-код содержит только адрес. Убедитесь, что после комиссии на кошелёк поступит не меньше указанного минимума. Для USDT в сети TON и GRAM используется один адрес.
 
@@ -22,25 +36,25 @@ UQDOaRou4ziJICX4UO-lmH_x4kuIle1524pUgJmjjjEq5xsN
 
 ![USDT · TON](assets/support-ton.svg)
 
-### USDT · TRON (TRC-20)
+### TRX · TRON (TRC-20)
 
-Минимум / Minimum **0.1 USDT**
-
-```text
-TXHXm2c5938rhQNJ5TBkn6QvypFCJBrqCP
-```
-
-![USDT · TRON (TRC-20)](assets/support-tron.svg)
-
-### USDT · Ethereum (ERC-20)
-
-Минимум / Minimum **0.1 USDT**
+Минимум / Minimum **0.1 TRX**
 
 ```text
-0x0c35813BBc447355d4Ed457E0fA2c315f2a13fED
+TK97C8AiVXakVzGLcu5eNF2WTn8sTdoQHe
 ```
 
-![USDT · Ethereum (ERC-20)](assets/support-ethereum.svg)
+![TRX · TRON (TRC-20)](assets/support-tron.svg)
+
+### ETH · Ethereum (ERC-20)
+
+Минимум / Minimum **0.000001 ETH**
+
+```text
+0x602FC87159A2EC51e462062523864f6a03240CF8
+```
+
+![ETH · Ethereum (ERC-20)](assets/support-ethereum.svg)
 
 ### LTC · Litecoin
 
@@ -57,7 +71,7 @@ ltc1q50jrezeg5tat5nlkqjpnfj4yemp46mn9a8ud87
 Минимум / Minimum **0.001 SOL**
 
 ```text
-8eGn8HHJCEiF1dEp4qwzyAv8T8H1cQiorapVGcDW14g
+CNQS8kMewhDPiEuXFVJQbJRNVrErpPWvzEJw7HjR5B8Z
 ```
 
 ![SOL · Solana](assets/support-solana.svg)

@@ -15,6 +15,7 @@
   <strong><a href="https://github.com/mqclass/zapret2-gui/releases/latest">Download for Windows</a></strong> ·
   <a href="#first-launch">First launch</a> ·
   <a href="https://t.me/zapret2_gui">Telegram</a> ·
+  <a href="https://github.com/mqclass/zapret2-gui/blob/main/SUPPORT.md">Support</a> ·
   <a href="README.md">Русский</a>
 </p>
 
@@ -177,7 +178,9 @@ For a clean build, the [setup script](https://github.com/mqclass/zapret2-gui/blo
 
 I maintain zapret2-gui on my own, in my free time. Reports comparing two versions on the same network are particularly useful. [Report a bug](https://github.com/mqclass/zapret2-gui/issues/new/choose) · [Suggest an idea](https://github.com/mqclass/zapret2-gui/discussions/categories/ideas)
 
-All features are free and will stay free. [Voluntary contributions](SUPPORT.md) help pay for testing, servers and development.
+All features are free and will stay free. You can [contribute in rubles via CloudTips](https://pay.cloudtips.ru/p/b567c604) (SBP, T-Pay or bank card) to help cover development and server costs. [Other ways to help](SUPPORT.md) include crypto and non-financial contributions.
+
+> **xRocket addresses have changed.** Use the [current addresses](https://github.com/mqclass/zapret2-gui/blob/main/SUPPORT.md) for TRON, Ethereum and Solana. The addresses and QR codes for these networks in version 1.7.0 are outdated.
 
 Thanks to [bol-van](https://github.com/bol-van/zapret2) for the engine, [Flowseal](https://github.com/Flowseal/zapret-discord-youtube) and [kinlay0](https://github.com/kinlay0/zapret2-discord-youtube-strats) for strategies and lists, [valnesfjord](https://github.com/valnesfjord/tg-ws-proxy-rs) for the Telegram bridge and [medvedeff-true](https://github.com/medvedeff-true/Zapret-Gui) for UI ideas.
 

@@ -15,6 +15,7 @@
   <strong><a href="https://github.com/mqclass/zapret2-gui/releases/latest">Скачать для Windows</a></strong> ·
   <a href="#первый-запуск">Первый запуск</a> ·
   <a href="https://t.me/zapret2_gui">Telegram</a> ·
+  <a href="https://github.com/mqclass/zapret2-gui/blob/main/SUPPORT.md">Поддержать</a> ·
   <a href="README_EN.md">English</a>
 </p>
 
@@ -177,7 +178,9 @@ cargo build --release --locked --manifest-path src-tauri/Cargo.toml
 
 Я разрабатываю zapret2-gui один, в свободное время. Особенно полезны отчёты о том, что изменилось после обновления на той же сети. [Сообщить об ошибке](https://github.com/mqclass/zapret2-gui/issues/new/choose) · [Предложить идею](https://github.com/mqclass/zapret2-gui/discussions/categories/ideas)
 
-Все функции бесплатны и останутся бесплатными. Если хочешь [поддержать проект](SUPPORT.md), твой вклад поможет оплачивать тестирование, серверы и разработку.
+Все функции бесплатны и останутся бесплатными. Поддержать разработку и оплату серверов можно [в рублях через CloudTips](https://pay.cloudtips.ru/p/b567c604) (СБП, T-Pay, карта). [Другие способы поддержки](SUPPORT.md) включают криптовалюту и помощь без денежных переводов.
+
+> **Адреса xRocket изменились.** Для TRON, Ethereum и Solana используй [актуальные реквизиты](https://github.com/mqclass/zapret2-gui/blob/main/SUPPORT.md). Адреса и QR-коды этих сетей из версии 1.7.0 устарели.
 
 Спасибо [bol-van](https://github.com/bol-van/zapret2) за движок, [Flowseal](https://github.com/Flowseal/zapret-discord-youtube) и [kinlay0](https://github.com/kinlay0/zapret2-discord-youtube-strats) за стратегии и списки, [valnesfjord](https://github.com/valnesfjord/tg-ws-proxy-rs) за мост Telegram и [medvedeff-true](https://github.com/medvedeff-true/Zapret-Gui) за идеи интерфейса.
 

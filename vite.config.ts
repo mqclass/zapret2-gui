@@ -1,12 +1,13 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-import { loadSupport } from "./scripts/support.mjs";
+import { cloudTipsUrl, loadSupport } from "./scripts/support.mjs";
 
 // https://vitejs.dev/config/
 export default defineConfig({
   plugins: [react()],
   define: {
     __SUPPORT_ADDRESSES__: JSON.stringify(loadSupport()),
+    __CLOUDTIPS_URL__: JSON.stringify(cloudTipsUrl),
     __BUILD_COMMIT__: JSON.stringify(process.env.GITHUB_SHA?.match(/^[a-f0-9]{40}$/)?.[0].slice(0, 7) ?? ''),
   },
   clearScreen: false,

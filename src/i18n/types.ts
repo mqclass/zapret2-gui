@@ -836,8 +836,19 @@ export interface Translations {
   support: {
     title: string;
     description: string;
+    rubles: string;
+    crypto: string;
+    free: string;
+    payMethods: string;
+    paymentHint: string;
+    openCloudTips: string;
+    openFailed: string;
+    star: string;
+    report: string;
+    idea: string;
     network: string;
     minimum: string;
+    addressChanged: string;
     hint: string;
     copy: string;
     copied: string;
