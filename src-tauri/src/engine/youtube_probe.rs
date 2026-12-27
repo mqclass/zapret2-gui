@@ -20,7 +20,18 @@
 //! classifies the sustained throughput. It only ever runs on the user's
 //! machine, on explicit user request — throttling is a property of the
 //! user's provider route, so measuring from anywhere else is pointless.
-//! Honest outcomes: when YouTube does not hand out stream data (bot
+//! Stream URLs come from the Innertube player API (ANDROID player
+//! client): watch pages no longer embed classic `adaptiveFormats`
+//! URLs — since late 2026 the only videoplayback URL in
+//! `ytInitialPlayerResponse` is `serverAbrStreamingUrl`, a UMP
+//! manifest (`application/vnd.yt-ump`) that answers any plain range
+//! GET with 403, which made every check report Unreachable
+//! ("servers did not respond") regardless of the real node health.
+//! The ANDROID player context still returns classic signed
+//! `adaptiveFormats` URLs that honor range requests (verified
+//! 2026-12-27: HTTP 206 with the full 3 MiB payload). Watch-page
+//! scraping stays as a fallback for when the API refuses to talk to
+//! us. Honest outcomes: when YouTube does not hand out stream data (bot
 //! wall, consent wall, datacenter IP), the result is `Unknown` and
 //! nothing is blocked. Since 2026-11-12, unreachable nodes are blocked
 //! too — but only when the same check found a live node (Dom.ru case,
@@ -157,6 +168,24 @@ fn remaining_until(deadline: Instant) -> Duration {
 /// `Unknown` when none yields streaming data.
 const TEST_VIDEO_IDS: &[&str] = &["aqz-KE-bpKQ", "dQw4w9WgXcQ", "LXb3EKWsInQ"];
 
+/// Innertube player API endpoint. `prettyPrint=false` keeps the
+/// response compact. The API key is not required for the ANDROID
+/// player client.
+const INNERTUBE_PLAYER_URL: &str =
+    "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
+
+/// Player client that still serves classic `adaptiveFormats` URLs
+/// (see the module docs). Pinned like the test videos: when YouTube
+/// retires it, the check degrades to the watch-page fallback instead
+/// of fabricating Unreachable verdicts.
+const INNERTUBE_CLIENT_NAME: &str = "ANDROID";
+const INNERTUBE_CLIENT_VERSION: &str = "20.10.38";
+
+/// The ANDROID app's own user agent, sent for the Innertube request
+/// only (per-request header overrides the probe client's browser UA).
+const INNERTUBE_ANDROID_UA: &str =
+    "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip";
+
 const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
 
 /// Per-node verdict of a throughput measurement.
@@ -288,6 +317,40 @@ pub fn extract_videoplayback_urls(html: &str) -> Vec<String> {
         let url = &normalized[start..end];
         if url.len() <= 4096 && seen.insert(url.to_string()) {
             out.push(url.to_string());
+        }
+    }
+    out
+}
+
+/// Extracts classic signed videoplayback URLs from an Innertube
+/// `player` response: `streamingData.adaptiveFormats[].url` and
+/// `formats[].url`. Entries without a plain `url` (signatureCipher
+/// formats a raw HTTP client cannot play anyway) and non-googlevideo
+/// URLs are skipped; duplicates are dropped. The node-host guard and
+/// the per-node cap are applied later by [`unique_node_urls`].
+pub fn extract_innertube_stream_urls(body: &str) -> Vec<String> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut out: Vec<String> = Vec::new();
+    for list in ["adaptiveFormats", "formats"] {
+        let Some(arr) = v
+            .pointer(&format!("/streamingData/{list}"))
+            .and_then(|x| x.as_array())
+        else {
+            continue;
+        };
+        for f in arr {
+            let Some(url) = f.get("url").and_then(|u| u.as_str()) else {
+                continue;
+            };
+            if !url.contains("googlevideo.com/videoplayback") {
+                continue;
+            }
+            if seen.insert(url) {
+                out.push(url.to_string());
+            }
         }
     }
     out
@@ -427,10 +490,56 @@ async fn fetch_mapping_node(client: &reqwest::Client, deadline: Instant) -> Opti
     parse_report_mapping(&text)
 }
 
-/// Downloads one watch page and extracts its videoplayback URLs.
-/// `None` on any failure (bot wall, consent wall, no streamingData) —
-/// the caller moves on to the next test video. Bounded by the check's
-/// overall deadline like every other stage.
+/// Asks the Innertube player API for one video's stream URLs, using
+/// the ANDROID player client. This is the PRIMARY url source: watch
+/// pages currently serve only a UMP `serverAbrStreamingUrl` that 403s
+/// plain range GETs (see the module docs), so scraping the page yields
+/// URLs the probe cannot measure. `None` on any failure (API change,
+/// bot wall, no streamingData) — the caller falls back to watch-page
+/// scraping. Bounded by the check's overall deadline like every stage.
+async fn fetch_innertube_urls(
+    client: &reqwest::Client,
+    video_id: &str,
+    deadline: Instant,
+) -> Option<Vec<String>> {
+    let body = format!(
+        r#"{{"context":{{"client":{{"clientName":"{name}","clientVersion":"{ver}","androidSdkVersion":30,"hl":"ru","gl":"RU"}}}},"videoId":"{id}"}}"#,
+        name = INNERTUBE_CLIENT_NAME,
+        ver = INNERTUBE_CLIENT_VERSION,
+        id = video_id,
+    );
+    let fetch = async {
+        let resp = client
+            .post(INNERTUBE_PLAYER_URL)
+            .header("Content-Type", "application/json")
+            .header("User-Agent", INNERTUBE_ANDROID_UA)
+            .body(body)
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let text = resp.text().await.ok()?;
+        let urls = extract_innertube_stream_urls(&text);
+        if urls.is_empty() {
+            None
+        } else {
+            Some(urls)
+        }
+    };
+    tokio::time::timeout(remaining_until(deadline), fetch)
+        .await
+        .ok()?
+}
+
+/// FALLBACK url source: downloads one watch page and extracts its
+/// videoplayback URLs. Kept for when the Innertube API refuses to talk
+/// to us; on today's pages the only extracted URL is the UMP manifest
+/// that 403s range probes, so this path alone cannot produce a
+/// meaningful check. `None` on any failure (bot wall, consent wall, no
+/// streamingData) — the caller moves on to the next test video.
+/// Bounded by the check's overall deadline like every other stage.
 async fn fetch_watch_urls(
     client: &reqwest::Client,
     video_id: &str,
@@ -736,6 +845,17 @@ pub async fn run_youtube_throttle_check() -> YoutubeCheckResult {
         if Instant::now() >= deadline {
             break;
         }
+        // Innertube first: it still returns classic adaptiveFormats
+        // URLs that honor range probes. Watch-page scraping is the
+        // fallback — pages currently serve only a UMP manifest URL
+        // that 403s any range GET.
+        if let Some(urls) = fetch_innertube_urls(client, id, deadline).await {
+            page_urls = urls;
+            break;
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
         if let Some(urls) = fetch_watch_urls(client, id, deadline).await {
             page_urls = urls;
             break;
@@ -934,6 +1054,40 @@ mod tests {
         // Non-googlevideo videoplayback URLs never pass the guard.
         let foreign = vec!["https://rr3---sn-aaaa-bb.example.com/videoplayback?x=1".to_string()];
         assert!(unique_node_urls(&foreign).is_empty());
+    }
+
+    #[test]
+    fn innertube_stream_urls_extracted() {
+        // Synthetic player response: two adaptiveFormats with direct
+        // URLs on two nodes, one signatureCipher entry (no url) and
+        // one non-googlevideo URL that must be ignored, plus a
+        // progressive format that is kept.
+        let body = r#"{"streamingData":{
+            "adaptiveFormats":[
+              {"url":"https:\/\/rr3---sn-aaaa-bb.googlevideo.com\/videoplayback?expire=1&itag=137","mimeType":"video/mp4"},
+              {"signatureCipher":"s=XXX&url=https%3A%2F%2Frr3---sn-aaaa-bb.googlevideo.com%2Fvideoplayback","itag":140},
+              {"url":"https:\/\/rr9---sn-cccc-dd.googlevideo.com\/videoplayback?expire=1&itag=137","mimeType":"video/mp4"},
+              {"url":"https:\/\/example.com\/videoplayback?x=1","mimeType":"video/mp4"}
+            ],
+            "formats":[
+              {"url":"https:\/\/rr3---sn-aaaa-bb.googlevideo.com\/videoplayback?expire=1&itag=18","mimeType":"video/mp4"}
+            ]
+        }}"#;
+        let urls = extract_innertube_stream_urls(body);
+        assert_eq!(urls.len(), 3);
+        assert!(urls.iter().all(|u| u.contains("googlevideo.com/videoplayback")));
+        assert!(urls.iter().any(|u| u.contains("rr3---sn-aaaa-bb")));
+        assert!(urls.iter().any(|u| u.contains("rr9---sn-cccc-dd")));
+        assert!(!urls.iter().any(|u| u.contains("example.com")));
+        // Garbage in, nothing out: a foreign body or a response
+        // without streamingData must degrade to the fallback, not to
+        // fabricated measurements.
+        assert!(extract_innertube_stream_urls("not json").is_empty());
+        assert!(extract_innertube_stream_urls("{}").is_empty());
+        assert!(extract_innertube_stream_urls(
+            r#"{"streamingData":{"formats":[{"signatureCipher":"s=X"}]}}"#
+        )
+        .is_empty());
     }
 
     #[test]
