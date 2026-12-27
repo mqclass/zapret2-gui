@@ -81,6 +81,11 @@ CI fails the build if versions diverge. When bumping the version, update ALL of 
 - Shell scripts and CI run on Windows PowerShell 5.1 / pwsh: non-ASCII output and Cyrillic filenames are encoding-sensitive. Project files with Cyrillic content must stay UTF-8; generate launchers/packaging with explicit `-Encoding` parameters (CI already does this for `Запустить zapret2.bat`).
 - Never commit changes under `bin/` binaries or `Cargo.lock` churn unrelated to dependency changes.
 
+## Commit Messages
+
+- Conventional Commits: `<type>(<scope>): <imperative subject>` — types: `feat`, `fix`, `chore`, `docs`, `refactor`, `test`.
+- Subject in English, imperative mood, lowercase, no trailing period. Examples: `fix: youtube probe always-Unreachable on UMP-only watch pages`, `fix(monkey): stop the v143 compiler from turning memmove into self-calls`.
+
 ## Pull Requests
 
 - Keep PRs focused; the CI "Check version consistency" step runs on every push to `main`/`dev`.
