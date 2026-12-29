@@ -2,11 +2,12 @@
 // source tree. No test commands, pipe overrides or alternate update sources
 // are compiled into the regular binaries. Requires the existing Cargo cache.
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { connect } from 'node:net';
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -154,11 +155,11 @@ async function compile() {
   edit('src/platform/windows/updater.rs', s => s.replace(section(s, 'pub async fn download_update(', 'fn validate_package('),
     read('scripts/update-lab/archive.rs') + '\n'));
   const args = ['build', '--offline', '--locked', '--bin', 'update-lab-gui', '--bin', 'update-lab-svc', '--target-dir', target];
-  try {
-    execFileSync('cargo', args, { cwd: crate, windowsHide: true, stdio: 'pipe', maxBuffer: 16 * 1024 * 1024 });
-  } catch (e) {
-    writeFileSync(log, e.stderr || String(e));
-    throw Error(read(log).split('\n').filter((line, i, lines) => lines.slice(Math.max(i - 7, 0), i + 1).some(l => l.startsWith('error'))).slice(0, 50).join('\n'));
+  const compiled = spawnSync('cargo', args, { cwd: crate, windowsHide: true, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  writeFileSync(log, [compiled.stdout, compiled.stderr, compiled.error?.message].filter(Boolean).join('\n'));
+  if (compiled.error || compiled.status !== 0) {
+    const excerpt = read(log).split('\n').filter((line, i, lines) => lines.slice(Math.max(i - 7, 0), i + 1).some(l => l.startsWith('error'))).slice(0, 50).join('\n');
+    throw Error(excerpt || compiled.error?.message || `Cargo exited ${compiled.status}. See ${log}`);
   }
   for (const name of ['gui', 'svc']) {
     const exe = join(target, 'debug', `update-lab-${name}.exe`);
@@ -262,7 +263,14 @@ async function scenario(mode, expected, profile, actions) {
       socket.once('error', err => resolve(err.code === 'ENOENT'));
     }), 5000);
   }
-  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  // Keep compact evidence from passed scenarios until the whole suite passes,
+  // without retaining many copies of the large debug EXEs and ZIPs in CI.
+  const evidence = join(root, `evidence-${mode}`);
+  mkdirSync(evidence);
+  for (const name of ['result.json', 'wire.jsonl', 'zapret2-update.log']) {
+    if (existsSync(join(dir, name))) copyFileSync(join(dir, name), join(evidence, name));
+  }
+  await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
 }
 
 await compile();
@@ -285,4 +293,6 @@ await scenario('resume-invalid', 'confirmed', null, []);
 await scenario('resume-switch', 'confirmed', 'manual', ['start:manual']);
 await scenario('resume-stop', 'confirmed', null, ['start:manual', 'stop']);
 await scenario('resume-active', 'confirmed', 'original', [started]);
-rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+// Chromium can release its files after the GUI process has exited. Asynchronous
+// retries let it finish; only this invocation's mkdtemp directory is removed.
+await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });

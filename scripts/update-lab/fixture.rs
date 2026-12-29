@@ -25,9 +25,11 @@ async fn lab_ready(actions_done: Option<bool>) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn lab_finish(report: serde_json::Value) {
+fn lab_finish(app: tauri::AppHandle, report: serde_json::Value) {
     let root = lab_root();
     std::fs::write(root.join("result.tmp"), report.to_string()).unwrap();
     std::fs::rename(root.join("result.tmp"), root.join("result.json")).unwrap();
-    std::process::exit(0);
+    // Let Tauri destroy the WebView and its browser environment. An immediate
+    // process exit leaves Chromium writing to the disposable data directory.
+    app.exit(0);
 }
