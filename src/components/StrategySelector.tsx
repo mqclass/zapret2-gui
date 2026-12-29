@@ -86,16 +86,19 @@ export const StrategySelector: React.FC<StrategySelectorProps> = React.memo(
       if (!search) return strategies;
       const words = search.split(/\s+/);
       return strategies.filter(s => {
-        const text = [s.name, s.id, s.description, s.filename, s.engine].join(" ").toLowerCase();
+        // Keep the former preset name searchable after removing the misleading badge.
+        const alias = s.id === 'flowseal-fake-tls-auto' ? `Игровой ${t.strategies.gamePreset}` : '';
+        const text = [s.name, s.id, s.description, s.filename, s.engine, alias].join(" ").toLowerCase();
         return words.every(word => text.includes(word));
       });
-    }, [strategies, search]);
+    }, [strategies, search, t.strategies.gamePreset]);
     const [isGuideOpen, setIsGuideOpen] = useState(false);
     const [isCustomModalOpen, setIsCustomModalOpen] = useState(false);
     const [isCustomGateOpen, setIsCustomGateOpen] = useState(false);
     const [editingStrategy, setEditingStrategy] = useState<LuaStrategy | null>(null);
 
     const getFriendlyDescription = (strat: LuaStrategy) => {
+      if (strat.id === 'flowseal-fake-tls-auto') return t.strategies.gamePreset;
       if (strat.id === "antidpi" || strat.filename.includes("antidpi")) {
         return t.strategies.friendlyAntidpi;
       }

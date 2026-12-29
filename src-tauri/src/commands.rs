@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use tauri::{Manager, State};
 
 use crate::engine::probes::{DiagnosticsReport, DiagnosticsService};
-use crate::engine::supervisor::{LogEntry, SupervisorState, SupervisorStatus};
+use crate::engine::supervisor::{CaptureState, LogEntry, SupervisorState, SupervisorStatus};
 use crate::engine::tgproxy::TgProxyStatus;
 use crate::platform::conflicts::{
     resolve_all_conflicts_excluding as platform_resolve_all_conflicts,
@@ -195,16 +195,17 @@ pub struct EngineSnapshot {
 }
 
 impl EngineSnapshot {
-    fn matches(&self, revision: u32, status: &SupervisorStatus) -> bool {
+    pub(crate) fn matches(&self, revision: u32, status: &SupervisorStatus) -> bool {
         self.engine_revision == revision && self.state == status.state && self.pid == status.pid
             && self.active_strategy == status.active_strategy && self.active_custom_args == status.active_custom_args
     }
 
-    async fn verify(&self, revision: u32, backend: &crate::svc_client::SupervisorBackend) -> Result<(), String> {
-        if !self.matches(revision, &live_probe_status(backend).await?) {
+    async fn verify(&self, revision: u32, backend: &crate::svc_client::SupervisorBackend) -> Result<SupervisorStatus, String> {
+        let status = live_probe_status(backend).await?;
+        if !self.matches(revision, &status) {
             return Err("ENGINE_CHANGED".into());
         }
-        Ok(())
+        Ok(status)
     }
 }
 
@@ -265,16 +266,59 @@ pub async fn start_supervisor(
 }
 
 pub async fn autostart_if_idle(app: &tauri::AppHandle) -> Result<(), String> {
+    start_if_idle(app, None).await
+}
+
+pub async fn start_if_idle(app: &tauri::AppHandle, update_profile: Option<String>) -> Result<(), String> {
     let state = app.state::<AppState>();
     let mut revision = state.start_gate.write().await;
     ensure_not_exiting(&state)?;
     if *revision != 0 || state.classifier_lock.try_lock().is_err() { return Ok(()); }
     let backend = state.backend.read().clone();
-    if matches!(live_probe_status(&backend).await?.state, SupervisorState::Stopped | SupervisorState::Error) {
+    let status = live_probe_status(&backend).await?;
+    if let Some(profile) = update_profile {
+        if !can_resume_update(*revision, &status) || state.strategy_probe_lock.try_lock().is_err() {
+            return Ok(());
+        }
+        // A service may have appeared between the initial local read and
+        // attachment. Never replace a process found on the attached backend.
+        let attached = attach_for_start(&state, app, true).await?;
+        if can_resume_update(*revision, &live_probe_status(&attached).await?) {
+            *revision = revision.wrapping_add(1);
+            attached.start(Some(profile), None).await?;
+        }
+    } else if matches!(status.state, SupervisorState::Stopped | SupervisorState::Error) {
         *revision = revision.wrapping_add(1);
         start_with_attach(&state, app, None, None).await?;
     }
     Ok(())
+}
+
+fn can_resume_update(revision: u32, status: &SupervisorStatus) -> bool {
+    revision == 0 && status.state == SupervisorState::Stopped && status.pid.is_none()
+        && !status.active_custom_args
+}
+
+/// Act only on the operation shown in the menu. If the window or a probe
+/// changed the state while the menu was open, refresh instead of toggling it.
+pub async fn set_running_from_tray(app: &tauri::AppHandle, expected: &EngineSnapshot) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let mut revision = state.start_gate.write().await;
+    ensure_not_exiting(&state)?;
+    let backend = state.backend.read().clone();
+    if *revision != expected.engine_revision {
+        return Ok(());
+    }
+    let current = live_probe_status(&backend).await?;
+    let Some(enable) = crate::tray_control::verified_action(expected, *revision, &current) else {
+        return Ok(());
+    };
+    *revision = revision.wrapping_add(1);
+    if enable {
+        start_with_attach(&state, app, None, None).await
+    } else {
+        backend.stop().await
+    }
 }
 
 async fn start_with_attach(
@@ -283,6 +327,14 @@ async fn start_with_attach(
     strategy_id: Option<String>,
     custom_args: Option<Vec<String>>,
 ) -> Result<(), String> {
+    attach_for_start(state, app, false).await?.start(strategy_id, custom_args).await
+}
+
+async fn attach_for_start(
+    state: &AppState,
+    app: &tauri::AppHandle,
+    require_attachment: bool,
+) -> Result<crate::svc_client::SupervisorBackend, String> {
     // NOTE (M-1): the fail-closed admin gate lives inside Supervisor::start()
     // itself (and inside the svc), so tray/autostart callers get the same
     // protection. This command only translates the error for the UI
@@ -310,15 +362,15 @@ async fn start_with_attach(
                 crate::svc_client::SvcClient::ensure_event_forwarder(app);
             }
             Err(e) => {
-                eprintln!("svc attach failed, falling back to in-process engine: {e}");
                 if bridge_was_running {
                     tgproxy.restart_local().await;
                 }
+                if require_attachment { return Err(format!("SVC_UNREACHABLE: {e}")); }
+                eprintln!("svc attach failed, falling back to in-process engine: {e}");
             }
         }
     }
-    let backend = state.backend.read().clone();
-    backend.start(strategy_id, custom_args).await
+    Ok(state.backend.read().clone())
 }
 
 /// Stops the active `winws2.exe` instance and releases WinDivert.
@@ -718,6 +770,8 @@ pub async fn probe_strategy(
     strategy_id: String,
     expected: EngineSnapshot,
     reuse_running: Option<bool>,
+    check_video: Option<bool>,
+    comparison: Option<bool>,
     network_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<crate::engine::probes::StrategyProbeResult, String> {
@@ -742,7 +796,7 @@ pub async fn probe_strategy(
         &state, &expected, &strategy_id, reuse_running.unwrap_or(false),
     ).await {
         Ok(running) => running,
-        Err(e) => return Ok(probe_error_result(&strategy_id, &strategy_name, &e)),
+        Err(e) => return Ok(e.full(&strategy_id, &strategy_name)),
     };
 
     // Finals only (a handful of strategies): YouTube runs the deep
@@ -755,6 +809,23 @@ pub async fn probe_strategy(
         crate::engine::probes::repeat_probe("discord_cdn_image", || diag.probe_discord_cdn())
     );
 
+    // Only manual YouTube/all finals incur video traffic. The sample must finish
+    // before the ownership/network checks and cannot mutate Smart Hosts.
+    let mut limited = [&yt, &disc, &cdn].iter().any(|probe| probe.metric.http_status == Some(429));
+    let youtube_video = if !limited && check_video == Some(true) && score_of(yt.metric.status) > 0 {
+        // Manual intervention during the HTTP checks should not start a
+        // separate media request against a different process.
+        if *state.start_gate.read().await != expected.engine_revision || state.exit_started.load(Ordering::SeqCst) {
+            return Ok(probe_error_result(&strategy_id, &strategy_name, "ENGINE_CHANGED"));
+        }
+        if let Err(e) = probe_engine_state(&backend, &strategy_id, running).await {
+            return Ok(ProbeFailure::observed(e, running).full(&strategy_id, &strategy_name));
+        }
+        Some(crate::engine::speedtest::sample_video(true).await)
+    } else {
+        None
+    };
+    limited |= youtube_video.as_ref().is_some_and(|video| video.http_status == Some(429));
     let score = score_of(yt.metric.status) + score_of(disc.metric.status) + score_of(cdn.metric.status);
     let latencies: Vec<u64> = [yt.metric.latency_ms, disc.metric.latency_ms, cdn.metric.latency_ms]
         .into_iter()
@@ -767,7 +838,7 @@ pub async fn probe_strategy(
     };
 
     if let Err(e) = probe_engine_state(&backend, &strategy_id, running).await {
-        return Ok(probe_error_result(&strategy_id, &strategy_name, &e));
+        return Ok(ProbeFailure::observed(e, running).full(&strategy_id, &strategy_name));
     }
 
     {
@@ -777,11 +848,15 @@ pub async fn probe_strategy(
         }
         let success = crate::network::StrategySuccess {
             strategy: strategy_id.clone(),
-            youtube: yt.metric.status == crate::engine::probes::ProbeStatus::Operational,
+            youtube: yt.metric.status == crate::engine::probes::ProbeStatus::Operational
+                && youtube_video.as_ref().is_some_and(|v| v.status == crate::engine::speedtest::VideoStatus::Received),
             discord: disc.metric.status == crate::engine::probes::ProbeStatus::Operational
                 && cdn.metric.status == crate::engine::probes::ProbeStatus::Operational,
         };
-        if let Err(e) = crate::network::finish(network, Some(success)).await {
+        // Comparisons must still validate network identity, but the last
+        // measured profile must not become the next auto-tune preference.
+        let remember = (!limited && comparison != Some(true)).then_some(success);
+        if let Err(e) = crate::network::finish(network, remember).await {
             let mut result = probe_error_result(&strategy_id, &strategy_name, &e);
             // The check failed after we launched this process. Preserve its
             // ownership so cancellation can restore or stop our own engine.
@@ -797,16 +872,17 @@ pub async fn probe_strategy(
         youtube_status: yt.metric.status,
         youtube_ms: yt.metric.latency_ms,
         youtube_evidence: yt.evidence,
+        youtube_video,
         discord_status: disc.metric.status,
         discord_ms: disc.metric.latency_ms,
         discord_evidence: disc.evidence,
         discord_cdn_status: cdn.metric.status,
         discord_cdn_ms: cdn.metric.latency_ms,
         discord_cdn_evidence: cdn.evidence,
-        score,
+        score: if limited { 0 } else { score },
         average_ping_ms,
         engine_running: true,
-        error: None,
+        error: limited.then(|| "PROBE_RATE_LIMITED".into()),
     })
 }
 
@@ -843,7 +919,7 @@ pub async fn probe_strategy_screen(
     let diag = state.diagnostics.for_strategy().map_err(|e| e.to_string())?;
     let (backend, running) = match start_engine_for_probe(&state, &expected, &strategy_id, false).await {
         Ok(running) => running,
-        Err(e) => return Ok(screen_error_result(&strategy_id, &strategy_name, &e)),
+        Err(e) => return Ok(e.screen(&strategy_id, &strategy_name)),
     };
 
     let (yt, discord, cdn) = tokio::join!(
@@ -853,7 +929,7 @@ pub async fn probe_strategy_screen(
     );
 
     if let Err(e) = probe_engine_state(&backend, &strategy_id, running).await {
-        return Ok(screen_error_result(&strategy_id, &strategy_name, &e));
+        return Ok(ProbeFailure::observed(e, running).screen(&strategy_id, &strategy_name));
     }
     if let Err(e) = crate::network::finish(network, None).await {
         let mut result = screen_error_result(&strategy_id, &strategy_name, &e);
@@ -861,6 +937,7 @@ pub async fn probe_strategy_screen(
         return Ok(result);
     }
 
+    let limited = [&yt, &discord, &cdn].iter().any(|probe| probe.metric.http_status == Some(429));
     Ok(crate::engine::probes::StrategyScreenResult {
         strategy_id,
         engine_pid: Some(running),
@@ -875,7 +952,7 @@ pub async fn probe_strategy_screen(
         discord_cdn_ms: cdn.metric.latency_ms,
         discord_cdn_evidence: cdn.evidence,
         engine_running: true,
-        error: None,
+        error: limited.then(|| "PROBE_RATE_LIMITED".into()),
     })
 }
 
@@ -891,42 +968,112 @@ fn resolve_strategy_name(strategy_id: &str) -> Option<String> {
         .map(|s| s.name.clone())
 }
 
-/// Starts the engine on a strategy and waits until it reports Running
-/// (up to ~6s), then lets the WinDivert filter and conntrack settle for
-/// 1s before measuring: probing a half-initialized engine would report
-/// false Blocked. Only a live, matching process can be measured.
+// A broken pipe invalidates the measurement, but the candidate may still be
+// running. Keep only a previously verified PID for the guarded restore. The
+// UI must re-read the process, profile and manual revision before acting.
+struct ProbeFailure {
+    message: String,
+    restore_pid: Option<u32>,
+}
+
+impl From<String> for ProbeFailure {
+    fn from(message: String) -> Self {
+        Self { message, restore_pid: None }
+    }
+}
+
+impl ProbeFailure {
+    fn observed(message: String, pid: u32) -> Self {
+        let restore_pid = (pid > 0 && message.starts_with("SVC_UNREACHABLE")).then_some(pid);
+        Self { message, restore_pid }
+    }
+
+    fn full(self, id: &str, name: &str) -> crate::engine::probes::StrategyProbeResult {
+        let mut result = probe_error_result(id, name, &self.message);
+        result.engine_pid = self.restore_pid;
+        result
+    }
+
+    fn screen(self, id: &str, name: &str) -> crate::engine::probes::StrategyScreenResult {
+        let mut result = screen_error_result(id, name, &self.message);
+        result.engine_pid = self.restore_pid;
+        result
+    }
+}
+
+/// Wait for Running (up to ~6s), then for this child's capture signal.
+/// Never hold the start gate while waiting for the driver or the network.
 async fn start_engine_for_probe(
     state: &AppState,
     expected: &EngineSnapshot,
     strategy_id: &str,
     reuse_running: bool,
-) -> Result<(crate::svc_client::SupervisorBackend, u32), String> {
+) -> Result<(crate::svc_client::SupervisorBackend, u32), ProbeFailure> {
     // Quit must wait for an in-flight launch, but never for network probes.
-    let backend = {
+    let (backend, mut reused) = {
         let revision = state.start_gate.write().await;
         ensure_not_exiting(state)?;
         let backend = state.backend.read().clone();
-        expected.verify(*revision, &backend).await?;
-        // The screen already waited for this exact process. A full check
-        // uses a fresh HTTP pool without another engine launch or delay.
+        let status = expected.verify(*revision, &backend).await?;
+        // A full check can reuse the screened process or a running baseline.
         if reuse_running {
-            return Ok((backend, confirmation_pid(expected, strategy_id)?));
+            confirmation_pid(expected, strategy_id)?;
+            if status.capture_state != Some(CaptureState::Pending) || status.uptime_secs > 0 {
+                let pid = matching_pid(&status, strategy_id)?;
+                return Ok((backend, pid));
+            }
+            (backend, Some(status))
+        } else {
+            backend.start_probe(strategy_id.to_string()).await?;
+            (backend, None)
         }
-        backend.start_probe(strategy_id.to_string()).await?;
-        backend
     };
     for _ in 0..12 {
-        let status = live_probe_status(&backend).await?;
+        let status = match reused.take() {
+            Some(status) => status,
+            None => live_probe_status(&backend).await?,
+        };
         if status.state == SupervisorState::Running {
-            let pid = matching_pid(&status, strategy_id)?;
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            probe_engine_state(&backend, strategy_id, pid).await?;
+            let observed = matching_pid(&status, strategy_id)?;
+            let pid = wait_for_capture(status, strategy_id, || live_probe_status(&backend)).await
+                .map_err(|e| ProbeFailure::observed(e, observed))?;
+            let revision = state.start_gate.read().await;
+            ensure_not_exiting(state)?;
+            if *revision != expected.engine_revision {
+                return Err("ENGINE_CHANGED".to_string().into());
+            }
             return Ok((backend, pid));
         }
+        if status.state == SupervisorState::Stopped { return Err("PROBE_ENGINE_EXITED".to_string().into()); }
         if status.state != SupervisorState::Starting { break; }
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
-    Err("Движок не перешёл в состояние Running".into())
+    Err("Движок не перешёл в состояние Running".to_string().into())
+}
+
+async fn wait_for_capture<F, Fut>(
+    mut status: SupervisorStatus,
+    id: &str,
+    mut read_status: F,
+) -> Result<u32, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<SupervisorStatus, String>>,
+{
+    let pid = matching_pid(&status, id)?;
+    let start = tokio::time::Instant::now();
+    // Absolute offsets cap the wait even on a busy pipe. Most launches need
+    // one or two reads. Legacy services retain the original single wait.
+    for ms in [50, 100, 150, 250, 500, 1000] {
+        if status.capture_state == Some(CaptureState::Ready) { break; }
+        if status.capture_state.is_none() && ms < 1000 { continue; }
+        tokio::time::sleep_until(start + Duration::from_millis(ms)).await;
+        status = read_status().await?;
+        if matching_pid(&status, id)? != pid {
+            return Err("Движок перезапустился во время проверки".into());
+        }
+    }
+    Ok(pid)
 }
 
 fn confirmation_pid(expected: &EngineSnapshot, strategy_id: &str) -> Result<u32, String> {
@@ -950,9 +1097,15 @@ async fn live_probe_status(backend: &crate::svc_client::SupervisorBackend) -> Re
 }
 
 fn matching_pid(status: &SupervisorStatus, id: &str) -> Result<u32, String> {
+    if status.state == SupervisorState::Stopped || status.capture_state == Some(CaptureState::Exited) {
+        return Err("PROBE_ENGINE_EXITED".into());
+    }
+    if status.capture_state == Some(CaptureState::Unknown) {
+        return Err("Не удалось проверить состояние процесса движка".into());
+    }
     if status.state == SupervisorState::Running && !status.active_custom_args
         && status.active_strategy.as_deref() == Some(id) {
-        if let Some(pid) = status.pid { return Ok(pid); }
+        if let Some(pid) = status.pid.filter(|pid| *pid > 0) { return Ok(pid); }
     }
     Err("Движок остановлен или выбрана другая стратегия".into())
 }
@@ -993,6 +1146,7 @@ fn probe_error_result(
         youtube_status: ProbeStatus::Blocked,
         youtube_ms: None,
         youtube_evidence: crate::engine::probes::ProbeEvidence::unavailable("youtube_web_body"),
+        youtube_video: None,
         discord_status: ProbeStatus::Blocked,
         discord_ms: None,
         discord_evidence: crate::engine::probes::ProbeEvidence::unavailable("discord_gateway"),
@@ -1043,6 +1197,22 @@ pub async fn save_app_settings(
 ) -> Result<(), String> {
     // Serialized vs. concurrent backend mutations (L-4).
     crate::platform::settings::update_settings(|s| *s = settings)
+}
+
+/// WebView2 arguments are fixed for the life of the browser process. Never
+/// restart the supervisor or touch the running service to apply this setting.
+#[tauri::command]
+pub async fn set_software_rendering(enable: bool) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        crate::platform::settings::update_settings(|s| s.software_rendering = enable)?;
+        Ok(enable)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enable;
+        Err("WEBVIEW2_UNAVAILABLE".into())
+    }
 }
 
 /// Toggles Windows toast notifications for engine events.
@@ -1793,12 +1963,59 @@ pub async fn set_youtube_throttle_enabled(
 
 /// Runs the YouTube throttling check: measures real videoplayback
 /// throughput per googlevideo node from this machine, records the
-/// verdicts and (lane + smart hosts on) applies the updated lane.
-/// With the lane off the check is diagnostic only.
+/// verdicts and (lane + smart hosts on) applies the updated lane only
+/// when the engine and network still match the initial measurement.
 #[tauri::command]
 pub async fn run_youtube_throttle_check(
+    state: State<'_, AppState>,
 ) -> Result<crate::engine::youtube_probe::YoutubeCheckResult, String> {
-    Ok(crate::engine::youtube_probe::run_youtube_throttle_check().await)
+    let _probe = state.strategy_probe_lock.try_lock().map_err(|_| "VIDEO_BUSY")?;
+    let context = VideoContext::capture(&state).await?;
+    let mut result = crate::engine::youtube_probe::measure_nodes().await?;
+    context.verify(&state).await?;
+    result.read_only = !context.route.can_record();
+    crate::engine::youtube_probe::apply_measurements(&mut result).await;
+    Ok(result)
+}
+
+// The standalone checks have no comparison session to invalidate their
+// results. Never hold the start gate while waiting for HTTP or a hosts refresh.
+struct VideoContext {
+    route: crate::network::VideoRoute,
+    engine: EngineSnapshot,
+}
+
+impl VideoContext {
+    async fn capture(state: &AppState) -> Result<Self, String> {
+        let route = crate::network::video_route().await?;
+        let revision = state.start_gate.read().await;
+        ensure_not_exiting(state)?;
+        let backend = state.backend.read().clone();
+        let status = live_probe_status(&backend).await?;
+        if matches!(status.state, SupervisorState::Starting | SupervisorState::Stopping)
+            || matches!(status.capture_state, Some(CaptureState::Exited | CaptureState::Unknown)) {
+            return Err("VIDEO_CONTEXT_CHANGED".into());
+        }
+        Ok(Self { route, engine: EngineSnapshot {
+            engine_revision: *revision, state: status.state, pid: status.pid,
+            active_strategy: status.active_strategy, active_custom_args: status.active_custom_args,
+        } })
+    }
+
+    async fn verify(&self, state: &AppState) -> Result<(), String> {
+        if self.route != crate::network::video_route().await? {
+            return Err("VIDEO_CONTEXT_CHANGED".into());
+        }
+        let revision = state.start_gate.read().await;
+        ensure_not_exiting(state)?;
+        let backend = state.backend.read().clone();
+        let status = live_probe_status(&backend).await?;
+        if !self.engine.matches(*revision, &status)
+            || matches!(status.capture_state, Some(CaptureState::Exited | CaptureState::Unknown)) {
+            return Err("VIDEO_CONTEXT_CHANGED".into());
+        }
+        Ok(())
+    }
 }
 
 /// Toggles the YouTube asset-host repair («починка превьюшек»): pins
@@ -1834,10 +2051,14 @@ pub struct SplitDnsDomains {
     pub custom: Vec<String>,
 }
 
-/// Runs a real YouTube 4K stream download speedtest.
+/// Samples a video CDN response without touching system settings.
 #[tauri::command]
-pub async fn benchmark_youtube_speed() -> Result<crate::engine::speedtest::SpeedtestResult, String> {
-    crate::engine::speedtest::run_youtube_speedtest().await
+pub async fn benchmark_youtube_speed(state: State<'_, AppState>) -> Result<crate::engine::speedtest::SpeedtestResult, String> {
+    let _probe = state.strategy_probe_lock.try_lock().map_err(|_| "VIDEO_BUSY")?;
+    let context = VideoContext::capture(&state).await?;
+    let sample = crate::engine::speedtest::run_youtube_speedtest().await?;
+    context.verify(&state).await?;
+    Ok(sample)
 }
 
 /// Updates domain lists and ipsets from remote repository.
@@ -1882,8 +2103,8 @@ pub async fn check_for_updates() -> Result<crate::platform::updater::UpdateInfo,
 /// the staging directory. Refuses to proceed when the asset metadata carries
 /// no sha256 digest; deletes the temp file on hash mismatch.
 #[tauri::command]
-pub async fn download_update(app: tauri::AppHandle) -> Result<String, String> {
-    crate::platform::updater::download_update(app)
+pub async fn download_update(app: tauri::AppHandle, confirmed: crate::platform::updater::UpdateInfo) -> Result<String, String> {
+    crate::platform::updater::download_update(app, confirmed)
         .await
         .map(|p| p.to_string_lossy().to_string())
 }
@@ -1899,18 +2120,31 @@ pub async fn download_update(app: tauri::AppHandle) -> Result<String, String> {
 /// Runs on a blocking thread: hashing, extraction and the cross-volume
 /// copy fallback are disk-heavy and must not stall the async runtime.
 #[tauri::command]
-pub async fn install_update(state: State<'_, AppState>) -> Result<(), String> {
+pub async fn install_update(
+    state: State<'_, AppState>, expected: EngineSnapshot, resume_strategy: Option<String>,
+) -> Result<(), String> {
     // Keep tray starts and delayed restores out until the installer has
     // handed off or failed, including if the caller drops the IPC future.
     let guard = state.start_gate.clone().write_owned().await;
     ensure_not_exiting(&state)?;
-    if state.classifier_lock.try_lock().is_err() { return Err("ENGINE_RUNNING".into()); }
+    if state.classifier_lock.try_lock().is_err() || state.strategy_probe_lock.try_lock().is_err() {
+        return Err("PROBE_BUSY".into());
+    }
     let backend = state.backend.read().clone();
-    let engine_state = live_probe_status(&backend).await?.state;
+    let status = expected.verify(*guard, &backend).await?;
+    if status.state != SupervisorState::Stopped || status.pid.is_some() || status.active_custom_args {
+        return Err("ENGINE_RUNNING".into());
+    }
     let sidecars = state.sidecars.clone();
     tokio::task::spawn_blocking(move || {
-        let _guard = guard;
-        crate::platform::updater::install_update(engine_state, &sidecars)
+        crate::platform::updater::install_update(status.state, &sidecars, resume_strategy, || {
+            // Re-read the actual backend after the disk work. Never connect
+            // to an arbitrary replacement service just to shut it down.
+            tokio::runtime::Handle::current().block_on(async {
+                expected.verify(*guard, &backend).await?;
+                crate::svc_client::shutdown_idle_for_update(&backend).await
+            })
+        })
     })
     .await
     .map_err(|e| format!("Install task failed: {e}"))?
@@ -2345,6 +2579,122 @@ pub async fn restore_classifier_session_at_startup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_resume_requires_untouched_idle_engine() {
+        let mut status = probe_status(None);
+        assert!(!can_resume_update(0, &status));
+        status.state = SupervisorState::Stopped;
+        assert!(!can_resume_update(0, &status));
+        status.pid = None;
+        status.active_strategy = None;
+        assert!(can_resume_update(0, &status));
+        assert!(!can_resume_update(1, &status)); // explicit stop before recovery
+        status.state = SupervisorState::Error;
+        assert!(!can_resume_update(0, &status));
+    }
+
+    fn probe_status(capture: Option<CaptureState>) -> SupervisorStatus {
+        let mut status: SupervisorStatus = serde_json::from_str(r#"{
+            "state":"running", "active_strategy":"preset", "pid":52,
+            "uptime_secs":0, "total_logs_buffered":0
+        }"#).unwrap();
+        assert_eq!(status.capture_state, None); // legacy v2 service
+        status.capture_state = capture;
+        serde_json::from_slice(&serde_json::to_vec(&status).unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn capture_wait_stops_at_first_ready_read() {
+        for pending in 0..=2 {
+            let mut reads = 0;
+            let sample = |n| probe_status(Some(if n < pending { CaptureState::Pending } else { CaptureState::Ready }));
+            let pid = wait_for_capture(sample(0), "preset", || {
+                reads += 1;
+                std::future::ready(Ok(sample(reads)))
+            }).await.unwrap();
+            assert_eq!((pid, reads), (52, pending));
+        }
+    }
+
+    #[test]
+    fn interrupted_probe_only_retains_verified_pid_for_guarded_restore() {
+        for (message, pid, expected) in [
+            ("SVC_UNREACHABLE: broken pipe", 52, Some(52)),
+            ("SVC_UNREACHABLE", 0, None),
+            ("PROBE_ENGINE_EXITED", 52, None),
+            ("ENGINE_CHANGED", 52, None),
+        ] {
+            let failure = || ProbeFailure::observed(message.to_string(), pid);
+            let full = failure().full("preset", "Preset");
+            let screen = failure().screen("preset", "Preset");
+            assert_eq!((full.engine_pid, screen.engine_pid), (expected, expected));
+            assert!(!full.engine_running && !screen.engine_running);
+            assert_eq!(full.score, 0);
+            assert_eq!(full.error.as_deref(), Some(message));
+            assert_eq!(screen.error.as_deref(), Some(message));
+        }
+        let unknown = ProbeFailure::from("SVC_UNREACHABLE".to_string());
+        assert_eq!(unknown.restore_pid, None);
+    }
+
+    #[tokio::test]
+    async fn capture_wait_keeps_full_fallback_and_checks_final_status() {
+        for capture in [None, Some(CaptureState::Pending)] {
+            let start = Instant::now();
+            let mut reads = 0;
+            let pid = wait_for_capture(probe_status(capture), "preset", || {
+                reads += 1;
+                std::future::ready(Ok(probe_status(capture)))
+            }).await.unwrap();
+            assert_eq!(pid, 52);
+            assert_eq!(reads, if capture.is_some() { 6 } else { 1 });
+            assert!(start.elapsed() >= Duration::from_secs(1));
+        }
+    }
+
+    #[tokio::test]
+    async fn capture_wait_rejects_lost_service_exit_and_replacement() {
+        let pending = || probe_status(Some(CaptureState::Pending));
+        let ready = || probe_status(Some(CaptureState::Ready));
+        for invalid in [
+            SupervisorStatus { pid: Some(53), ..ready() },
+            SupervisorStatus { pid: Some(0), ..ready() },
+            SupervisorStatus { active_strategy: Some("other".into()), ..ready() },
+            SupervisorStatus { active_custom_args: true, ..ready() },
+            SupervisorStatus { state: SupervisorState::Stopping, ..ready() },
+            probe_status(Some(CaptureState::Unknown)),
+        ] {
+            assert!(wait_for_capture(pending(), "preset", || std::future::ready(Ok(invalid.clone()))).await.is_err());
+        }
+        for invalid in [probe_status(Some(CaptureState::Exited)),
+                        SupervisorStatus { state: SupervisorState::Stopped, ..ready() }] {
+            let error = wait_for_capture(pending(), "preset", || std::future::ready(Ok(invalid.clone()))).await.unwrap_err();
+            assert_eq!(error, "PROBE_ENGINE_EXITED");
+        }
+        let error = wait_for_capture(pending(), "preset", || std::future::ready(Err("SVC_UNREACHABLE".into()))).await.unwrap_err();
+        assert_eq!(error, "SVC_UNREACHABLE");
+    }
+
+    #[tokio::test]
+    #[ignore = "wall-clock comparison of the old and new startup wait, without network traffic"]
+    async fn replay_capture_timing() {
+        // Recorded deltas between process creation and WinDivert's ready
+        // line, in milliseconds. Repeat to simulate 43 screens + 8 finals.
+        let delays = [203, 107, 66, 91, 72, 66, 42, 46, 45, 45, 44, 42, 45, 43, 44, 42, 46, 44];
+        for legacy in [true, false] {
+            let start = Instant::now();
+            for delay in delays.into_iter().cycle().take(51) {
+                let launched = Instant::now();
+                let sample = || probe_status(if legacy { None } else if launched.elapsed() >= Duration::from_millis(delay) {
+                    Some(CaptureState::Ready)
+                } else { Some(CaptureState::Pending) });
+                assert_eq!(wait_for_capture(sample(), "preset", || std::future::ready(Ok(sample()))).await.unwrap(), 52);
+                assert!(launched.elapsed() >= Duration::from_millis(delay));
+            }
+            println!("51 launches, legacy={legacy}: {:?}", start.elapsed());
+        }
+    }
 
     #[test]
     fn confirmation_requires_the_screened_preset_and_a_live_process() {

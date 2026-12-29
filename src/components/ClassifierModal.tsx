@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { Check, Copy, HelpCircle, Loader2, X } from "lucide-react";
+import { HelpCircle, Loader2, X } from "lucide-react";
+import { ReportCopy } from './ReportCopy';
 import {
   ClassifierStage,
   Diagnosis,
@@ -54,44 +55,6 @@ const CLASS_TEXT: Record<DiagnosisClass, { title: "openTitle" | "dnsTitle" | "sn
   unknown: { title: "unknownTitle", body: "unknownBody" },
   no_network: { title: "noNetworkTitle", body: "noNetworkBody" },
 };
-
-function DiagnosisReport({ diagnosis }: { diagnosis: Diagnosis }) {
-  const { t } = useI18n();
-  const [status, setStatus] = useState<"idle" | "pending" | "copied" | "failed">("idle");
-  const details = useRef<HTMLDetailsElement>(null);
-  const report = formatDiagnosisForClipboard(diagnosis, [t.header.version, __BUILD_COMMIT__].filter(Boolean).join(" "));
-
-  async function copy() {
-    setStatus("pending");
-    try {
-      await navigator.clipboard.writeText(report);
-      setStatus("copied");
-    } catch {
-      if (details.current) details.current.open = true;
-      setStatus("failed");
-    }
-  }
-
-  return (
-    <div className="mt-3 rounded-panel border border-raise bg-cardin/40 p-3 text-[11px]">
-      <details ref={details}>
-        <summary className="cursor-pointer font-semibold text-ink3">{t.classifier.detailsTitle}</summary>
-        <pre tabIndex={0} aria-label={t.classifier.detailsTitle}
-          className="mt-2 max-h-[clamp(5rem,100vh_-_30rem,14rem)] select-text overflow-y-auto whitespace-pre-wrap break-all font-mono leading-4 text-ink2">{report}</pre>
-      </details>
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        <button type="button" disabled={status === "pending"} onClick={copy}
-          className="flex items-center gap-1.5 rounded-control border border-linestrong bg-raise px-3 py-1.5 font-semibold text-ink2 hover:bg-linestrong cursor-pointer disabled:opacity-50">
-          {status === "copied" ? <Check aria-hidden size={14}/> : <Copy aria-hidden size={14}/>}
-          <span aria-live="polite">{status === "copied" ? t.classifier.copiedResult : t.classifier.copyResult}</span>
-        </button>
-        <p role="status" className="min-w-[150px] flex-1 leading-relaxed text-ink3">
-          {status === "failed" ? t.classifier.copyFailed : t.classifier.copyPrivacy}
-        </p>
-      </div>
-    </div>
-  );
-}
 
 /**
  * Block classifier UI (design §5–§6): confirmation with the engine-pause
@@ -385,7 +348,7 @@ export const ClassifierModal: React.FC<ClassifierModalProps> = ({
               {t.classifier[CLASS_TEXT[diagnosis.class].body].replace("{target}", diagnosis.target_name)}
             </p>
 
-            {request.target === "youtube" && (diagnosis.class === "unknown" || diagnosis.class === "open") && (
+            {request.target === "youtube" && (
               <p className="mt-2 text-[11px] leading-relaxed text-ink3">{t.classifier.youtubeNote}</p>
             )}
             {(request.target === "discord" || request.target === "discord_voice") && (diagnosis.class === "unknown" || diagnosis.class === "open") && (
@@ -402,7 +365,8 @@ export const ClassifierModal: React.FC<ClassifierModalProps> = ({
             )}
             {errorText && <p className="mt-2 text-[11px] text-rose-400">{errorText}</p>}
 
-            <DiagnosisReport diagnosis={diagnosis} />
+            <ReportCopy privacy={t.classifier.copyPrivacy}
+              report={formatDiagnosisForClipboard(diagnosis, [t.header.version, __BUILD_COMMIT__].filter(Boolean).join(' '))} />
 
             <div className="mt-4 flex flex-wrap justify-end gap-2">
               {diagnosis.class === "dns" && !dnsApplied && (

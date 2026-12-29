@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ListFilter, Pencil } from "lucide-react";
-import { LuaStrategy, SplitTunnelMode, SupervisorState } from "../../types";
+import { EngineSnapshot, LuaStrategy, SplitTunnelMode, SupervisorState } from "../../types";
 import { useI18n } from "../../i18n";
 import { StrategySelector } from "../StrategySelector";
 import { Controls } from "../Controls";
@@ -29,7 +29,8 @@ interface PresetsViewProps {
   splitTunnelMode: SplitTunnelMode;
   appliedMode?: SplitTunnelMode | null;
   activeCustomArgs?: boolean;
-  onModeChange: (mode: SplitTunnelMode, opts?: { silent?: boolean }) => Promise<void>;
+  activePid: number | null;
+  onModeChange: (mode: SplitTunnelMode, expected?: EngineSnapshot) => Promise<void>;
   // Auto-hostlist (simple summary card).
   autoHostlistOn: boolean;
   onToggleAutoHostlist: () => void;
@@ -157,6 +158,7 @@ export const PresetsView: React.FC<PresetsViewProps> = React.memo(
     disabled = false,
     splitTunnelMode,
     appliedMode = null,
+    activePid,
     activeCustomArgs = false,
     onModeChange,
     autoHostlistOn,
@@ -227,6 +229,8 @@ export const PresetsView: React.FC<PresetsViewProps> = React.memo(
         <TunnelModeSection
           currentMode={splitTunnelMode}
           appliedMode={appliedMode}
+          activePid={activePid}
+          activeStrategyName={activeStratName}
           isRunning={supervisorState === "running"}
           activeStrategyId={activeStrategyId}
           activeCustomArgs={activeCustomArgs}

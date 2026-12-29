@@ -507,9 +507,11 @@ mod tests {
 
     #[tokio::test]
     async fn loopback_udp_tcp_and_unreachable() {
+        // A free UDP port may already be in use by a TCP listener.
         let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let port = socket.local_addr().unwrap().port();
-        let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+        let udp_port = socket.local_addr().unwrap().port();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tcp_port = listener.local_addr().unwrap().port();
         let udp = async {
             let mut buf = [0; 512];
             let (n, from) = socket.recv_from(&mut buf).await.unwrap();
@@ -520,8 +522,8 @@ mod tests {
         };
         let (a, b, _, _) = timeout(DEADLINE, async {
             tokio::join!(
-                run(request(DnsProtocol::Udp, port)),
-                run(request(DnsProtocol::Tcp, port)),
+                run(request(DnsProtocol::Udp, udp_port)),
+                run(request(DnsProtocol::Tcp, tcp_port)),
                 udp,
                 tcp
             )
@@ -533,10 +535,14 @@ mod tests {
             assert_eq!(report.custom.addresses, ["192.0.2.7"]);
             assert!(report.system.is_none());
         }
-        drop(listener);
-        let failed = run(request(DnsProtocol::Tcp, port)).await.unwrap();
+        // Reserve a non-listening port so no concurrent test can claim it.
+        let closed = tokio::net::TcpSocket::new_v4().unwrap();
+        closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let failed = run(request(DnsProtocol::Tcp, closed.local_addr().unwrap().port()))
+            .await
+            .unwrap();
         assert_eq!(failed.custom.code.as_deref(), Some("network"));
-        let failed = run(request(DnsProtocol::Udp, port)).await.unwrap();
+        let failed = run(request(DnsProtocol::Udp, udp_port)).await.unwrap();
         assert_eq!(failed.custom.code.as_deref(), Some("timeout"));
     }
 

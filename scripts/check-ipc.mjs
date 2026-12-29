@@ -63,7 +63,7 @@ for (const platform of ['windows', 'linux']) {
   const rust = files.map(file => read(`src-tauri/src/${file}.rs`)).join('\n');
   const structs = new Map(Array.from(rust.matchAll(/^pub struct (\w+) \{([\s\S]*?)^\}/gm), m => [m[1], m[2]]));
   const enums = new Map(Array.from(rust.matchAll(/^#\[serde\(rename_all = "(lowercase|snake_case)"\)\]\s*pub enum (\w+) \{([\s\S]*?)^\}/gm), m => [m[2], m]));
-  for (const name of ['DnsProtocol', 'EconomyMode', 'SupervisorState', 'ProbeStatus', 'SplitTunnelMode', 'YoutubeNodeVerdict', 'AssetVerdict', 'DiagnosisClass', 'ClassifierStage']) {
+  for (const name of ['DnsProtocol', 'EconomyMode', 'SupervisorState', 'CaptureState', 'ProbeStatus', 'SplitTunnelMode', 'YoutubeNodeVerdict', 'VideoStatus', 'AssetVerdict', 'DiagnosisClass', 'ClassifierStage']) {
     const declaration = source.statements.find(s => ts.isTypeAliasDeclaration(s) && s.name.text === name);
     if (!declaration) throw new Error(`Missing TypeScript alias for ${name}`);
     checkEnum(`${platform} ${name}`, enums.get(names[name] ?? name), literalValues(declaration.type));

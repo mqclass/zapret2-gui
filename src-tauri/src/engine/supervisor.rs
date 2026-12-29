@@ -19,6 +19,7 @@ use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use crate::engine::events::{EventSink, SinkSlot};
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(all(test, windows))]
 use tokio::io::BufReader;
 use tokio::sync::mpsc::{channel, unbounded_channel, Receiver, Sender, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
@@ -28,9 +29,12 @@ use crate::platform::job_object::JobObject;
 use crate::platform::settings::AppSettings;
 use crate::platform::process::{
     cleanup_windivert_driver, discover_strategies, kill_stray_winws2_processes, resolve_binaries,
-    spawn_process, spawn_winws2, stop_winws2_gracefully, ProcessError, SupervisedProcess,
+    spawn_process, spawn_winws2, stop_winws2_gracefully, ProcessError,
     LuaStrategy, ZapretBinaries,
 };
+
+mod startup;
+use startup::Launch;
 
 /// At most 1,000 messages of up to 8 KiB each in the ring.
 pub(crate) const MAX_LOG_CAPACITY: usize = 1_000;
@@ -314,11 +318,47 @@ enum LogCommand {
     Clear(oneshot::Sender<u64>),
 }
 
+/// Running means the child was spawned; only the child can confirm capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureState {
+    Pending,
+    Ready,
+    Exited,
+    Unknown,
+}
+
+#[derive(Default, Clone)]
+struct CaptureSignal(Arc<AtomicBool>);
+
+impl CaptureSignal {
+    fn observe(&self, line: &str) {
+        if line.trim().eq_ignore_ascii_case("windivert initialized. capture is started.") {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    fn state(&self, child: Option<&mut tokio::process::Child>) -> CaptureState {
+        // The monitor checks every 500 ms. A fast probe can now start AND
+        // finish in that window. Tokio retains the exit code for the monitor.
+        let Some(child) = child else { return CaptureState::Exited };
+        match child.try_wait() {
+            Ok(Some(_)) => CaptureState::Exited,
+            Err(_) => CaptureState::Unknown,
+            Ok(None) if self.0.load(Ordering::Acquire) => CaptureState::Ready,
+            Ok(None) => CaptureState::Pending,
+        }
+    }
+}
+
 /// Snapshot of the supervisor status for UI rendering.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SupervisorStatus {
     pub state: SupervisorState,
     pub pid: Option<u32>,
+    /// Absent on older services and platforms without a WinDivert signal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_state: Option<CaptureState>,
     pub active_strategy: Option<String>,
     /// True when the running engine was started with one-off custom
     /// arguments. The fallback active_strategy id (flowseal-alt) says
@@ -399,6 +439,7 @@ pub struct Supervisor {
     state: Arc<RwLock<SupervisorState>>,
     active_pid: Arc<RwLock<Option<u32>>>,
     active_child: Arc<Mutex<Option<tokio::process::Child>>>,
+    capture_signal: RwLock<CaptureSignal>,
     active_strategy: Arc<RwLock<Option<String>>>,
     /// Set from custom_args.is_some() on successful spawn in
     /// start_locked; cleared when a new real start attempt begins,
@@ -466,6 +507,7 @@ impl Supervisor {
             state: Arc::new(RwLock::new(SupervisorState::Stopped)),
             active_pid: Arc::new(RwLock::new(None)),
             active_child: Arc::new(Mutex::new(None)),
+            capture_signal: RwLock::default(),
             active_strategy: Arc::new(RwLock::new(None)),
             active_custom_args: Arc::new(AtomicBool::new(false)),
             active_transport: Arc::new(RwLock::new(None)),
@@ -593,10 +635,16 @@ impl Supervisor {
 
     /// Retrieves current operational status.
     pub fn get_status(&self) -> SupervisorStatus {
-        let state = *self.state.read();
+        // Keep a Running snapshot on the same child through the liveness
+        // check. A switch must publish Starting before replacing the child.
+        let state_guard = self.state.read();
+        let state = *state_guard;
         let pid = *self.active_pid.read();
         let active_strategy = self.active_strategy.read().clone();
         let active_custom_args = self.active_custom_args.load(Ordering::SeqCst);
+        let capture_state = (cfg!(windows) && state == SupervisorState::Running)
+            .then(|| self.capture_signal.read().state(self.active_child.lock().as_mut()));
+        drop(state_guard);
         let active_transport = self.active_transport.read().clone();
         let binary_path = self.binary_path.read().clone();
         let uptime_secs = self
@@ -643,6 +691,7 @@ impl Supervisor {
         SupervisorStatus {
             state,
             pid,
+            capture_state,
             active_strategy,
             active_custom_args,
             active_transport,
@@ -692,7 +741,11 @@ impl Supervisor {
         custom_args: Option<Vec<String>>,
         mode: StartMode,
     ) -> Result<(), ProcessError> {
-        *self.generation.write() += 1;
+        let generation = {
+            let mut current = self.generation.write();
+            *current += 1;
+            *current
+        };
         // The recovery worker is spawned once, on the first user start. It
         // owns the restart path so the monitor never awaits a restart itself.
         if !self
@@ -741,7 +794,7 @@ impl Supervisor {
                         }
                         if let Err(e) = worker
                             .clone()
-                            .start_locked(strategy_id, custom_args, StartMode::Recovery, &guard)
+                            .start_locked(strategy_id, custom_args, StartMode::Recovery, generation, &guard)
                             .await
                         {
                             worker.log(
@@ -762,7 +815,7 @@ impl Supervisor {
             }
         }
         let guard = self.lifecycle.lock().await;
-        self.clone().start_locked(strategy_id, custom_args, mode, &guard)
+        self.clone().start_locked(strategy_id, custom_args, mode, generation, &guard)
             .await
     }
 
@@ -773,6 +826,7 @@ impl Supervisor {
         strategy_id: Option<String>,
         custom_args: Option<Vec<String>>,
         mode: StartMode,
+        _launch_generation: u64,
         _guard: &tokio::sync::MutexGuard<'_, ()>,
     ) -> Result<(), ProcessError> {
         // SECURITY (M-1): fail-closed privilege gate lives INSIDE the start
@@ -1290,13 +1344,7 @@ impl Supervisor {
             self.job_object.clone(),
         );
 
-        let SupervisedProcess {
-            child,
-            pid,
-            job: _,
-            stdout,
-            stderr,
-        } = match proc_attempt {
+        let process = match proc_attempt {
             Ok(proc) => proc,
             Err(first_err) => {
                 // If initial spawn failed (e.g. driver contention), perform cleanup and retry once
@@ -1331,9 +1379,41 @@ impl Supervisor {
             }
         };
 
+        let launch = Launch::from(process);
+        #[cfg(windows)]
+        let launch = match launch.initialize(|| {
+            let generation = self.generation.read();
+            if *generation != _launch_generation {
+                return Err(ProcessError::LaunchSuperseded);
+            }
+            spawn_process(&target_exe, &binaries.bin_dir, &args, self.job_object.clone()).map(Launch::from)
+        }, |message| self.log("warn", message)).await {
+            Ok(launch) => launch,
+            Err(error) => {
+                self.log("error", &format!("Engine initialization failed: {error}"));
+                *self.active_pid.write() = None;
+                *self.active_strategy.write() = None;
+                *self.start_time.write() = None;
+                *self.active_transport.write() = None;
+                *self.binary_path.write() = None;
+                *self.app_split_launch.write() = AppSplitLaunchState::default();
+                *self.split_tunnel_launch.write() = None;
+                if matches!(error, ProcessError::DllInitFailed) {
+                    *self.last_engine_error.write() = Some("engine_dll_init_failed".into());
+                }
+                *self.state.write() = SupervisorState::Error;
+                self.emit_state_change(SupervisorState::Error);
+                return Err(error);
+            }
+        };
+        let Launch { child, pid, stdout, stderr } = launch;
+
         // Store the child BEFORE announcing Running: otherwise a concurrent stop()
         // could observe Running with no child stored yet and leave winws running
         // while the UI reports "stopped".
+        // Never reuse a signal: a previous child's pipes can still be draining.
+        let capture = CaptureSignal::default();
+        *self.capture_signal.write() = capture.clone();
         *self.active_child.lock() = Some(child);
         *self.active_pid.write() = Some(pid);
         *self.active_strategy.write() = Some(active_id.clone());
@@ -1351,11 +1431,12 @@ impl Supervisor {
         // 5. Spawn asynchronous log readers
         let log_tx_stdout = self.log_tx.clone();
         let file_logger_stdout = self.file_logger.clone();
-        if let Some(stdout_stream) = stdout {
+        if let Some(mut reader) = stdout {
+            let capture = capture.clone();
             tokio::spawn(async move {
-                let mut reader = BufReader::new(stdout_stream);
                 let mut scratch = Vec::new();
                 while let Ok(Some(line)) = read_engine_line(&mut reader, &mut scratch).await {
+                    capture.observe(&line);
                     file_logger_stdout.write_entry("ENGINE", &line);
                     let now = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
@@ -1378,11 +1459,11 @@ impl Supervisor {
         let in_use_error = Arc::new(AtomicBool::new(false));
         let windivert_open_error = open_error.clone();
         let windivert_in_use_error = in_use_error.clone();
-        if let Some(stderr_stream) = stderr {
+        if let Some(mut reader) = stderr {
             tokio::spawn(async move {
-                let mut reader = BufReader::new(stderr_stream);
                 let mut scratch = Vec::new();
                 while let Ok(Some(line)) = read_engine_line(&mut reader, &mut scratch).await {
+                    capture.observe(&line);
                     // WinDivert open-filter failure: the driver could not be
                     // opened (held by another bypass tool, or its service
                     // registration is broken). The monitor task pairs this
@@ -1624,6 +1705,18 @@ impl Supervisor {
         }
     }
 
+    /// Hold the lifecycle through the service's final update acknowledgement
+    /// and exit. A start from another pipe must either win or stay blocked.
+    pub(crate) fn reserve_idle_for_update(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        let guard = self.lifecycle.try_lock().ok()?;
+        if *self.state.read() != SupervisorState::Stopped || self.active_pid.read().is_some()
+            || self.active_child.lock().is_some() || self.active_custom_args.load(Ordering::SeqCst)
+        {
+            return None;
+        }
+        Some(guard)
+    }
+
     /// Stops the bypass engine and releases WinDivert.
     pub async fn stop(&self) -> Result<(), ProcessError> {
         // A user stop cancels any pending WinDivert recovery restart and
@@ -1770,10 +1863,8 @@ impl Supervisor {
     /// `--wf-udp=` (Flowseal spelling, kept for custom profiles) flag
     /// that does not cover 443 gets `,443` appended.
     ///
-    /// Known interaction: the drop is global (no `--hostlist`), so it
-    /// also drops UDP/443 the WARP sidecar's MASQUE transport would
-    /// use. WARP mode is unmerged and its registration is broken, so
-    /// this is a documented conflict, not a live one.
+    /// The drop is global (no `--hostlist`). VPN transports that use
+    /// UDP/443, including some MASQUE connections, may be affected.
     fn inject_quic_kill_switch(args: &mut Vec<String>) -> QuicKillSwitch {
         // The exact vendored filename, not a substring: a custom
         // `--lua-init=@my-antidpi-tweaks.lua` without `drop` would
@@ -3611,6 +3702,46 @@ impl Supervisor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_requires_a_complete_line_from_this_launch() {
+        let old = CaptureSignal::default();
+        let current = CaptureSignal::default();
+        old.observe("windivert initialized. capture is started.");
+        for line in ["windivert initialized.", "WinDivert: error opening filter",
+                     "log: windivert initialized. capture is started.",
+                     "windivert initialized. capture is started. [truncated]"] {
+            current.observe(line);
+        }
+        assert!(!current.0.load(Ordering::Acquire));
+        current.clone().observe("WinDivert initialized. Capture is started.\r");
+        assert!(current.0.load(Ordering::Acquire));
+        assert_eq!(current.state(None), CaptureState::Exited);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn capture_checks_real_child_exit_before_the_monitor_tick() {
+        use std::process::Stdio;
+        // A harmless child emits the same line and waits for stdin EOF.
+        let mut child = tokio::process::Command::new("cmd.exe")
+            .args(["/d", "/q", "/c", "echo windivert initialized. capture is started.&set /p x=&exit /b 17"])
+            .creation_flags(0x08000000).kill_on_drop(true)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        let signal = CaptureSignal::default();
+        assert_eq!(signal.state(Some(&mut child)), CaptureState::Pending);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let line = read_engine_line(&mut reader, &mut Vec::new()).await.unwrap().unwrap();
+            signal.observe(&line);
+            assert_eq!(signal.state(Some(&mut child)), CaptureState::Ready);
+            drop(child.stdin.take());
+            while signal.state(Some(&mut child)) != CaptureState::Exited {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert_eq!(child.try_wait().unwrap().unwrap().code(), Some(17));
+        }).await.unwrap();
+    }
 
     fn log_line(timestamp: u64) -> LogCommand {
         LogCommand::Line(LogEntry { timestamp, level: "info".into(), message: String::new(), sequence: None })

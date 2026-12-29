@@ -15,8 +15,8 @@
 //!   (rr1..rr20), which is how the community lists are built.
 //!
 //! Below the pure helpers sits the network detector: it downloads a
-//! public video page, pulls real `videoplayback` URLs out of
-//! `ytInitialPlayerResponse`, range-downloads ~3 MiB per unique node and
+//! public player response (with a watch-page fallback), extracts direct
+//! `videoplayback` URLs, range-downloads ~3 MiB per unique node and
 //! classifies the sustained throughput. It only ever runs on the user's
 //! machine, on explicit user request — throttling is a property of the
 //! user's provider route, so measuring from anywhere else is pointless.
@@ -157,7 +157,7 @@ fn remaining_until(deadline: Instant) -> Duration {
 /// `Unknown` when none yields streaming data.
 const TEST_VIDEO_IDS: &[&str] = &["aqz-KE-bpKQ", "dQw4w9WgXcQ", "LXb3EKWsInQ"];
 
-const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
+pub(super) const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
 
 /// Per-node verdict of a throughput measurement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,6 +182,9 @@ pub struct YoutubeNodeProbe {
     /// Sustained throughput in Mbit/s (0 when nothing was downloaded).
     pub mbps: f64,
     pub bytes: u64,
+    /// The server responded but refused the URL; never a network failure.
+    #[serde(default)]
+    pub link_refused: bool,
 }
 
 /// One IP-substitution attempt, from a Mixed check: a dead node
@@ -222,6 +225,9 @@ pub struct YoutubeCheckResult {
     pub lane_enabled: bool,
     /// Whether smart hosts is on (the lane lives in its section).
     pub smart_hosts_enabled: bool,
+    /// Route or process could not be verified for storing a provider-specific result.
+    #[serde(default)]
+    pub read_only: bool,
     /// Whether this check re-applied the hosts section.
     pub applied: bool,
     /// Lane entries in effect after the check (or last known count).
@@ -280,6 +286,13 @@ pub fn extract_videoplayback_urls(html: &str) -> Vec<String> {
         let Some(start) = normalized[..idx].rfind("https://") else {
             continue;
         };
+        // A serverAbrStreamingUrl also points at /videoplayback but speaks
+        // UMP. A normal range GET against that URL cannot measure the node.
+        let key = normalized[..start].trim_end_matches(['"', '\\', '\'', ' ', '\t', '\r', '\n'])
+            .strip_suffix(':').unwrap_or("").trim_end().trim_end_matches(['"', '\\', '\'']);
+        if key.ends_with("serverAbrStreamingUrl") {
+            continue;
+        }
         let tail = &normalized[idx..];
         let end = tail
             .find(|c: char| c == '"' || c == '\'' || c == '<' || c.is_whitespace())
@@ -293,16 +306,40 @@ pub fn extract_videoplayback_urls(html: &str) -> Vec<String> {
     out
 }
 
-/// Host part of an https URL, without a URL-parser dependency.
+/// Only direct media endpoints. Never carry an arbitrary destination, userinfo
+/// or port from a watch page into a measurement or a hosts record.
 fn url_host(url: &str) -> Option<String> {
-    let rest = url.strip_prefix("https://")?;
-    let host = rest.split('/').next()?;
-    let host = host.split(':').next()?; // strip :port if present
-    if host.is_empty() {
-        None
-    } else {
-        Some(host.to_lowercase())
-    }
+    let url = reqwest::Url::parse(url).ok()?;
+    media_host(&url).map(str::to_owned)
+}
+
+pub(super) fn media_host(url: &reqwest::Url) -> Option<&str> {
+    let host = url.host_str()?;
+    let node = is_googlevideo_node_host(host) || (host.starts_with('r') && !host.starts_with("rr")
+        && is_googlevideo_node_host(&format!("r{host}")));
+    (node && url.scheme() == "https" && url.port().is_none() && url.username().is_empty()
+        && url.password().is_none() && url.path() == "/videoplayback" && url.fragment().is_none())
+        .then_some(host)
+}
+
+pub(super) fn media_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() <= 3 && attempt.previous().first().and_then(media_host).is_some()
+            && media_host(attempt.url()).is_some() {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
+}
+
+pub(super) fn media_type(headers: &reqwest::header::HeaderMap) -> &str {
+    headers.get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(';').next()).unwrap_or("").trim()
+}
+
+pub(super) fn media_prefix(prefix: &[u8]) -> bool {
+    prefix.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) || prefix.get(4..8) == Some(b"ftyp")
 }
 
 /// Unique guard-valid node hosts with one sample URL each, in page
@@ -347,6 +384,10 @@ pub fn merge_measurements(
     now: u64,
 ) {
     use crate::platform::settings::YoutubeNodeRecord;
+    if !measured.iter().any(|(host, verdict)| is_googlevideo_node_host(host)
+        && matches!(verdict, NodeVerdict::Fast | NodeVerdict::Throttled)) {
+        return;
+    }
     let ttl = crate::platform::smart_hosts::YOUTUBE_NODE_TTL_SECS;
     throttled.retain(|r| now.saturating_sub(r.measured_at) < ttl);
     fast.retain(|r| now.saturating_sub(r.measured_at) < ttl);
@@ -399,65 +440,50 @@ fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
-static PROBE_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-
-fn probe_client() -> &'static reqwest::Client {
-    PROBE_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .timeout(PER_HOST_TIMEOUT)
-            .connect_timeout(Duration::from_secs(6))
-            .user_agent(BROWSER_UA)
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
-    })
+fn probe_client() -> Option<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(PER_HOST_TIMEOUT)
+        .connect_timeout(Duration::from_secs(6))
+        .redirect(media_redirects())
+        .user_agent(BROWSER_UA)
+        .build().ok()
 }
 
 /// Best-effort report_mapping lookup; failure is silent (diagnostics).
 /// Bounded by the check's overall deadline like every other stage.
-async fn fetch_mapping_node(client: &reqwest::Client, deadline: Instant) -> Option<String> {
+async fn fetch_mapping_node(client: &reqwest::Client, deadline: Instant) -> Result<Option<String>, String> {
     let fetch = async {
-        let resp = client
+        let Ok(resp) = client
             .get("https://redirector.googlevideo.com/report_mapping")
             .send()
-            .await
-            .ok()?;
-        resp.text().await.ok()
+            .await else { return Ok(None) };
+        if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Err("PROBE_RATE_LIMITED".into());
+        }
+        if !resp.status().is_success() { return Ok(None); }
+        Ok(super::youtube_sources::bounded_body(resp, 4096).await.ok()
+            .and_then(|body| parse_report_mapping(std::str::from_utf8(&body).ok()?)))
     };
-    let text = tokio::time::timeout(remaining_until(deadline), fetch).await.ok()??;
-    parse_report_mapping(&text)
+    tokio::time::timeout(remaining_until(deadline).min(Duration::from_secs(4)), fetch).await.unwrap_or(Ok(None))
 }
 
-/// Downloads one watch page and extracts its videoplayback URLs.
-/// `None` on any failure (bot wall, consent wall, no streamingData) —
-/// the caller moves on to the next test video. Bounded by the check's
-/// overall deadline like every other stage.
-async fn fetch_watch_urls(
-    client: &reqwest::Client,
-    video_id: &str,
-    deadline: Instant,
-) -> Option<Vec<String>> {
-    let url = format!("https://www.youtube.com/watch?v={}", video_id);
-    let fetch = async {
-        let resp = client
-            .get(&url)
-            .header("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8")
-            .send()
-            .await
-            .ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let html = resp.text().await.ok()?;
-        let urls = extract_videoplayback_urls(&html);
-        if urls.is_empty() {
-            None
-        } else {
-            Some(urls)
-        }
-    };
-    tokio::time::timeout(remaining_until(deadline), fetch)
-        .await
-        .ok()?
+// Private, in-memory only. An adaptive player endpoint is not a normal
+// byte-range URL. Keep this distinction without exposing either URL to IPC.
+pub(super) struct WatchSources {
+    pub urls: Vec<String>,
+    pub adaptive: bool,
+}
+
+pub(super) fn watch_sources(html: &str) -> WatchSources {
+    WatchSources {
+        urls: extract_videoplayback_urls(html),
+        adaptive: html.contains("serverAbrStreamingUrl") && html.contains("streamingData"),
+    }
+}
+
+fn usable_node_urls(urls: &[String]) -> Option<Vec<(String, String)>> {
+    let nodes = unique_node_urls(urls);
+    (!nodes.is_empty()).then_some(nodes)
 }
 
 /// Decides whether a failed body read condemns the whole probe.
@@ -474,6 +500,16 @@ fn read_failure_is_fatal(bytes: u64, read_failed: bool) -> bool {
     read_failed && bytes < MIN_SAMPLE_BYTES
 }
 
+fn unusable_response(host: String, code: u16) -> YoutubeNodeProbe {
+    YoutubeNodeProbe {
+        host,
+        verdict: NodeVerdict::Unknown,
+        mbps: 0.0,
+        bytes: 0,
+        link_refused: !matches!(code, 200 | 206),
+    }
+}
+
 /// Measures one node's sustained throughput with a ~3 MiB range
 /// request against the original signed URL. Hosts are never rewritten
 /// by the probe: the signature is not known to survive that. The
@@ -483,7 +519,7 @@ fn read_failure_is_fatal(bytes: u64, read_failed: bool) -> bool {
 /// untouched either way. The verdict is computed from the bytes that
 /// actually arrived. The measurement window ends at the earlier of
 /// the per-host cap and the check's overall deadline.
-async fn probe_host(client: &reqwest::Client, url: &str, deadline: Instant) -> YoutubeNodeProbe {
+async fn probe_host(client: &reqwest::Client, url: &str, deadline: Instant) -> Result<YoutubeNodeProbe, String> {
     let fallback_host = url_host(url).unwrap_or_default();
     let started = Instant::now();
     let limit = (started + PER_HOST_TIMEOUT).min(deadline);
@@ -491,25 +527,37 @@ async fn probe_host(client: &reqwest::Client, url: &str, deadline: Instant) -> Y
         .get(url)
         .header("Range", format!("bytes=0-{}", PROBE_RANGE_BYTES - 1))
         .send();
-    let mut resp = match tokio::time::timeout(remaining_until(limit), send).await {
+    let resp = match tokio::time::timeout(remaining_until(limit), send).await {
         Ok(Ok(r)) => r,
         _ => {
-            return YoutubeNodeProbe {
+            return Ok(YoutubeNodeProbe {
                 host: fallback_host,
                 verdict: NodeVerdict::Unreachable,
                 mbps: 0.0,
                 bytes: 0,
-            };
+                link_refused: false,
+            });
         }
     };
+    if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err("PROBE_RATE_LIMITED".into());
+    }
+    Ok(measure_response(resp, fallback_host, started, limit).await)
+}
+
+async fn measure_response(
+    mut resp: reqwest::Response,
+    fallback_host: String,
+    started: Instant,
+    limit: Instant,
+) -> YoutubeNodeProbe {
     let status = resp.status();
-    if status != reqwest::StatusCode::OK && status != reqwest::StatusCode::PARTIAL_CONTENT {
-        return YoutubeNodeProbe {
-            host: fallback_host,
-            verdict: NodeVerdict::Unreachable,
-            mbps: 0.0,
-            bytes: 0,
-        };
+    let mime = media_type(resp.headers());
+    // An expired signature or a captive portal says nothing about node health.
+    // Never turn that into a hosts block, even next to a successful node.
+    if !matches!(status.as_u16(), 200 | 206) || !media_host(resp.url()).is_some_and(is_googlevideo_node_host)
+        || !matches!(mime, "video/mp4" | "video/webm" | "audio/mp4" | "audio/webm") {
+        return unusable_response(fallback_host, status.as_u16());
     }
     // The node that actually served the stream (after any redirect) is
     // the one the verdict belongs to.
@@ -521,10 +569,19 @@ async fn probe_host(client: &reqwest::Client, url: &str, deadline: Instant) -> Y
         .unwrap_or(fallback_host);
 
     let mut bytes: u64 = 0;
+    let mut prefix = Vec::with_capacity(8);
     let mut read_failed = false;
     while bytes < PROBE_RANGE_BYTES && Instant::now() < limit {
-        match tokio::time::timeout(Duration::from_secs(5), resp.chunk()).await {
-            Ok(Ok(Some(chunk))) => bytes += chunk.len() as u64,
+        match tokio::time::timeout(Duration::from_secs(5).min(remaining_until(limit)), resp.chunk()).await {
+            Ok(Ok(Some(chunk))) => {
+                if prefix.len() < 8 {
+                    prefix.extend_from_slice(&chunk[..chunk.len().min(8 - prefix.len())]);
+                    if prefix.len() == 8 && !media_prefix(&prefix) {
+                        return unusable_response(host, status.as_u16());
+                    }
+                }
+                bytes += (chunk.len() as u64).min(PROBE_RANGE_BYTES - bytes);
+            }
             Ok(Ok(None)) => break, // clean EOF
             Ok(Err(_)) => {
                 read_failed = true;
@@ -547,6 +604,7 @@ async fn probe_host(client: &reqwest::Client, url: &str, deadline: Instant) -> Y
         verdict,
         mbps,
         bytes,
+        link_refused: false,
     }
 }
 
@@ -629,6 +687,7 @@ fn substitution_client(host: &str, ip: Ipv4Addr) -> Option<reqwest::Client> {
     reqwest::Client::builder()
         .timeout(PER_HOST_TIMEOUT)
         .connect_timeout(Duration::from_secs(6))
+        .redirect(media_redirects())
         .user_agent(BROWSER_UA)
         .resolve(host, SocketAddr::new(std::net::IpAddr::V4(ip), 443))
         .build()
@@ -667,22 +726,22 @@ async fn run_substitution_tests(
     nodes: &[YoutubeNodeProbe],
     urls: &[(String, String)],
     deadline: Instant,
-) -> Vec<YoutubeSubstitutionTest> {
+) -> Result<Vec<YoutubeSubstitutionTest>, String> {
     let plan = plan_substitution_tests(outcome, nodes, urls);
     if plan.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let candidates = substitution_ip_candidates(first_fast_node_ipv4(nodes, deadline).await);
     let mut out: Vec<YoutubeSubstitutionTest> = Vec::new();
     for (dead_host, url) in plan {
         for ip in &candidates {
             if Instant::now() >= deadline {
-                return out;
+                return Ok(out);
             }
             let Some(client) = substitution_client(&dead_host, *ip) else {
                 continue;
             };
-            let probe = probe_host(&client, &url, deadline).await;
+            let probe = probe_host(&client, &url, deadline).await?;
             let fast = probe.verdict == NodeVerdict::Fast;
             out.push(YoutubeSubstitutionTest {
                 host: dead_host.clone(),
@@ -696,18 +755,12 @@ async fn run_substitution_tests(
             }
         }
     }
-    out
+    Ok(out)
 }
 
-/// Runs the full user-initiated check: fetch a video page, measure each
-/// unique node, persist the verdicts, and — when the lane and smart
-/// hosts are both on — re-apply the hosts section so fresh blocks take
-/// effect immediately. With the lane off the check is diagnostic only:
-/// measurements are recorded, hosts is never touched. On a Mixed
-/// outcome it also runs the substitution phase (see
-/// [`run_substitution_tests`]): dead nodes re-measured against live
-/// IPs, diagnostic only, inside the same overall deadline.
-pub async fn run_youtube_throttle_check() -> YoutubeCheckResult {
+/// Measurements only. The caller must re-check the route and engine before
+/// passing a result to `apply_measurements`. HTTP 429 discards partial data.
+pub async fn measure_nodes() -> Result<YoutubeCheckResult, String> {
     let settings = crate::platform::settings::load_settings();
     let lane_enabled = settings.youtube_throttle_enabled;
     let smart_hosts_enabled = settings.smart_hosts_enabled;
@@ -718,89 +771,198 @@ pub async fn run_youtube_throttle_check() -> YoutubeCheckResult {
         mapping_node: None,
         lane_enabled,
         smart_hosts_enabled,
+        read_only: false,
         applied: false,
         blocked_now: settings.youtube_throttle_blocked_count,
         apply_error: None,
     };
 
-    let client = probe_client();
+    let Some(client) = probe_client() else { return Ok(result) };
     // One deadline for the WHOLE check, from the very start: mapping,
     // page fetches and probes all share it. When it runs out mid-check
     // the result is honestly partial — the nodes measured so far, or
     // Unknown when nothing could be measured at all.
     let deadline = Instant::now() + OVERALL_BUDGET;
-    result.mapping_node = fetch_mapping_node(client, deadline).await;
-
-    let mut page_urls: Vec<String> = Vec::new();
-    for id in TEST_VIDEO_IDS {
-        if Instant::now() >= deadline {
-            break;
-        }
-        if let Some(urls) = fetch_watch_urls(client, id, deadline).await {
-            page_urls = urls;
-            break;
-        }
-    }
-    if page_urls.is_empty() {
-        // Honest Unknown: YouTube gave us no stream data to measure.
-        return result;
-    }
+    result.mapping_node = fetch_mapping_node(&client, deadline).await?;
+    let probed_urls = match super::youtube_sources::find(&client, TEST_VIDEO_IDS, deadline, usable_node_urls).await {
+        Ok(urls) => urls,
+        Err(super::youtube_sources::Missing::RateLimited) => return Err("PROBE_RATE_LIMITED".into()),
+        Err(_) => return Ok(result),
+    };
 
     // Sequential on purpose: parallel downloads would distort each
     // other's throughput and the verdicts with it.
-    let probed_urls = unique_node_urls(&page_urls);
     let mut nodes: Vec<YoutubeNodeProbe> = Vec::new();
     for (_, url) in &probed_urls {
         if Instant::now() >= deadline {
             break;
         }
-        nodes.push(probe_host(client, url, deadline).await);
+        nodes.push(probe_host(&client, url, deadline).await?);
     }
     result.outcome = aggregate(&nodes);
     result.nodes = nodes;
-
     // Mixed only: re-test the dead nodes against live IPs, inside
     // the same deadline. Diagnostic only — the outcome, the stored
     // records and hosts are untouched by this phase.
     let substitution =
-        run_substitution_tests(result.outcome, &result.nodes, &probed_urls, deadline).await;
+        run_substitution_tests(result.outcome, &result.nodes, &probed_urls, deadline).await?;
     result.substitution = substitution;
+    Ok(result)
+}
 
+pub async fn apply_measurements(result: &mut YoutubeCheckResult) {
+    commit_measurements(result, |measured| {
+        crate::platform::settings::update_settings(|s| {
+            merge_measurements(&mut s.youtube_throttled_nodes, &mut s.youtube_fast_nodes, measured, unix_now());
+            (s.youtube_throttle_enabled, s.smart_hosts_enabled)
+        })
+    }, || async {
+        crate::platform::smart_hosts::refresh_smart_hosts().await.map(|st| st.youtube_blocked_count)
+    }).await;
+}
+
+// Opening update_settings already causes a write, even for an empty edit.
+// Keep both side effects behind the same measurement and consent checks.
+async fn commit_measurements<F: std::future::Future<Output = Result<usize, String>>>(
+    result: &mut YoutubeCheckResult,
+    save: impl FnOnce(&[(String, NodeVerdict)]) -> Result<(bool, bool), String>,
+    refresh: impl FnOnce() -> F,
+) {
+    if result.read_only || matches!(result.outcome, NodeVerdict::Unknown | NodeVerdict::Unreachable) {
+        return;
+    }
     let measured: Vec<(String, NodeVerdict)> = result
         .nodes
         .iter()
+        .filter(|n| !n.link_refused && n.verdict != NodeVerdict::Unknown && is_googlevideo_node_host(&n.host))
         .map(|n| (n.host.clone(), n.verdict))
         .collect();
-    let now = unix_now();
-    if let Err(e) = crate::platform::settings::update_settings(|s| {
-        merge_measurements(
-            &mut s.youtube_throttled_nodes,
-            &mut s.youtube_fast_nodes,
-            &measured,
-            now,
-        );
-    }) {
-        eprintln!("youtube-probe: failed to persist measurements: {}", e);
+    if !measured.iter().any(|(_, v)| matches!(v, NodeVerdict::Fast | NodeVerdict::Throttled)) {
+        return;
     }
-
-    if lane_enabled && smart_hosts_enabled {
-        match crate::platform::smart_hosts::refresh_smart_hosts().await {
-            Ok(st) => {
+    let enabled_at_start = result.lane_enabled && result.smart_hosts_enabled;
+    match save(&measured) {
+        Ok((lane, smart)) => {
+            result.lane_enabled = lane;
+            result.smart_hosts_enabled = smart;
+        }
+        Err(e) => {
+            result.apply_error = Some(e);
+            return;
+        }
+    }
+    if enabled_at_start && result.lane_enabled && result.smart_hosts_enabled {
+        match refresh().await {
+            Ok(count) => {
                 result.applied = true;
-                result.blocked_now = st.youtube_blocked_count;
+                result.blocked_now = count;
             }
             Err(e) => {
                 result.apply_error = Some(e);
             }
         }
     }
-
-    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn report(nodes: Vec<YoutubeNodeProbe>) -> YoutubeCheckResult {
+        YoutubeCheckResult {
+            outcome: aggregate(&nodes), nodes, mapping_node: None, substitution: vec![],
+            lane_enabled: true, smart_hosts_enabled: true, read_only: false, applied: false, blocked_now: 17, apply_error: None,
+        }
+    }
+
+    fn fast_node() -> YoutubeNodeProbe {
+        YoutubeNodeProbe { host: "rr1---sn-live.googlevideo.com".into(), verdict: NodeVerdict::Fast,
+            mbps: 8.0, bytes: PROBE_RANGE_BYTES, link_refused: false }
+    }
+
+    #[tokio::test]
+    async fn only_media_responses_supply_measurements_and_reports_omit_signed_urls() {
+        use reqwest::ResponseBuilderExt;
+        let host = "rr1---sn-test.googlevideo.com";
+        for (code, mime, prefix, expected, refused) in [
+            (403, "video/mp4", b"....ftyp", NodeVerdict::Unknown, true),
+            (200, "text/html", b"....ftyp", NodeVerdict::Unknown, false),
+            (200, "video/mp4", b"<html>..", NodeVerdict::Unknown, false),
+            (206, "video/mp4", b"....ftyp", NodeVerdict::Fast, false),
+            (206, "video/webm", b"\x1a\x45\xdf\xa3....", NodeVerdict::Fast, false),
+        ] {
+            let mut data = vec![0; PROBE_RANGE_BYTES as usize + 1];
+            data[..8].copy_from_slice(prefix);
+            let response = tauri::http::Response::builder()
+                .url(format!("https://{host}/videoplayback?sig=private").parse().unwrap())
+                .status(code as u16).header("content-type", mime).body(data).unwrap();
+            let start = Instant::now();
+            let node = measure_response(response.into(), host.into(), start, start + PER_HOST_TIMEOUT).await;
+            assert_eq!((node.verdict, node.link_refused), (expected, refused));
+            assert_eq!(node.bytes, if expected == NodeVerdict::Fast { PROBE_RANGE_BYTES } else { 0 });
+            let json = serde_json::to_string(&node).unwrap();
+            assert!(!json.contains("private") && !json.contains("videoplayback"));
+        }
+    }
+
+    #[tokio::test]
+    async fn refusals_and_empty_results_never_open_settings_or_refresh_hosts() {
+        let refused = unusable_response("rr1---sn-old.googlevideo.com".into(), 403);
+        assert!(refused.link_refused);
+        let html = unusable_response("rr2---sn-old.googlevideo.com".into(), 200);
+        assert!(!html.link_refused);
+        for nodes in [vec![], vec![refused.clone()], vec![refused, html],
+            vec![YoutubeNodeProbe { verdict: NodeVerdict::Unreachable, ..fast_node() }]] {
+            let mut result = report(nodes);
+            commit_measurements(&mut result, |_| panic!("settings write"), || async { panic!("hosts refresh") }).await;
+            assert!(!result.applied && result.apply_error.is_none());
+            assert_eq!(result.blocked_now, 17);
+        }
+    }
+
+    #[tokio::test]
+    async fn read_only_check_keeps_valid_results_without_writing_anything() {
+        let mut result = report(vec![fast_node()]);
+        result.read_only = true;
+        commit_measurements(&mut result, |_| panic!("settings write"), || async { panic!("hosts refresh") }).await;
+        assert_eq!(result.outcome, NodeVerdict::Fast);
+        assert!(!result.applied && result.apply_error.is_none());
+        assert_eq!(result.blocked_now, 17);
+    }
+
+    #[tokio::test]
+    async fn refusal_next_to_fast_is_excluded_even_when_hosts_enabled() {
+        let mut result = report(vec![unusable_response("rr2---sn-expired.googlevideo.com".into(), 403), fast_node()]);
+        assert_eq!(result.outcome, NodeVerdict::Fast);
+        commit_measurements(&mut result, |measured| {
+            assert_eq!(measured, [(fast_node().host, NodeVerdict::Fast)]);
+            Ok((true, true))
+        }, || async { Ok(12) }).await;
+        assert!(result.applied);
+        assert_eq!(result.blocked_now, 12);
+    }
+
+    #[tokio::test]
+    async fn write_failure_or_changed_switches_prevent_hosts_refresh() {
+        for saved in [Err("write failed".to_string()), Ok((false, true)), Ok((true, false))] {
+            let mut result = report(vec![fast_node()]);
+            let failed = saved.is_err();
+            commit_measurements(&mut result, |_| saved, || async { panic!("hosts refresh") }).await;
+            assert_eq!(result.apply_error.is_some(), failed);
+            assert!(!result.applied);
+            assert_eq!(result.blocked_now, 17);
+        }
+    }
+
+    #[test]
+    fn inconclusive_check_preserves_even_expired_records() {
+        use crate::platform::settings::YoutubeNodeRecord;
+        let mut slow = vec![YoutubeNodeRecord {host: "rr1---sn-old.googlevideo.com".into(), measured_at: 1}];
+        let mut fast = vec![YoutubeNodeRecord {host: "rr2---sn-previous.googlevideo.com".into(), measured_at: 2}];
+        let before = serde_json::to_vec(&(&slow, &fast)).unwrap();
+        merge_measurements(&mut slow, &mut fast, &[(fast_node().host, NodeVerdict::Unknown)], u64::MAX);
+        assert_eq!(before, serde_json::to_vec(&(&slow, &fast)).unwrap());
+    }
 
     #[test]
     fn guard_accepts_node_hosts() {
@@ -916,6 +1078,16 @@ mod tests {
         assert_eq!(parse_report_mapping("no mapping here"), None);
         assert_eq!(parse_report_mapping(""), None);
         assert_eq!(parse_report_mapping("1.2.3.4 => \n"), None);
+    }
+
+    #[test]
+    fn watch_page_ump_is_not_a_range_sample() {
+        let url = "https://rr3---sn-test-aa.googlevideo.com/videoplayback";
+        let only = format!(r#"{{"serverAbrStreamingUrl" : "{url}?opaque=1"}}"#);
+        assert!(extract_videoplayback_urls(&only).is_empty());
+        assert!(extract_videoplayback_urls(&only.replace('"', "\\\"")).is_empty());
+        let mixed = format!(r#"{only} {{"url":"{url}?itag=137"}}"#);
+        assert_eq!(extract_videoplayback_urls(&mixed), [format!("{url}?itag=137")]);
     }
 
     #[test]
@@ -1159,6 +1331,7 @@ mod tests {
             verdict,
             mbps: 0.0,
             bytes: 0,
+            link_refused: false,
         };
         // The Dom.ru shape: live nodes next to dead ones is Mixed,
         // never Fast.
@@ -1217,6 +1390,7 @@ mod tests {
             verdict,
             mbps: 0.0,
             bytes: 0,
+            link_refused: false,
         };
         let urls = vec![
             (
@@ -1255,6 +1429,7 @@ mod tests {
             verdict,
             mbps: 0.0,
             bytes: 0,
+            link_refused: false,
         };
         // Five dead nodes and one live: only the first three dead,
         // in page order, get tested.
@@ -1285,6 +1460,7 @@ mod tests {
             verdict,
             mbps: 0.0,
             bytes: 0,
+            link_refused: false,
         };
         // The first dead node has no sample URL (defensive case: an
         // Unreachable probe always keeps its URL host, so this should

@@ -1,31 +1,29 @@
-name: Release Build
+name: Windows 1.8 validation (no release)
 
 on:
   push:
-    tags:
-      - 'v*'
     branches:
-      - main
-      - dev
-      - feat/macos-port
+      - validation/windows-180-20261229-150726
   workflow_dispatch:
-    inputs:
-      linux_smoke:
-        description: 'Also run the live Linux engine smoke job'
-        type: boolean
-        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
-    name: Build & Release Windows x86_64
+    name: Validate Windows MSVC x86_64
     runs-on: windows-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Use the runner temporary directory for isolated test diagnostics
+        shell: pwsh
+        run: |
+          if (!$env:RUNNER_TEMP -or !(Test-Path -LiteralPath $env:RUNNER_TEMP -PathType Container)) { throw 'Runner temporary directory missing' }
+          "TEMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Check version consistency
         shell: pwsh
@@ -61,9 +59,19 @@ jobs:
       - name: Build frontend
         run: npm run build
 
+      - name: Lint frontend and typecheck the isolated update window
+        run: |
+          npm run lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run test:update-window-types
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/check-portable-zip.ps1
+
       - name: Check Lua syntax and run Windows tests
         run: |
           npm run test:autotune
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run test:engine-actions
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run test:network
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -72,6 +80,14 @@ jobs:
           node scripts/check-lua.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src-tauri/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --manifest-path src-tauri/Cargo.toml --bin zapret2-supervisor
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/check-update-helper.mjs
+
+      - name: Test update window, service and rollback without a network engine
+        timeout-minutes: 20
+        run: node scripts/check-update-window.mjs
 
       - name: Setup runtime binaries
         shell: pwsh
@@ -84,10 +100,10 @@ jobs:
       - name: Build Tauri supervisor release binary
         run: |
           cd src-tauri
-          # Build zapret2-svc first: the main binary's build script bundles it
-          # as a Tauri resource, so it must exist before tauri-build runs.
-          cargo build --release --bin zapret2-svc
-          cargo build --release
+          cargo build --release --locked --bin zapret2-svc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --locked --bins
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify Windows execution levels before packaging
         shell: pwsh
@@ -105,6 +121,13 @@ jobs:
             $expected = if ($bin -eq 'zapret2-logon') { 'asInvoker' } else { 'requireAdministrator' }
             if ($level -ne $expected) { throw "$bin requires $expected, found $level" }
           }
+
+      - name: Verify standalone updater compatibility with 1.7.0
+        shell: pwsh
+        run: |
+          ./scripts/check-update-loader.ps1 -Exe src-tauri/target/release/zapret2-supervisor.exe
+          node scripts/check-update-helper.mjs --release-ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Compute package version
         shell: pwsh
@@ -156,9 +179,21 @@ jobs:
           # Create launch bat
           "@echo off`r`ncd /d `"%~dp0`"`r`nstart `"`" `"zapret2.exe`"" | Set-Content -Path "$pkgDir/Запустить zapret2.bat" -Encoding ASCII
 
-          # Actions archives the directory itself. Only Releases need a separate ZIP.
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            Compress-Archive -Path "$pkgDir/*" -DestinationPath "./zapret2-${env:PKG_VER}-windows-x64.zip" -CompressionLevel Optimal
+          # Test the same portable ZIP that will be uploaded or published.
+          $zip = Join-Path $PWD "zapret2-${env:PKG_VER}-windows-x64.zip"
+          ./scripts/build_portable_zip.ps1 -PackageDir $pkgDir -OutputZip $zip
+          "ZAPRET_TEST_CANDIDATE_ZIP=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Test packaged ZIP migration and rollback without launching its EXEs
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $output = cargo test --locked --offline --manifest-path src-tauri/Cargo.toml packaged_zip_upgrade_and_rollback -- --ignored
+          $code = $LASTEXITCODE
+          $output | Write-Output
+          if ($code -ne 0) { exit $code }
+          if (@($output -match '^test result: ok\. 1 passed;').Count -ne 2) {
+            throw 'Expected one packaged ZIP test in each Windows binary'
           }
 
       - name: Build Windows installer
@@ -185,150 +220,25 @@ jobs:
           path: ./release-pkg/
           if-no-files-found: error
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+      - name: Upload tested portable ZIP and checksum
+        uses: actions/upload-artifact@v4
         with:
-          name: zapret2 ${{ github.ref_name }}
-          files: |
+          name: zapret2-${{ env.PKG_VER }}-windows-x64-portable
+          path: |
             ./zapret2-*-windows-x64.zip
-            ./installer-output/*.exe
-            ./installer-output/*.sha256
-          draft: false
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          generate_release_notes: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            ./zapret2-*-windows-x64.zip.sha256
+          if-no-files-found: error
 
-  linux-check:
-    name: Check & Test Linux x86_64
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Upload isolated update diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
         with:
-          node-version: 22
-          cache: 'npm'
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libglib2.0-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev pkg-config
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build frontend
-        run: |
-          npm run test:autotune
-          npm run test:network
-          npm run test:diagnosis-copy
-          npm run build
-
-      - name: Setup runtime binaries
-        run: ./scripts/setup_binaries.sh
-
-      - name: Check Rust sources
-        run: cargo check --locked --manifest-path src-tauri/Cargo.toml --target x86_64-unknown-linux-gnu
-
-      - name: Run tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
-
-      - name: Build binaries
-        run: cargo build --manifest-path src-tauri/Cargo.toml
-
-  linux-smoke:
-    name: Live engine smoke on Linux
-    if: github.event_name == 'workflow_dispatch' && inputs.linux_smoke
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: 'npm'
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libglib2.0-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev pkg-config nftables
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build frontend
-        run: npm run build
-
-      - name: Setup runtime binaries
-        run: ./scripts/setup_binaries.sh
-
-      - name: Build binaries
-        run: cargo build --manifest-path src-tauri/Cargo.toml --bins
-
-      - name: Probe kernel queue support
-        run: |
-          echo "kernel: $(uname -r)"
-          sudo modprobe nfnetlink_queue || echo "modprobe nfnetlink_queue failed (rc=$?)"
-          ls -la /proc/net/nfnetlink_queue || echo "/proc/net/nfnetlink_queue absent (not decisive by itself)"
-          nft --version
-          # Decisive probe: a throwaway table with a real queue rule.
-          sudo nft add table inet smokeprobe
-          sudo nft add chain inet smokeprobe output '{ type filter hook output priority mangle; }'
-          if sudo nft add rule inet smokeprobe output queue num 200 bypass; then
-            echo "QUEUE-PROBE: OK (kernel accepted a queue rule)"
-          else
-            echo "QUEUE-PROBE: REJECTED (queue subsystem unavailable)"
-          fi
-          sudo nft delete table inet smokeprobe || true
-
-      - name: Stage service next to bin and strategies
-        run: |
-          mkdir -p /tmp/stage /tmp/smoke
-          cp src-tauri/target/debug/zapret2-svc /tmp/stage/
-          cp -r bin strategies /tmp/stage/
-          ls /tmp/stage/bin/nfqws2 && /tmp/stage/bin/nfqws2 --version || true
-
-      - name: Start service
-        run: |
-          cd /tmp/stage
-          sudo env ZAPRET2_SVC_SOCKET=/tmp/smoke/svc.sock ./zapret2-svc > /tmp/smoke/svc.log 2>&1 &
-          for i in $(seq 1 30); do [ -S /tmp/smoke/svc.sock ] && break; sleep 1; done
-          ls -la /tmp/smoke/svc.sock
-
-      - name: Smoke start (engine must reach running, table must exist)
-        run: |
-          sudo python3 scripts/linux_smoke.py /tmp/smoke/svc.sock start
-          echo "--- nfqws2 processes:"; pgrep -a nfqws2
-          echo "--- nft tables:"; sudo nft list tables
-          echo "--- zapret2 table:"; sudo nft list table inet zapret2
-
-      - name: Smoke stop (table must be gone)
-        run: |
-          sudo python3 scripts/linux_smoke.py /tmp/smoke/svc.sock stop
-          sleep 2
-          echo "--- nft tables after stop:"; sudo nft list tables
-          if sudo nft list table inet zapret2 2>/dev/null; then
-            echo "SMOKE: table still present after stop — FAIL"; exit 1
-          fi
-          echo "SMOKE: table cleanup OK"
-
-      - name: Service log
-        if: always()
-        run: |
-          echo "--- svc log:"; cat /tmp/smoke/svc.log || true
-          sudo pkill -f zapret2-svc || true
+          name: windows-update-diagnostics
+          path: |
+            ${{ runner.temp }}/z2-window-*/build.log
+            ${{ runner.temp }}/z2-window-*/*/result.json
+            ${{ runner.temp }}/z2-window-*/*/wire.jsonl
+            ${{ runner.temp }}/z2-window-*/*/zapret2-update.log
+            ${{ runner.temp }}/z2-helper-*/*/work/zapret2-update.log
+          if-no-files-found: ignore
+          retention-days: 7

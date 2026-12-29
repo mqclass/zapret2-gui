@@ -211,6 +211,9 @@ pub struct AppSettings {
     /// Repair entries written by the last successful apply (UI counter).
     #[serde(default)]
     pub youtube_asset_fixed_count: usize,
+    /// Opt-in workaround for high WebView2 GPU usage. Applied before window creation.
+    #[serde(default)]
+    pub software_rendering: bool,
     /// Watchdog: background re-checks of the current strategy and automatic
     /// escalation to a better one on confirmed degradation.
     #[serde(default = "default_true")]
@@ -319,6 +322,7 @@ impl Default for AppSettings {
             youtube_asset_healing_enabled: false,
             youtube_asset_fixes: Vec::new(),
             youtube_asset_fixed_count: 0,
+            software_rendering: false,
             watchdog_enabled: true,
             watchdog_interval_minutes: 15,
             auto_hostlist_enabled: true,

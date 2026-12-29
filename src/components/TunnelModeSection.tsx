@@ -1,10 +1,10 @@
 import React from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { Loader2 } from "lucide-react";
-import { SplitTunnelMode } from "../types";
+import type { EngineSnapshot, SplitTunnelMode } from "../types";
 import { useI18n } from "../i18n";
 import { SplitTunnelBar } from "./SplitTunnelBar";
-import { isAutoTuneModalOpen, isProbeCycleRunning } from "../utils/watchdog";
+import { isAutoTuneModalOpen, isProbeCycleRunning, liveStatus, runningPreset } from "../utils/watchdog";
+import { profileCheckError } from "../utils/error";
 
 interface TunnelModeSectionProps {
   currentMode: SplitTunnelMode;
@@ -14,134 +14,107 @@ interface TunnelModeSectionProps {
   appliedMode?: SplitTunnelMode | null;
   isRunning: boolean;
   activeStrategyId: string | null;
+  activeStrategyName: string | null;
+  activePid: number | null;
   activeCustomArgs?: boolean;
-  onModeChange: (mode: SplitTunnelMode, opts?: { silent?: boolean }) => Promise<void>;
+  onModeChange: (mode: SplitTunnelMode, expected?: EngineSnapshot) => Promise<void>;
   disabled?: boolean;
 }
 
 /**
  * Lua tunnel modes (FULL / STRICT / GAME) with the restart-confirm flow.
- * Extracted verbatim from the expert dashboard (stage 3): the mode is
- * baked into the engine arguments, so applying a different mode to a
- * running engine means a restart. The confirmation (the app-split
- * dialog pattern) is offered only when a restart would actually change
- * something: the engine runs, the mode applies to the active strategy
- * (the backend reports an applied mode), the picked mode differs from
- * the applied one, the launch is not a one-off custom-args run (a
- * restart would silently drop those arguments), and no probe cycle
- * owns the engine. Every other case saves only.
+ * Capture the process at selection time. Only offer a restart for an
+ * applicable mode change; custom launches must keep their arguments.
  */
 export const TunnelModeSection: React.FC<TunnelModeSectionProps> = ({
   currentMode,
   appliedMode = null,
   isRunning,
   activeStrategyId,
+  activeStrategyName,
+  activePid,
   activeCustomArgs = false,
   onModeChange,
   disabled = false,
 }) => {
   const { t } = useI18n();
 
-  const [pendingMode, setPendingMode] = React.useState<SplitTunnelMode | null>(null);
+  const [pending, setPending] = React.useState<{ mode: SplitTunnelMode; run: EngineSnapshot } | null>(null);
   const [isApplyingMode, setIsApplyingMode] = React.useState(false);
   const [modeError, setModeError] = React.useState<string | null>(null);
 
-  const handleModeCardClick = (mode: SplitTunnelMode) => {
-    setModeError(null);
-    if (mode === currentMode) return;
-    const restartWouldApply =
-      isRunning &&
-      appliedMode !== null &&
-      appliedMode !== mode &&
-      !activeCustomArgs &&
-      !isProbeCycleRunning() &&
-      !isAutoTuneModalOpen();
-    if (restartWouldApply) {
-      setPendingMode(mode);
-    } else {
-      void onModeChange(mode);
-    }
-  };
+  const busy = disabled || isApplyingMode || isProbeCycleRunning() || isAutoTuneModalOpen();
+  const confirmed = pending && isRunning && !activeCustomArgs && pending.run.pid === activePid &&
+    pending.run.active_strategy === activeStrategyId && appliedMode !== null && appliedMode !== pending.mode ? pending : null;
 
-  const handleModeRestart = async () => {
-    if (!pendingMode) return;
-    const mode = pendingMode;
+  const change = async (mode: SplitTunnelMode, action: 'select' | 'save' | 'restart') => {
+    if (busy || (action === 'restart' && !confirmed)) return;
+    setPending(null);
     setIsApplyingMode(true);
     setModeError(null);
     try {
-      // Save first (silently: the "restart to apply" alert would be
-      // stale the moment the restart below lands), then restart
-      // through the same stop/start pair the app-split modal uses,
-      // with the active strategy, not the merely selected one.
-      await onModeChange(mode, { silent: true });
-      await invoke("stop_supervisor");
-      await invoke("start_supervisor", {
-        strategyId: activeStrategyId ?? null,
-        customArgs: null,
-      });
-      setPendingMode(null);
-    } catch (err: any) {
-      setModeError(typeof err === "string" ? err : JSON.stringify(err));
+      // Even a previously saved mode can still be waiting for a restart.
+      if (action === 'select' && isRunning && appliedMode && mode !== appliedMode && !activeCustomArgs) {
+        const run = await liveStatus();
+        if (!runningPreset(run) || run.pid !== activePid || run.active_strategy !== activeStrategyId) {
+          throw new Error('ENGINE_CHANGED');
+        }
+        setPending({ mode, run });
+      } else if (action === 'restart' || mode !== currentMode) {
+        await onModeChange(mode, action === 'restart' ? confirmed?.run : undefined);
+      }
+    } catch (err) {
+      setModeError(profileCheckError(err, t));
     } finally {
       setIsApplyingMode(false);
     }
-  };
-
-  const handleModeSaveOnly = () => {
-    if (!pendingMode) return;
-    const mode = pendingMode;
-    setPendingMode(null);
-    void onModeChange(mode);
   };
 
   return (
     <div className="space-y-3">
       <SplitTunnelBar
         currentMode={currentMode}
-        onModeChange={handleModeCardClick}
+        onModeChange={mode => void change(mode, 'select')}
+        activeStrategyName={activeStrategyName}
         isRunning={isRunning}
         appliedMode={appliedMode}
-        disabled={disabled || isProbeCycleRunning() || isAutoTuneModalOpen()}
+        disabled={busy}
       />
-      {pendingMode && (
+      {confirmed && (
         <div className="rounded-panel border border-amber-500/30 bg-amber-500/10 px-3 py-3">
           <p className="text-xs font-semibold text-amber-300">
-            {t.appSplit.confirmRestartTitle}
+            {t.appSplit.confirmRestartTitle} · {confirmed.mode === 'game_mode' ? t.splitTunnel.badgeGame : confirmed.mode === 'strict' ? t.splitTunnel.badgeStrict : t.splitTunnel.badgeFull}
           </p>
           <p className="mt-1 text-[11px] leading-relaxed text-amber-300/90">
             {t.appSplit.restartWarning}
           </p>
-          <div className="mt-3 flex gap-2">
+          <div className="mt-3 flex flex-wrap gap-2">
             <button
-              onClick={handleModeRestart}
-              disabled={isApplyingMode}
+              onClick={() => void change(confirmed.mode, 'restart')}
+              disabled={busy}
               className="flex items-center gap-1.5 rounded-control px-3 py-1.5 text-xs font-semibold bg-accent-fill text-accent-contrast hover:opacity-90 transition-all cursor-pointer disabled:opacity-50"
             >
-              {isApplyingMode && (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              )}
               <span>{t.appSplit.restartNow}</span>
             </button>
-            <button
-              onClick={handleModeSaveOnly}
-              disabled={isApplyingMode}
+            {confirmed.mode !== currentMode && <button
+              onClick={() => void change(confirmed.mode, 'save')}
+              disabled={busy}
               className="rounded-control px-3 py-1.5 text-xs font-medium text-ink4 hover:text-ink hover:bg-hovert border border-line transition-all cursor-pointer disabled:opacity-50"
             >
               {t.appSplit.saveOnly}
-            </button>
+            </button>}
             <button
-              onClick={() => setPendingMode(null)}
+              onClick={() => setPending(null)}
               disabled={isApplyingMode}
               className="rounded-control px-3 py-1.5 text-xs font-medium text-ink4 hover:text-ink hover:bg-hovert border border-line transition-all cursor-pointer disabled:opacity-50"
             >
               {t.appSplit.cancel}
             </button>
           </div>
-          {modeError && (
-            <p className="mt-2 text-[11px] text-rose-400">{modeError}</p>
-          )}
         </div>
       )}
+      {isApplyingMode && <Loader2 className="h-4 w-4 animate-spin text-accent" />}
+      {modeError && <p role="alert" className="text-xs text-rose-400">{modeError}</p>}
     </div>
   );
 };

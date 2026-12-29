@@ -25,9 +25,11 @@ import {
 } from "lucide-react";
 import { AssetCheckResult, DnsStatus, SpeedtestResult, SmartHostsStatus, YoutubeCheckResult } from "../../types";
 import { useI18n } from "../../i18n";
-import { formatErrorMessage } from '../../utils/error';
+import { formatErrorMessage, profileCheckError } from '../../utils/error';
+import { withVideoCheck } from '../../utils/watchdog';
 import { DnsSplitModal } from "../DnsSplitModal";
 import { ResolverCheck } from '../ResolverCheck';
+import { VideoEvidence } from '../VideoEvidence';
 
 interface DnsSpeedViewProps {
   /** Redesign stage 4: "simple" renders compact cards for the unified
@@ -200,6 +202,19 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
   const [ytResult, setYtResult] = useState<YoutubeCheckResult | null>(null);
   const [ytError, setYtError] = useState<string | null>(null);
 
+  const ytChecked = ytResult?.nodes.filter(n => n.verdict !== 'unknown').length ?? 0;
+  const ytRefused = ytResult?.nodes.filter(n => n.link_refused).length ?? 0;
+  const ytNotice = ytResult && (
+    <>
+      {ytResult.outcome === 'unknown' && <p>{ytRefused && ytRefused === ytResult.nodes.length
+        ? t.youtubeThrottle.refusedText : t.youtubeThrottle.unknownText}</p>}
+      {ytRefused > 0 && ytRefused < ytResult.nodes.length && <p>{t.youtubeThrottle.refusedPartial}</p>}
+      {ytResult.outcome === 'unreachable' && <p>{t.youtubeThrottle.unreachableText}</p>}
+      {ytResult.outcome === 'fast' && <p>{t.youtubeThrottle.checkedLabel} {ytChecked}. {t.youtubeThrottle.fastText}</p>}
+      {ytResult.read_only && ytChecked > 0 && <p className="text-amber-300">{t.youtubeThrottle.readOnly}</p>}
+    </>
+  );
+
   // Unreachable nodes this check recorded as throttled: the backend
   // records them only when the same check found a fast node (see
   // merge_measurements in youtube_probe.rs). Whether the records are
@@ -234,14 +249,15 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
 
   const handleRunYtCheck = async () => {
     setYtBusy(true);
+    setYtResult(null);
     setYtError(null);
     try {
-      const res = await invoke<YoutubeCheckResult>("run_youtube_throttle_check");
+      const res = await withVideoCheck(() => invoke<YoutubeCheckResult>("run_youtube_throttle_check"));
       setYtResult(res);
       // The apply inside the check may have moved the lane counters.
       await loadSmartHosts();
     } catch (err: any) {
-      setYtError(formatErrorMessage(err));
+      setYtError(profileCheckError(err, t));
     } finally {
       setYtBusy(false);
     }
@@ -393,11 +409,10 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
     setSpeedResult(null);
 
     try {
-      const res = await invoke<SpeedtestResult>("benchmark_youtube_speed");
+      const res = await withVideoCheck(() => invoke<SpeedtestResult>("benchmark_youtube_speed"));
       setSpeedResult(res);
     } catch (err: any) {
-      console.error("YouTube speedtest failed:", err);
-      setSpeedError(formatErrorMessage(err));
+      setSpeedError(profileCheckError(err, t));
     } finally {
       setIsSpeedRunning(false);
     }
@@ -432,10 +447,8 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
     };
   };
 
-  const speedValue = speedResult
-    ? (speedResult.speed_mbps ?? speedResult.mbps ?? 0)
-    : 0;
-  const currentTier = speedResult ? getTierBadge(speedValue) : null;
+  const speedValue = speedResult?.speed_mbps;
+  const currentTier = speedValue != null && speedValue >= 2 ? getTierBadge(speedValue) : null;
 
   // Redesign stage 4, simple view: four compact cards that slot into
   // the unified tab grid (DnsView). The wrapper is display:contents,
@@ -725,7 +738,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
             <button
               type="button"
               onClick={handleRunYtCheck}
-              disabled={ytBusy || hostsBusy}
+              disabled={ytBusy || hostsBusy || isSpeedRunning}
               className="flex items-center gap-1.5 rounded-control px-3 py-1.5 text-xs font-semibold bg-hovert hover:bg-accent-fill hover:text-accent-contrast text-ink3 border border-line transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
             >
               {ytBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
@@ -743,16 +756,10 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
 
           {ytResult && !ytBusy && (
             <div className="space-y-1.5 text-[11px] text-ink3 leading-relaxed">
-              {ytResult.outcome === "unknown" && <p>{t.youtubeThrottle.unknownText}</p>}
-              {ytResult.outcome === "unreachable" && <p>{t.youtubeThrottle.unreachableText}</p>}
-              {ytResult.outcome === "fast" && (
-                <p>
-                  {t.youtubeThrottle.checkedLabel} {ytResult.nodes.length}. {t.youtubeThrottle.fastText}
-                </p>
-              )}
+              {ytNotice}
               {ytResult.outcome === "throttled" && (
                 <p>
-                  {t.youtubeThrottle.checkedLabel} {ytResult.nodes.length}, {t.youtubeThrottle.throttledLabel}{" "}
+                  {t.youtubeThrottle.checkedLabel} {ytChecked}, {t.youtubeThrottle.throttledLabel}{" "}
                   {ytResult.nodes.filter((n) => n.verdict === "throttled").length}
                   {ytRecordedUnreachable.length > 0 && (
                     <>
@@ -762,7 +769,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
                   . {t.youtubeThrottle.throttledText}
                   {ytResult.applied
                     ? ` ${t.youtubeThrottle.appliedNote}`
-                    : ytResult.lane_enabled
+                    : ytResult.lane_enabled || ytResult.read_only || ytResult.apply_error
                       ? ""
                       : ` ${t.youtubeThrottle.laneOffNote}`}
                 </p>
@@ -770,11 +777,11 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
               {ytResult.outcome === "mixed" && (
                 <>
                   <p>
-                    {t.youtubeThrottle.checkedLabel} {ytResult.nodes.length}, {t.youtubeThrottle.unreachableLabel}{" "}
+                    {t.youtubeThrottle.checkedLabel} {ytChecked}, {t.youtubeThrottle.unreachableLabel}{" "}
                     {ytRecordedUnreachable.length}. {t.youtubeThrottle.mixedText}
                     {ytResult.applied
                       ? ` ${t.youtubeThrottle.appliedNote}`
-                      : ytResult.lane_enabled
+                      : ytResult.lane_enabled || ytResult.read_only || ytResult.apply_error
                         ? ""
                         : ` ${t.youtubeThrottle.laneOffNote}`}
                   </p>
@@ -883,6 +890,8 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
             </div>
             <h3 className="text-xs font-semibold text-ink">{t.speedtest.title}</h3>
           </div>
+          <p className="text-[11px] text-ink3">{t.speedtest.subtitle}</p>
+          {speedResult && <VideoEvidence sample={speedResult}/>}
 
           {speedError && (
             <div className="flex items-start gap-2.5 rounded-panel border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
@@ -898,7 +907,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
                   <Loader2 className="h-4 w-4 animate-spin text-red-400 shrink-0" />
                   <span>{t.speedtest.measuringNote}</span>
                 </div>
-              ) : speedResult ? (
+              ) : speedValue != null ? (
                 <div className="flex items-baseline gap-2 flex-wrap">
                   <span className="text-2xl font-extrabold tracking-tight text-ink font-mono">
                     {speedValue.toFixed(1)}
@@ -919,7 +928,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
             <button
               type="button"
               onClick={handleStartSpeedtest}
-              disabled={isSpeedRunning}
+              disabled={isSpeedRunning || ytBusy}
               className="flex items-center gap-2 rounded-panel bg-danger-fill hover:bg-danger-fill-hover px-4 py-2 text-xs font-semibold text-white shadow-sm transition-all active:scale-[0.98] cursor-pointer disabled:opacity-50 shrink-0"
             >
               {isSpeedRunning ? (
@@ -1420,7 +1429,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
             <button
               type="button"
               onClick={handleRunYtCheck}
-              disabled={ytBusy || hostsBusy}
+              disabled={ytBusy || hostsBusy || isSpeedRunning}
               className="flex items-center gap-1.5 rounded-control px-3 py-1.5 text-xs font-semibold bg-hovert hover:bg-accent-fill hover:text-accent-contrast text-ink3 border border-line transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
             >
               {ytBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
@@ -1438,17 +1447,11 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
 
           {ytResult && !ytBusy && (
             <div className="space-y-1.5 text-[11px] text-ink3 leading-relaxed">
-              {ytResult.outcome === "unknown" && <p>{t.youtubeThrottle.unknownText}</p>}
-              {ytResult.outcome === "unreachable" && <p>{t.youtubeThrottle.unreachableText}</p>}
-              {ytResult.outcome === "fast" && (
-                <p>
-                  {t.youtubeThrottle.checkedLabel} {ytResult.nodes.length}. {t.youtubeThrottle.fastText}
-                </p>
-              )}
+              {ytNotice}
               {ytResult.outcome === "throttled" && (
                 <>
                   <p>
-                    {t.youtubeThrottle.checkedLabel} {ytResult.nodes.length}, {t.youtubeThrottle.throttledLabel}{" "}
+                    {t.youtubeThrottle.checkedLabel} {ytChecked}, {t.youtubeThrottle.throttledLabel}{" "}
                     {ytResult.nodes.filter((n) => n.verdict === "throttled").length}
                     {ytRecordedUnreachable.length > 0 && (
                       <>
@@ -1458,7 +1461,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
                     . {t.youtubeThrottle.throttledText}
                     {ytResult.applied
                       ? ` ${t.youtubeThrottle.appliedNote}`
-                      : ytResult.lane_enabled
+                      : ytResult.lane_enabled || ytResult.read_only || ytResult.apply_error
                         ? ""
                         : ` ${t.youtubeThrottle.laneOffNote}`}
                   </p>
@@ -1481,11 +1484,11 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
               {ytResult.outcome === "mixed" && (
                 <>
                   <p>
-                    {t.youtubeThrottle.checkedLabel} {ytResult.nodes.length}, {t.youtubeThrottle.unreachableLabel}{" "}
+                    {t.youtubeThrottle.checkedLabel} {ytChecked}, {t.youtubeThrottle.unreachableLabel}{" "}
                     {ytRecordedUnreachable.length}. {t.youtubeThrottle.mixedText}
                     {ytResult.applied
                       ? ` ${t.youtubeThrottle.appliedNote}`
-                      : ytResult.lane_enabled
+                      : ytResult.lane_enabled || ytResult.read_only || ytResult.apply_error
                         ? ""
                         : ` ${t.youtubeThrottle.laneOffNote}`}
                   </p>
@@ -1602,7 +1605,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
         <p className="text-[10px] text-ink5 leading-relaxed">{t.youtubeAssets.dohNote}</p>
       </div>
 
-      {/* YouTube 4K Stream Speedtest Section */}
+      {/* YouTube video CDN sample */}
       <div id="expert-speed" tabIndex={-1} className="t-card p-5 space-y-4 stagger-item" style={{ "--stagger-i": 1 } as React.CSSProperties}>
         <div className="flex items-center justify-between border-b border-line pb-3">
           <div className="flex items-center gap-3">
@@ -1643,7 +1646,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
                   <div className="h-full w-full bg-red-500/70 animate-pulse rounded-full" />
                 </div>
               </div>
-            ) : speedResult ? (
+            ) : speedValue != null ? (
               <div className="flex flex-col items-center">
                 <div className="flex items-baseline gap-1.5">
                   <span className="text-4xl font-extrabold tracking-tight text-ink font-mono">
@@ -1665,7 +1668,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
               <div className="flex flex-col items-center text-center py-2 space-y-1">
                 <span className="text-2xl font-bold font-mono text-ink5">—</span>
                 <span className="text-xs text-ink4">
-                  {t.speedtest.pressToStart}
+                  {!speedResult && t.speedtest.pressToStart}
                 </span>
               </div>
             )}
@@ -1675,7 +1678,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
           <button
             type="button"
             onClick={handleStartSpeedtest}
-            disabled={isSpeedRunning}
+            disabled={isSpeedRunning || ytBusy}
             className="flex items-center gap-2 rounded-panel bg-danger-fill hover:bg-danger-fill-hover px-6 py-2.5 text-xs font-semibold text-white shadow-sm transition-all active:scale-[0.98] cursor-pointer disabled:opacity-50"
           >
             {isSpeedRunning ? (
@@ -1695,12 +1698,14 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
         {/* Speedtest Metrics Cards */}
         {speedResult && (
           <div className="space-y-2 rounded-panel border border-line bg-cardin p-3.5">
+            <VideoEvidence sample={speedResult}/>
+            {speedValue != null && (
             <div className="grid grid-cols-2 gap-3 text-xs">
               <div className="flex items-center gap-2">
                 <Timer className="h-4 w-4 text-ink5" />
                 <span className="text-ink4">{t.speedtest.resultDuration}</span>
                 <span className="font-mono font-semibold text-ink2">
-                  {((speedResult.duration_ms ?? speedResult.download_time_ms ?? 0) / 1000).toFixed(2)} {t.speedtest.secShort}
+                  {(speedResult.duration_ms / 1000).toFixed(2)} {t.speedtest.secShort}
                 </span>
               </div>
               <div className="flex items-center gap-2">
@@ -1710,7 +1715,7 @@ export const DnsSpeedView: React.FC<DnsSpeedViewProps> = React.memo(
                   {(speedResult.bytes_downloaded / (1024 * 1024)).toFixed(1)} {t.speedtest.mbShort}
                 </span>
               </div>
-            </div>
+            </div>)}
             {currentTier && (
               <div className="pt-2 border-t border-line text-[11px] text-ink4 flex items-center gap-1.5">
                 <ShieldCheck className="h-3.5 w-3.5 text-emerald-400 shrink-0" />

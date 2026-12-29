@@ -2,6 +2,7 @@ mod commands;
 mod dns_check;
 mod network;
 mod gui_instance;
+mod tray_control;
 mod warp;
 mod engine;
 mod svc_client;
@@ -23,9 +24,25 @@ use crate::platform::privileges::{ensure_elevated, is_elevated};
 /// tauri.conf.json value (the window is built in code now, issue #8).
 const ADDITIONAL_BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required";
 
+fn browser_args(software: bool) -> String {
+    if software {
+        format!("{ADDITIONAL_BROWSER_ARGS} --disable-gpu")
+    } else {
+        ADDITIONAL_BROWSER_ARGS.to_owned()
+    }
+}
+
+#[test]
+fn software_rendering_only_changes_the_explicit_opt_in() {
+    assert_eq!(browser_args(false), ADDITIONAL_BROWSER_ARGS);
+    assert_eq!(browser_args(true).strip_suffix(" --disable-gpu"), Some(ADDITIONAL_BROWSER_ARGS));
+    #[cfg(windows)]
+    assert!(!crate::platform::settings::AppSettings::default().software_rendering);
+}
+
 #[tokio::main]
 async fn main() {
-    // Update helper mode: the staged binary performs the install swap
+    // Update helper mode: a temporary copy performs the install swap
     // after the GUI that handed off has exited (see
     // platform::windows::updater::run_update_helper). Must run before
     // any UI, WebView2 or elevation work — the helper just moves files
@@ -119,6 +136,11 @@ async fn main() {
             // interactive session user when the process token belongs
             // to another account (run-as-admin, issue #8). The values
             // below mirror the old tauri.conf.json window one-to-one.
+            #[cfg(windows)]
+            let software = crate::platform::settings::settings_snapshot().software_rendering;
+            #[cfg(not(windows))]
+            let software = false;
+            let args = browser_args(software);
             let window_builder = tauri::WebviewWindowBuilder::new(
                 app,
                 "main",
@@ -131,7 +153,11 @@ async fn main() {
             .resizable(true)
             .center()
             .decorations(false)
-            .additional_browser_args(ADDITIONAL_BROWSER_ARGS);
+            .additional_browser_args(&args);
+            #[cfg(windows)]
+            let window_builder = window_builder.initialization_script(format!(
+                "window.__Z2_SOFTWARE_RENDERING__ = {software};"
+            ));
             #[cfg(windows)]
             let window_builder =
                 match crate::platform::webview_data_dir::session_user_data_dir() {
@@ -267,6 +293,15 @@ async fn main() {
                     // Local, or errored.
                     crate::commands::restore_classifier_session_at_startup(backend, restored)
                         .await;
+                    // Never hold the gate while waiting for the update helper:
+                    // manual actions during startup must take precedence.
+                    drop(_start_guard);
+                    #[cfg(windows)]
+                    if let Some(profile) = crate::platform::updater::resume_profile().await {
+                        if let Err(e) = commands::start_if_idle(&handle_clone, Some(profile)).await {
+                            eprintln!("Cannot restore the pre-update profile: {e}");
+                        }
+                    }
                 });
             }
             let sink: Arc<dyn crate::engine::EventSink> =
@@ -320,16 +355,14 @@ async fn main() {
 
             // Build System Tray Menu
             let toggle_item = MenuItem::with_id(app, "toggle", "Открыть окно zapret2", true, None::<&str>)?;
-            let start_item = MenuItem::with_id(app, "start", "Включить обход", true, None::<&str>)?;
-            let stop_item = MenuItem::with_id(app, "stop", "Выключить обход", true, None::<&str>)?;
+            let engine_item = MenuItem::with_id(app, "engine", "Проверяю состояние…", false, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Выход из программы", true, None::<&str>)?;
 
             let tray_menu = Menu::with_items(
                 app,
                 &[
                     &toggle_item,
-                    &start_item,
-                    &stop_item,
+                    &engine_item,
                     &quit_item,
                 ],
             )?;
@@ -339,6 +372,8 @@ async fn main() {
                 None => tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png")).expect("Failed to load embedded tray icon"),
             };
 
+            let control = tray_control::Control::install(app.handle().clone(), engine_item);
+            let on_open = control.clone();
             let _tray = TrayIconBuilder::new()
                 .menu(&tray_menu)
                 .icon(icon)
@@ -351,18 +386,7 @@ async fn main() {
                                 gui_instance::toggle(&window);
                             }
                         }
-                        "start" => {
-                            let h = app_h.clone();
-                            tokio::spawn(async move {
-                                let _ = commands::start_supervisor(None, None, None, h.state(), h.clone()).await;
-                            });
-                        }
-                        "stop" => {
-                            let h = app_h.clone();
-                            tokio::spawn(async move {
-                                let _ = commands::stop_supervisor(h.state(), None).await;
-                            });
-                        }
+                        "engine" => control.click(),
                         "quit" => {
                             let h = app_h.clone();
                             tokio::spawn(async move {
@@ -387,8 +411,9 @@ async fn main() {
                         _ => {}
                     }
                 })
-                .on_tray_icon_event(|tray, event| {
+                .on_tray_icon_event(move |tray, event| {
                     match event {
+                        TrayIconEvent::Click { button: MouseButton::Right, button_state: MouseButtonState::Down, .. } => on_open.refresh(),
                         TrayIconEvent::Click {
                             button: MouseButton::Left,
                             button_state: MouseButtonState::Up,
@@ -454,6 +479,7 @@ async fn main() {
             commands::get_app_settings,
             commands::save_app_settings,
             commands::set_notifications_enabled,
+            commands::set_software_rendering,
             commands::set_watchdog_enabled,
             commands::set_auto_hostlist_enabled,
             commands::set_engine_debug,

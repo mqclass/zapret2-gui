@@ -52,4 +52,81 @@ assert.deepEqual(Array.from(api.preferCandidate(['orbit', 'a', 'b'], perService,
 assert.deepEqual(Array.from(api.preferCandidate(['orbit', 'a', 'b'], perService, 'discord')), ['b', 'orbit', 'a']);
 assert.deepEqual(Array.from(api.preferCandidate(['orbit', 'a', 'b'], perService, 'all')), ['orbit', 'a', 'b']);
 assert.deepEqual(Array.from(api.preferCandidate(['a', 'orbit', 'b'], updated, 'discord')), ['orbit', 'a', 'b'], 'legacy full successes work for each goal');
-console.log('PASS network store: concurrent reads, save races, late responses, failure/retry and candidate order');
+
+// Run the actual watchdog hook against a fake timer and a changing route.
+// No Tauri, OS networking, actual timers or engine operations are involved.
+const hook = ts.transpileModule(readFileSync(new URL('../src/utils/useWatchdog.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText;
+async function watchdog(routes, rateLimited = false) {
+  const events = [];
+  const run = { state: 'running', active_strategy: 'a', pid: 1, engine_revision: 1 };
+  const exports = {};
+  let timer;
+  const no = () => false;
+  const imports = {
+    react: { useEffect: callback => callback(), useRef: current => ({ current }) },
+    '../i18n': { useI18n: () => ({ t: {} }) },
+    '../components/DiagnosticsCard': { AUTO_TUNE_CANDIDATES: ['a', 'b'] },
+    './notify': { notifyUser: no }, './error': { formatErrorMessage: String },
+    './network': { readNetwork: async () => {
+      const tunnel_route = routes.shift();
+      assert.equal(typeof tunnel_route, 'boolean');
+      return { ...original, tunnel_route };
+    } },
+    '@tauri-apps/api/core': { invoke: async command => {
+      events.push(command);
+      return { youtube: { status: 'blocked', http_status: rateLimited ? 429 : null }, discord: { status: 'operational' } };
+    } },
+    './watchdog': {
+      isAutoTuneModalOpen: no, isComparisonOpen: no, isClassifierModalOpen: no, isProbeCycleRunning: no,
+      runningPreset: () => true, sameRun: () => true, liveStatus: async () => run, degradedServices: () => ['youtube'],
+      runHeadlessAutoTune: async () => {
+        events.push('tune');
+        return { results: [{ strategy_id: 'b' }], restore: { state: 'restored', run } };
+      },
+      pickWinner: rows => rows[0], ytDiscScore: () => 2, probeYtDiscScore: () => 4,
+    },
+  };
+  vm.runInNewContext(hook, { exports, require: name => imports[name], window: { setInterval: callback => { timer = callback; } },
+    console: { warn: () => events.push('error'), error: () => events.push('error') } });
+  exports.useWatchdog({ enabled: true, intervalMinutes: 15, networkId: 'home', strategies: [], onApplyStrategy: async () => events.push('apply') });
+  await new Promise(resolve => setImmediate(resolve));
+  timer();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(routes.length, 0);
+  return events;
+}
+assert.deepEqual(await watchdog([true, true]), []);
+assert.deepEqual(await watchdog([false, false], true), ['refresh_probes', 'refresh_probes']);
+assert.deepEqual(await watchdog([false, false, true]), ['refresh_probes', 'refresh_probes']);
+assert.deepEqual(await watchdog([false, false, false, true]), ['refresh_probes', 'refresh_probes', 'tune']);
+assert.deepEqual(await watchdog([false, false, false, false]), ['refresh_probes', 'refresh_probes', 'tune', 'apply']);
+
+// Exercise the card without starting warp-cli. Only a disconnected client
+// with a clear route check may offer Connect; a pending action is read-only.
+const card = ts.transpileModule(readFileSync(new URL('../src/components/WarpCard.tsx', import.meta.url), 'utf8'), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+}).outputText;
+function warpButtons(status) {
+  const exports = {};
+  const buttonTexts = [];
+  const jsx = (type, props) => {
+    if (type === 'button') buttonTexts.push(...[props.children].flat().filter(child => typeof child === 'string'));
+    return null;
+  };
+  const imports = {
+    'react/jsx-runtime': { jsx, jsxs: jsx },
+    react: { useState: value => [value === 'unknown' ? status : value], useEffect() {}, useRef: current => ({ current }) },
+    '../i18n': { useI18n: () => ({ t: { appSplit: {}, warp: { connect: 'connect', disconnect: 'disconnect', install: 'install' } } }) },
+    '../utils/network': { useNetwork: () => ({ tunnel_route: status === 'conflict' }) },
+  };
+  vm.runInNewContext(card, { exports, require: name => imports[name] ?? {} });
+  exports.WarpCard();
+  return buttonTexts;
+}
+for (const status of ['unknown', 'conflict', 'unchecked', 'pending']) assert.deepEqual(warpButtons(status), []);
+for (const status of ['connected', 'dnsonly', 'unverified']) assert.deepEqual(warpButtons(status), ['disconnect']);
+assert.deepEqual(warpButtons('disconnected'), ['connect']);
+assert.deepEqual(warpButtons('missing'), ['install']);
+console.log('PASS network store, candidate order, VPN changes during watchdog checks and WARP controls');

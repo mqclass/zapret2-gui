@@ -6,8 +6,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/mqclass/zapret2-gui/releases/latest"><img src="https://img.shields.io/github/v/release/mqclass/zapret2-gui?style=flat-square&label=Windows%20x64&color=EA580C" alt="Stable Windows x64 release" /></a>
-  <a href="https://github.com/mqclass/zapret2-gui/releases"><img src="https://img.shields.io/github/downloads/mqclass/zapret2-gui/total?style=flat-square&label=Downloads&color=475569" alt="GitHub downloads" /></a>
+  <a href="https://github.com/mqclass/zapret2-gui/releases/latest"><img src="https://raw.githubusercontent.com/mqclass/zapret2-gui/readme-stats/windows.svg" alt="Stable Windows x64 release" /></a>
+  <a href="https://github.com/mqclass/zapret2-gui/releases"><img src="https://raw.githubusercontent.com/mqclass/zapret2-gui/readme-stats/downloads-en.svg" alt="Windows downloads" title="All Windows installer and ZIP downloads from GitHub, including updates and repeat downloads" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-475569?style=flat-square" alt="MIT license" /></a>
 </p>
 
@@ -15,6 +15,8 @@
   <strong><a href="https://github.com/mqclass/zapret2-gui/releases/latest">Download for Windows</a></strong> ·
   <a href="#first-launch">First launch</a> ·
   <a href="https://t.me/zapret2_gui">Telegram</a> ·
+  <a href="labs/README.md">nezapretka Labs (RU)</a> ·
+  <a href="https://github.com/mqclass/zapret2-gui/blob/main/SUPPORT.md">Support</a> ·
   <a href="README.md">Русский</a>
 </p>
 
@@ -124,6 +126,8 @@ Windows is the primary platform. Linux and macOS builds currently support a smal
 
 **Linux** is in development. The `dev` branch includes a GUI and service using `nfqws2` and `nftables`. Changing system DNS and applying split DNS are currently unavailable. There is no stable Linux package yet.
 
+**Android 8.0+**: a [diagnostics alpha](android/README.md) is in development. It compares service reachability across connections. This alpha does not include the zapret2 engine or a VPN.
+
 **macOS 12+** has a separate interface with three `tpws` profiles and a domain list editor. It handles IPv4 TCP on ports 80 and 443. UDP, QUIC, Lua and per-app routing are unavailable.
 
 <details>
@@ -177,7 +181,9 @@ For a clean build, the [setup script](https://github.com/mqclass/zapret2-gui/blo
 
 I maintain zapret2-gui on my own, in my free time. Reports comparing two versions on the same network are particularly useful. [Report a bug](https://github.com/mqclass/zapret2-gui/issues/new/choose) · [Suggest an idea](https://github.com/mqclass/zapret2-gui/discussions/categories/ideas)
 
-All features are free and will stay free. [Voluntary contributions](SUPPORT.md) help pay for testing, servers and development.
+All features are free and will stay free. You can [contribute in rubles via CloudTips](https://pay.cloudtips.ru/p/b567c604) (SBP, T-Pay or bank card) to help cover development and server costs. [Other ways to help](SUPPORT.md) include crypto and non-financial contributions.
+
+> **xRocket addresses have changed.** Use the [current addresses](https://github.com/mqclass/zapret2-gui/blob/main/SUPPORT.md) for TRON, Ethereum and Solana. The addresses and QR codes for these networks in version 1.7.0 are outdated.
 
 Thanks to [bol-van](https://github.com/bol-van/zapret2) for the engine, [Flowseal](https://github.com/Flowseal/zapret-discord-youtube) and [kinlay0](https://github.com/kinlay0/zapret2-discord-youtube-strats) for strategies and lists, [valnesfjord](https://github.com/valnesfjord/tg-ws-proxy-rs) for the Telegram bridge and [medvedeff-true](https://github.com/medvedeff-true/Zapret-Gui) for UI ideas.
 

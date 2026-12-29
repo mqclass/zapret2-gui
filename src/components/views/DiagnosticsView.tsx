@@ -2,7 +2,7 @@ import React, { useCallback, useState } from "react";
 import { DiagnosticsCard } from "../DiagnosticsCard";
 import { NetworkDoctorModal } from "../NetworkDoctorModal";
 import { ClassifierModal, ClassifierTargetRequest } from "../ClassifierModal";
-import { DiagnosticsReport, ProbeStatus } from "../../types";
+import { DiagnosticsReport, ProbeStatus, StartStrategy } from "../../types";
 import { NavTab } from "../Sidebar";
 import { Wrench, HelpCircle } from "lucide-react";
 import { useI18n } from "../../i18n";
@@ -13,11 +13,9 @@ interface DiagnosticsViewProps {
   diagnostics: DiagnosticsReport;
   onRefreshProbes: () => void;
   isRefreshingProbes: boolean;
-  onSelectAndStartStrategy: (id: string) => void;
+  onSelectAndStartStrategy: StartStrategy;
   onNavigateTab: (tab: NavTab) => void;
-  /** Redesign stage 5: "simple" renders the compact doctor row, the
-   * classifier card without the custom-domain form, and the compact
-   * probe cards. The modals (doctor, classifier) are the same. */
+  /** The simple layout collapses custom checks until requested. */
   variant?: "full" | "simple";
 }
 
@@ -149,9 +147,9 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(
             })}
           </div>
 
-          {/* Custom-domain check is an expert action: typing a domain
-              by hand. The simple view keeps the five target buttons. */}
-          {variant === "full" && (
+          <details className="mt-3 text-[11px] text-ink3" open={variant === 'full' || undefined}>
+            <summary className="cursor-pointer font-semibold">{t.classifier.checkHost}</summary>
+            <p className="mt-2 leading-relaxed">{t.classifier.videoHostHint}</p>
             <form
               className="mt-3 flex items-center gap-2"
               onSubmit={(e) => {
@@ -174,7 +172,20 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(
               <input
                 ref={customInput}
                 type="text"
+                aria-label={t.classifier.customPlaceholder}
+                autoComplete="off"
+                spellCheck={false}
                 value={customDomain}
+                onPaste={(e) => {
+                  // Remove the signature before rendering a pasted Network URL.
+                  const input = e.clipboardData.getData('text').trim();
+                  if (!/[/?#@]/.test(input)) return;
+                  const origin = classifierOrigin(input);
+                  if (!origin) return;
+                  e.preventDefault();
+                  e.currentTarget.setCustomValidity('');
+                  setCustomDomain(origin.target);
+                }}
                 onChange={(e) => {
                   e.currentTarget.setCustomValidity("");
                   setCustomDomain(e.target.value);
@@ -189,7 +200,7 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(
                 {t.classifier.customBtn}
               </button>
             </form>
-          )}
+          </details>
 
           {classifierBusyNote && (
             <p className="mt-2 text-[11px] text-amber-300">{t.classifier.busyNote}</p>

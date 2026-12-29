@@ -511,6 +511,7 @@ engineDebug,
                 {t.settingsTab.watchdogShort}
               </p>
               {watchdogOn && network?.economy && <p className="text-[11px] text-accent">{t.network.watchdogPaused}</p>}
+              {watchdogOn && network?.tunnel_route && <p className="text-[11px] text-amber-400">{t.network.tunnelPaused}</p>}
 
               {/* Label above the chips: label + 4 chips on one line
                   wrapped "60 мин" onto a second row. */}
@@ -907,6 +908,7 @@ engineDebug,
                   {t.settingsTab.watchdogDesc}
                 </p>
                 {watchdogOn && network?.economy && <p className="text-[11px] text-accent">{t.network.watchdogPaused}</p>}
+                {watchdogOn && network?.tunnel_route && <p className="text-[11px] text-amber-400">{t.network.tunnelPaused}</p>}
                 <label className="flex items-center gap-2 pt-1 text-[11px] text-ink4">
                   <span>{t.settingsTab.watchdogIntervalLabel}</span>
                   <select
@@ -1043,6 +1045,7 @@ engineDebug,
                 <p className="text-[11px] text-ink4 max-w-lg leading-relaxed">
                   {t.settingsTab.quicTcpDesc}
                 </p>
+                {network?.tunnel_route && !isFlowsealActive && <p className="text-[11px] text-amber-300/90 max-w-lg leading-relaxed">{t.network.quicWarning}</p>}
                 {isFlowsealActive && (
                   <p className="text-[11px] text-amber-300/90 max-w-lg leading-relaxed">
                     {t.settingsTab.quicTcpFlowsealNote}

@@ -2,10 +2,9 @@ import React, { useContext, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { useI18n } from '../i18n';
 import type { EngineViewStatus, ProbeMetric } from '../types';
-import { AUTO_TUNE_CANDIDATES } from './AutoTuneModal';
+import { PUBLIC_PRESETS } from './AutoTuneModal';
 
 export const FeedbackEngine = React.createContext<EngineViewStatus | null>(null);
-const publicPresets = new Set([...AUTO_TUNE_CANDIDATES, 'flowseal-simple-fake', 'antidpi', 'sites-light']);
 const outcomes = ['unchecked', 'passed', 'partial', 'failed'] as const;
 
 interface FeedbackProps {
@@ -34,7 +33,7 @@ function FeedbackDraft({ service, scope, metric, stateLabel, engine, refreshing 
   // Only include known built-in IDs and numeric readings. Probe messages, IPs,
   // user-defined profile names and launch arguments stay out of the clipboard.
   const id = engine.active_strategy;
-  const preset = engine.active_custom_args || (id && !publicPresets.has(id)) ? t.strategies.goalCustom : id;
+  const preset = engine.active_custom_args || (id && !PUBLIC_PRESETS.has(id)) ? t.strategies.goalCustom : id;
   const context = engine.state === 'running' ? [t.dashboard.active, preset].filter(Boolean).join(' · ')
     : engine.state === 'error' ? t.status.error : t.dashboard.stopped;
   const readings = [stateLabel];

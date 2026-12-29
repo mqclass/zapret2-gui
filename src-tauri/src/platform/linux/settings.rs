@@ -219,6 +219,9 @@ pub struct AppSettings {
     /// escalation to a better one on confirmed degradation.
     #[serde(default = "default_true")]
     pub watchdog_enabled: bool,
+    /// Retained when importing a Windows profile. Only WebView2 uses this option.
+    #[serde(default)]
+    pub software_rendering: bool,
     /// Watchdog check interval in minutes.
     #[serde(default = "default_watchdog_interval")]
     pub watchdog_interval_minutes: u64,
@@ -318,6 +321,7 @@ impl Default for AppSettings {
             youtube_asset_fixes: Vec::new(),
             youtube_asset_fixed_count: 0,
             watchdog_enabled: true,
+            software_rendering: false,
             watchdog_interval_minutes: 15,
             auto_hostlist_enabled: true,
             engine_debug: false,

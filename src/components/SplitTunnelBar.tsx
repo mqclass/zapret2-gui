@@ -7,6 +7,7 @@ interface SplitTunnelBarProps {
   currentMode: SplitTunnelMode;
   onModeChange: (mode: SplitTunnelMode) => void;
   isRunning: boolean;
+  activeStrategyName: string | null;
   /** Mode the running engine was launched with; null when the mode
    * does not apply to the active strategy (Ultimate, custom args)
    * or the backend did not report it. The restart hint is shown only
@@ -19,6 +20,7 @@ export const SplitTunnelBar: React.FC<SplitTunnelBarProps> = ({
   currentMode,
   onModeChange,
   isRunning,
+  activeStrategyName,
   appliedMode = null,
   disabled = false,
 }) => {
@@ -55,7 +57,7 @@ export const SplitTunnelBar: React.FC<SplitTunnelBarProps> = ({
 
   return (
     <div className="rounded-panel border border-line bg-cardin p-3 space-y-2.5">
-      <div className="flex items-center justify-between text-xs">
+      <div className="flex flex-wrap gap-2 items-center justify-between text-xs">
         <div className="flex items-center gap-2">
           <SlidersHorizontal className="h-3.5 w-3.5 text-accent" />
           <span className="font-semibold text-ink3">
@@ -69,6 +71,10 @@ export const SplitTunnelBar: React.FC<SplitTunnelBarProps> = ({
         )}
       </div>
 
+      <div role="status" className="space-y-1 text-xs text-ink3 break-words">
+        {isRunning && <p>{t.splitTunnel.applied}: <strong className="text-ink">{modes.find(m => m.id === appliedMode)?.label ?? '—'}</strong>{activeStrategyName && ` · ${activeStrategyName}`}</p>}
+        <p>{t.splitTunnel.saved}: <strong className="text-ink">{modes.find(m => m.id === currentMode)?.label}</strong></p>
+      </div>
       <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
         {modes.map((m) => {
           const isSelected = currentMode === m.id;
@@ -76,6 +82,7 @@ export const SplitTunnelBar: React.FC<SplitTunnelBarProps> = ({
             <button
               key={m.id}
               type="button"
+              aria-pressed={isSelected}
               onClick={() => onModeChange(m.id)}
               disabled={disabled}
               className={`flex flex-col text-left p-2.5 rounded-control border transition-all cursor-pointer ${

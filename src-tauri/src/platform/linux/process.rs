@@ -257,11 +257,11 @@ pub fn discover_strategies() -> Result<Vec<LuaStrategy>, ProcessError> {
 
     list.push(LuaStrategy {
         id: "flowseal-fake-tls-auto".into(),
-        name: "Flowseal FAKE TLS AUTO (Игровой)".into(),
+        name: "Flowseal FAKE TLS AUTO".into(),
         filename: "general (FAKE TLS AUTO).bat (winws)".into(),
         path: PathBuf::from("presets/flowseal-fake-tls-auto"),
         size_bytes: 4017,
-        description: "Discord Голос + Минимальный пинг в онлайн-играх".into(),
+        description: "Discord Voice · GAME MODE включается отдельно".into(),
         engine: "winws".into(),
         category: "flowseal".into(),
         custom_args: None,

@@ -9,6 +9,8 @@
     "build": "node scripts/check-ipc.mjs && tsc && vite build",
     "lint": "oxlint --deny correctness src",
     "test:autotune": "node scripts/check-autotune.mjs",
+    "test:engine-actions": "node scripts/check-engine-actions.mjs",
+    "test:update-window-types": "tsc -p tsconfig.update-lab.json",
     "test:network": "node scripts/check-network.mjs",
     "test:diagnosis-copy": "node scripts/check-diagnosis-copy.mjs",
     "preview": "vite preview",

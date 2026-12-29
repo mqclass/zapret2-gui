@@ -14,6 +14,7 @@ pub mod speedtest;
 pub mod supervisor;
 pub mod youtube_assets;
 pub mod youtube_probe;
+mod youtube_sources;
 pub mod tgproxy;
 pub mod transport;
 pub use events::{EventSink, NullSink, SinkSlot, TauriSink};
