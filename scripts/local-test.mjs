@@ -83,6 +83,7 @@ check('Lua syntax', () => node('scripts/check-lua.mjs'));
 check('Auto-tune and comparison', () => node('scripts/check-autotune.mjs').split(/\r?\n/).at(-1));
 check('Engine actions', () => node('scripts/check-engine-actions.mjs').split(/\r?\n/).at(-1));
 check('Network state', () => node('scripts/check-network.mjs'));
+check('Roblox diagnostics (offline)', () => node('scripts/check-roblox.mjs').split(/\r?\n/).at(-1));
 check('Diagnosis clipboard', () => node('scripts/check-diagnosis-copy.mjs'));
 if (!quick && process.platform === 'win32') {
   check('Portable packaging', () => run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass',

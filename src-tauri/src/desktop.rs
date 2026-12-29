@@ -445,6 +445,7 @@ async fn main() {
             commands::stop_supervisor,
             commands::get_probe_metrics,
             commands::refresh_probes,
+            commands::check_roblox,
             commands::set_log_stream_active,
             commands::get_logs,
             commands::clear_logs,

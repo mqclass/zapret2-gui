@@ -1,6 +1,19 @@
 import { Translations } from "./types";
 
 export const en: Translations = {
+  roblox: {
+    title: 'Roblox · connection check', scope: 'Public HTTPS responses only: website, client version and a small CDN manifest.',
+    check: 'Check Roblox', running: 'Checking…', wait: 'Up to 6 requests, at most 8 seconds each. You can navigate elsewhere.',
+    safe: 'Your profile, VPN, DNS, hosts and firewall stay unchanged. No account sign-in is needed.',
+    unmeasured: 'Game UDP, joining a game, map downloads, packet loss and FPS are not tested. This is not in-game ping.',
+    route: 'VPNs and proxies may affect responses. This check does not establish the route taken by requests.',
+    notChecked: 'Not checked', rateLimit: 'HTTP 429: the server limited requests. Further attempts were stopped.',
+    snapshot: 'One-time sample, not continuous monitoring', privacy: 'The report excludes accounts, tokens, IP addresses and personal settings.',
+    endpoints: { site: 'Roblox website', client: 'Client metadata', cdn: 'CDN manifest' },
+    hints: { site: 'HTML shell, not authentication', client: 'WindowsPlayer version, not a client launch', cdn: 'Small text file, not a map download' },
+    statuses: { received: 'Expected HTTPS response received', rate_limited: 'Rate limited', redirect: 'Redirect, not verified', http_error: 'HTTP error', too_large: 'Response exceeds limit', unexpected_content: 'Unexpected content', timeout: 'Timed out', network_error: 'Connection or read error' },
+    errors: { busy: 'Another check is running. Wait for it to finish.', cooldown: 'Wait 30 seconds after the previous check.', changed: 'The network or engine state changed. Run the check again.', failed: 'The check could not finish. Try again; settings were not changed.' },
+  },
   network: {
     quicWarning: 'QUIC → TCP can interrupt a VPN that uses UDP port 443.',
     tunnel: 'A VPN route was detected. Results may differ without the tunnel.',

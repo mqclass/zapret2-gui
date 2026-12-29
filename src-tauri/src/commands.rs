@@ -1985,6 +1985,18 @@ struct VideoContext {
     engine: EngineSnapshot,
 }
 
+/// Read-only Roblox check, sharing the manual-probe gates but never starting,
+/// stopping or saving anything. A changed engine/network invalidates the sample.
+#[tauri::command]
+pub async fn check_roblox(state: State<'_, AppState>) -> Result<crate::engine::roblox::RobloxReport, String> {
+    let _classifier = state.classifier_lock.try_lock().map_err(|_| "PROBE_BUSY")?;
+    let _probe = state.strategy_probe_lock.try_lock().map_err(|_| "PROBE_BUSY")?;
+    let context = VideoContext::capture(&state).await.map_err(|_| "ROBLOX_CONTEXT_CHANGED")?;
+    let report = crate::engine::roblox::check().await?;
+    context.verify(&state).await.map_err(|_| "ROBLOX_CONTEXT_CHANGED")?;
+    Ok(report)
+}
+
 impl VideoContext {
     async fn capture(state: &AppState) -> Result<Self, String> {
         let route = crate::network::video_route().await?;

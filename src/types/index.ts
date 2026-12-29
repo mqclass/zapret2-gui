@@ -8,6 +8,27 @@ export type SupervisorState =
 export type CaptureState = 'pending' | 'ready' | 'exited' | 'unknown';
 export type ProbeStatus = "operational" | "degraded" | "blocked" | "checking";
 
+export type RobloxCheckStatus = 'received' | 'rate_limited' | 'redirect' | 'http_error' | 'too_large' | 'unexpected_content' | 'timeout' | 'network_error';
+export interface RobloxAttempt {
+  status: RobloxCheckStatus;
+  http_status: number | null;
+  elapsed_ms: number;
+}
+export interface RobloxEndpointResult {
+  id: string;
+  attempts: RobloxAttempt[];
+}
+export interface RobloxReport {
+  schema_version: number;
+  scope: string;
+  checked_at: number;
+  stopped_on_rate_limit: boolean;
+  game_udp: string;
+  login: string;
+  fps: string;
+  endpoints: RobloxEndpointResult[];
+}
+
 export interface ProbeMetric {
   target: string;
   status: ProbeStatus;

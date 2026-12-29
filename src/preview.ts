@@ -25,6 +25,7 @@ export function previewTranslations(language: Language, locale: Translations): T
   const [label, autoTuneDesc, testHint, testOk, resultHeader] = previewLabels[language];
   return {
     ...locale,
+    roblox: { ...locale.roblox, title: `${label} · ${locale.roblox.title}`, scope: autoTuneDesc, snapshot: resultHeader },
     diagnostics: { ...locale.diagnostics, autoTuneModalTitle: `${label} • ${locale.diagnostics.autoTuneModalTitle}`, autoTuneDesc,
       autoTuneScope: `${autoTuneDesc} ${locale.diagnostics.autoTuneScope}`,
       autoTuneScreenScope: `${autoTuneDesc} ${locale.diagnostics.autoTuneScreenScope}`,
@@ -320,6 +321,11 @@ mockIPC(async (command, payload) => {
       return { ...dns };
     }
     case 'refresh_probes': await new Promise(resolve => setTimeout(resolve, 400)); return probes();
+    case 'check_roblox': return {
+      schema_version: 1, scope: 'public_https_only', checked_at: epoch(), stopped_on_rate_limit: false,
+      game_udp: 'not_tested', login: 'not_tested', fps: 'not_tested',
+      endpoints: ['site', 'client', 'cdn'].map((id, index) => ({ id, attempts: [0, 1].map(round => ({ status: 'received', http_status: 200, elapsed_ms: 80 + index * 20 + round * 10 })) })),
+    };
     case 'get_probe_metrics': return probes(args?.targets as Target[] | undefined);
     case 'set_split_tunnel_mode': settings.split_tunnel_mode = args?.mode as AppSettings['split_tunnel_mode']; return { ...settings };
     case 'get_app_settings': return { ...settings };

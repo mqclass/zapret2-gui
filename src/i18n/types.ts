@@ -1,6 +1,14 @@
 export type Language = "ru" | "en" | "uk";
 
 export interface Translations {
+  roblox: {
+    title: string; scope: string; check: string; running: string; wait: string; safe: string; unmeasured: string;
+    route: string; notChecked: string; rateLimit: string; snapshot: string; privacy: string;
+    endpoints: Record<'site' | 'client' | 'cdn', string>;
+    hints: Record<'site' | 'client' | 'cdn', string>;
+    statuses: Record<import('../types').RobloxCheckStatus, string>;
+    errors: Record<'busy' | 'cooldown' | 'changed' | 'failed', string>;
+  };
   network: {
     tunnel: string; tunnelPaused: string; quicWarning: string;
     title: string; description: string; connection: string; unknown: string;

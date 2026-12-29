@@ -8,6 +8,7 @@ import { Wrench, HelpCircle } from "lucide-react";
 import { useI18n } from "../../i18n";
 import { isAutoTuneModalOpen, isProbeCycleRunning } from "../../utils/watchdog";
 import { classifierOrigin } from "../../utils/classifier";
+import { RobloxDiagnostics } from '../RobloxDiagnostics';
 
 interface DiagnosticsViewProps {
   diagnostics: DiagnosticsReport;
@@ -216,6 +217,8 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(
           onNavigateTab={onNavigateTab}
           variant={variant}
         />
+
+        <RobloxDiagnostics/>
 
         {/* Network Doctor Modal */}
         <NetworkDoctorModal
