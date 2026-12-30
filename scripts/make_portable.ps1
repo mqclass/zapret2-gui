@@ -8,6 +8,7 @@
 #   portable\zapret2.exe        GUI (renamed from zapret2-supervisor.exe)
 #   portable\zapret2-svc.exe    headless service, must sit next to the GUI
 #   portable\zapret2-logon.exe  sign-in prompt for standard Windows users
+#   portable\WebView2Loader.dll GNU WebView2 loader, when supplied by the build
 #   portable\bin\               engine + driver + payloads (lists/ NOT wiped)
 #   portable\bin\lists\         WORKING lists - user edits, learned domains
 #   portable\lists\             curated domain lists (fallback resolution)
@@ -80,6 +81,13 @@ New-Item -ItemType Directory -Path $Out -Force | Out-Null
 Copy-Item $Gui (Join-Path $Out "zapret2.exe") -Force
 Copy-Item $Svc (Join-Path $Out "zapret2-svc.exe") -Force
 Copy-Item $Logon (Join-Path $Out "zapret2-logon.exe") -Force
+
+# GNU builds import this DLL dynamically; MSVC release builds link it statically.
+# Keep the loader supplied by the same Cargo build beside the GUI and service.
+$WebViewLoader = Join-Path $Release "WebView2Loader.dll"
+if (Test-Path -LiteralPath $WebViewLoader -PathType Leaf) {
+    Copy-Item -LiteralPath $WebViewLoader -Destination (Join-Path $Out "WebView2Loader.dll") -Force
+}
 
 Copy-Product (Join-Path $Root "bin") (Join-Path $Out "bin")
 Copy-AddOnly (Join-Path $Root "bin\lists") (Join-Path $Out "bin\lists")

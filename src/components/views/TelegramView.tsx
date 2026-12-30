@@ -26,7 +26,7 @@ import { useI18n } from "../../i18n";
 import { notifyUser } from "../../utils/notify";
 import { isTelegramLog } from '../../utils/telegramLog';
 import { useLogEntries } from '../../utils/useEngineLogs';
-import { createEngineUptime } from '../EngineUptime';
+import { createEngineUptime, uptimeText, useUptime } from '../EngineUptime';
 import './telegram.css';
 const QRCodeSVG = React.lazy(() => import("qrcode.react").then(m => ({ default: m.QRCodeSVG })));
 
@@ -51,15 +51,11 @@ function normalizeSecretInput(raw: string): string {
 }
 
 function BridgeUptime({ clock }: { clock: ReturnType<typeof createEngineUptime> }) {
-  const secs = React.useSyncExternalStore(clock.subscribe, clock.read);
+  const { seconds: secs, coarse } = useUptime(clock);
   const { t } = useI18n();
   if (!secs) return null;
-  const { uptimeH: h, uptimeM: m, uptimeS: s } = t.telegram;
-  const hrs = Math.floor(secs / 3600);
-  const mins = Math.floor((secs % 3600) / 60);
-  const sec = secs % 60;
   return <span className="font-mono text-ink3" title={t.telegram.uptime}>
-    {`${hrs ? `${hrs}${h} ` : ''}${hrs || mins ? `${mins}${m} ` : ''}${sec}${s}`}
+    {uptimeText(secs, coarse, t.telegram)}
   </span>;
 }
 

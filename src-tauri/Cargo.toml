@@ -1,6 +1,6 @@
 [package]
 name = "zapret2-supervisor"
-version = "1.7.0"
+version = "1.8.0"
 description = "Desktop supervisor for zapret and zapret2"
 authors = ["zapret2-gui"]
 edition = "2021"
@@ -68,6 +68,7 @@ libc = "0.2"
 # Match Tauri's WebView2 bindings and their COM Interface trait.
 webview2-com = "0.39"
 windows-core = "0.62"
+windows-sys = { version = "0.61", features = ["Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.58"

@@ -47,7 +47,8 @@ export function NetworkSettings() {
         <button type="button" className="t-btn t-btn-ghost" disabled={busy} onClick={() => void save(current.economy_mode, false, true)}>{busy ? <Loader2 size={14} className="animate-spin" /> : text.save}</button>
         <button type="button" className="t-btn t-btn-ghost" disabled={busy} onClick={() => void save(current.economy_mode, true)}>{text.forget}</button>
       </div>}
-      <p className="text-xs text-ink3">{current.preferred_strategy || Object.keys(current.preferred_strategies ?? {}).length ? text.remembered : text.noStrategy}</p>
+      {current.tunnel_route ? <p className="text-xs text-amber-400">{text.tunnelPaused}</p>
+        : <p className="text-xs text-ink3">{current.preferred_strategy || Object.keys(current.preferred_strategies ?? {}).length ? text.remembered : text.noStrategy}</p>}
       {current.preferred_strategy && <p className="text-xs text-ink3">{t.diagnostics.autoTuneGoalAll}: {current.preferred_strategy}</p>}
       {(['youtube', 'discord'] as const).map(goal => current.preferred_strategies?.[goal] && (
         <p key={goal} className="text-xs text-ink3">{goal === 'youtube' ? 'YouTube' : 'Discord'}: {current.preferred_strategies[goal]}</p>

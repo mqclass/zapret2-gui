@@ -2,7 +2,9 @@
 [CmdletBinding()]
 param([Parameter(Mandatory = $true)][string]$SetupPath)
 $ErrorActionPreference = 'Stop'
-if ($env:CI -ne 'true') { throw 'Installer smoke test requires a disposable CI runner (CI=true)' }
+if ($env:CI -ne 'true' -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+    throw 'Installer smoke test requires a disposable GitHub-hosted runner'
+}
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 if (!([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Installer smoke test requires an elevated CI runner'

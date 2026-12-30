@@ -6,8 +6,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/mqclass/zapret2-gui/releases/latest"><img src="https://img.shields.io/github/v/release/mqclass/zapret2-gui?style=flat-square&label=Windows%20x64&color=EA580C" alt="Стабильная версия для Windows x64" /></a>
-  <a href="https://github.com/mqclass/zapret2-gui/releases"><img src="https://img.shields.io/github/downloads/mqclass/zapret2-gui/total?style=flat-square&label=Загрузки&color=475569" alt="Загрузки с GitHub" /></a>
+  <a href="https://github.com/mqclass/zapret2-gui/releases/latest"><img src="https://raw.githubusercontent.com/mqclass/zapret2-gui/readme-stats/windows.svg" alt="Стабильная версия для Windows x64" /></a>
+  <a href="https://github.com/mqclass/zapret2-gui/releases"><img src="https://raw.githubusercontent.com/mqclass/zapret2-gui/readme-stats/downloads.svg" alt="Загрузки для Windows" title="Все загрузки установщиков и ZIP для Windows с GitHub, включая обновления и повторы" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-475569?style=flat-square" alt="Лицензия MIT" /></a>
 </p>
 
@@ -15,6 +15,8 @@
   <strong><a href="https://github.com/mqclass/zapret2-gui/releases/latest">Скачать для Windows</a></strong> ·
   <a href="#первый-запуск">Первый запуск</a> ·
   <a href="https://t.me/zapret2_gui">Telegram</a> ·
+  <a href="labs/README.md">nezapretka Labs</a> ·
+  <a href="https://github.com/mqclass/zapret2-gui/blob/main/SUPPORT.md">Поддержать</a> ·
   <a href="README_EN.md">English</a>
 </p>
 
@@ -124,6 +126,8 @@
 
 **Linux** пока в разработке. В `dev` есть интерфейс и служба с `nfqws2` и `nftables`. Системная смена DNS и раздельный DNS пока недоступны. Готового стабильного пакета для Linux нет.
 
+**Android 8.0+**: в `dev` готовится [диагностическая альфа](android/README.md). Она сравнивает доступность сервисов на разных подключениях. Движка zapret2 и VPN в этой сборке пока нет.
+
 **macOS 12+** имеет отдельный интерфейс с тремя профилями `tpws` и редактором доменов. Поддерживается IPv4 TCP на портах 80 и 443. UDP, QUIC, Lua и разделение по приложениям недоступны.
 
 <details>
@@ -177,7 +181,9 @@ cargo build --release --locked --manifest-path src-tauri/Cargo.toml
 
 Я разрабатываю zapret2-gui один, в свободное время. Особенно полезны отчёты о том, что изменилось после обновления на той же сети. [Сообщить об ошибке](https://github.com/mqclass/zapret2-gui/issues/new/choose) · [Предложить идею](https://github.com/mqclass/zapret2-gui/discussions/categories/ideas)
 
-Все функции бесплатны и останутся бесплатными. Если хочешь [поддержать проект](SUPPORT.md), твой вклад поможет оплачивать тестирование, серверы и разработку.
+Все функции бесплатны и останутся бесплатными. Поддержать разработку и оплату серверов можно [в рублях через CloudTips](https://pay.cloudtips.ru/p/b567c604) (СБП, T-Pay, карта). [Другие способы поддержки](SUPPORT.md) включают криптовалюту и помощь без денежных переводов.
+
+> **Адреса xRocket изменились.** Для TRON, Ethereum и Solana используй [актуальные реквизиты](https://github.com/mqclass/zapret2-gui/blob/main/SUPPORT.md). Адреса и QR-коды этих сетей из версии 1.7.0 устарели.
 
 Спасибо [bol-van](https://github.com/bol-van/zapret2) за движок, [Flowseal](https://github.com/Flowseal/zapret-discord-youtube) и [kinlay0](https://github.com/kinlay0/zapret2-discord-youtube-strats) за стратегии и списки, [valnesfjord](https://github.com/valnesfjord/tg-ws-proxy-rs) за мост Telegram и [medvedeff-true](https://github.com/medvedeff-true/Zapret-Gui) за идеи интерфейса.
 

@@ -14,13 +14,26 @@ the build.
 To build from a complete staged package:
 
 ```powershell
+powershell -ExecutionPolicy Bypass -File scripts/build_portable_zip.ps1 -PackageDir release-pkg -OutputZip portable-output/zapret2-windows-x64.zip
 powershell -ExecutionPolicy Bypass -File scripts/build_installer.ps1 -PackageDir release-pkg -OutputDir installer-output
 ```
+
+The portable builder writes ZIP-standard `/` paths, preserves hidden files and
+empty directories, rejects reparse points and never replaces an existing ZIP or
+checksum. Do not substitute Windows PowerShell 5.1 `Compress-Archive`: it can
+write backslash paths rejected by the hardened updater. The Windows workflow
+tests migration and rollback against the exact packaged ZIP before uploading
+it with its `.sha256`. Every build uses a synthetic starting tree. Manual runs
+and `v1.8.0` / `v1.8.0-*` tags also test the official 1.7.0 portable ZIP after
+checking its pinned SHA-256. To repeat locally, run
+`./scripts/check-zip-migration.ps1 -CandidateZip portable-output/zapret2-windows-x64.zip -Baseline170 <path-to-1.7.0-zip>`.
+Neither test starts the archived executables or exercises a UAC prompt.
 
 The build script downloads Inno Setup 6.7.4 with a pinned SHA-256 and installs the
 compiler for the current user in its tool cache. Pass `-Iscc` to use an existing
 compiler. GNU Rust builds must also stage their `WebView2Loader.dll` next to the
-GUI and service; the normal MSVC CI build links the loader statically.
+GUI and service; `scripts/make_portable.ps1` copies it when present in the Cargo
+release directory. The normal MSVC CI build links the loader statically.
 
 Quit the running application through its tray menu before installing, upgrading
 or removing it. Closing the window only hides it. Setup checks the GUI and
@@ -34,7 +47,15 @@ The built-in ZIP updater preserves network profiles and the Inno uninstall
 files. Product files introduced by later ZIP updates may remain after uninstall
 because they were not recorded in the original Inno install log.
 
-`scripts/test_installer.ps1` runs on a disposable elevated Windows CI runner. It
+The revised ZIP updater retains the last installation in `<folder>.bak` and
+moves an existing recognized backup to `<folder>.bak.previous-<id>`. It stops
+if the slot contains an unrecognized item or a reparse point. Older backups
+contain private data and consume disk space until removed manually. After a
+failed update, check `%TEMP%\zapret2-update.log` before moving any folders.
+When upgrading from 1.7.0, save a separate copy first: that version uses its
+own updater to prepare the backup slot. See the [isolated Windows checks](windows-update-2026-12-29.md).
+
+`scripts/test_installer.ps1` runs only on a disposable elevated GitHub-hosted Windows runner. It
 checks fresh install, reinstall and uninstall with seeded personal data and a
 path containing spaces. It never launches the GUI or engine. It refuses to run
 outside CI or when an existing installer registration is present.

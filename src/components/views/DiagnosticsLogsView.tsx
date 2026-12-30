@@ -2,7 +2,7 @@ import React from "react";
 import { X } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { ExpertNav } from '../ExpertNav';
-import { ClassifierSession, DiagnosticsReport, LuaStrategy } from "../../types";
+import { ClassifierSession, DiagnosticsReport, LuaStrategy, StartStrategy } from "../../types";
 import { NavTab } from "../Sidebar";
 import { DiagnosticsView } from "./DiagnosticsView";
 import { LogsView } from "./LogsView";
@@ -15,7 +15,7 @@ interface DiagnosticsLogsViewProps {
   diagnostics: DiagnosticsReport;
   onRefreshProbes: () => void;
   isRefreshingProbes: boolean;
-  onSelectAndStartStrategy: (id: string) => void;
+  onSelectAndStartStrategy: StartStrategy;
   onNavigateTab: (tab: NavTab) => void;
   onClearLogs: () => void;
   onRefreshLogs?: () => void;

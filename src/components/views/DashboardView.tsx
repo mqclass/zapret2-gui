@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import {
   EngineViewStatus,
+  StartStrategy,
   DiagnosticsReport,
   LuaStrategy,
   SplitTunnelMode,
@@ -20,6 +21,7 @@ import {
 } from "../../types";
 import { useI18n } from "../../i18n";
 import { HorizonScene } from '../HorizonScene';
+import { ProfileComparison } from '../ProfileComparison';
 import { EngineUptime } from '../EngineUptime';
 import './dashboard.css';
 import { AUTO_TUNE_DEFAULT_GOAL, AutoTuneGoalSelect, useAutoTune, type AutoTuneGoal } from "../AutoTuneModal";
@@ -30,6 +32,7 @@ const AppSplitModal = React.lazy(() => import('../AppSplitModal').then(m => ({ d
 const CustomConfigGateModal = React.lazy(() => import('../CustomConfigGateModal').then(m => ({ default: m.CustomConfigGateModal })));
 
 interface DashboardViewProps {
+  isTransitioning: boolean;
   expertLayout?: Layout;
   onLayoutChange: (layout: Layout) => void;
   status: EngineViewStatus;
@@ -40,8 +43,7 @@ interface DashboardViewProps {
   splitTunnelMode: SplitTunnelMode;
   onStart: () => void;
   onStop: () => void;
-  onSelectStrategy: (id: string) => void;
-  onStartStrategy: (id: string) => void;
+  onStartStrategy: StartStrategy;
   onRefreshProbes: () => void;
   isRefreshingProbes: boolean;
   onNavigateTab: (tab: NavTab) => void;
@@ -54,6 +56,7 @@ interface DashboardViewProps {
 
 export const DashboardView: React.FC<DashboardViewProps> = React.memo(
   ({
+    isTransitioning,
     expertLayout,
     onLayoutChange,
     status,
@@ -64,7 +67,6 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
     splitTunnelMode,
     onStart,
     onStop,
-    onSelectStrategy,
     onStartStrategy,
     onRefreshProbes,
     isRefreshingProbes,
@@ -78,23 +80,21 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
     const isRunning = status.state === "running";
     const isStarting = status.state === "starting";
     const isStopping = status.state === "stopping";
-    const isTransitioning = isStarting || isStopping;
-    const orbLabel = isRunning
-      ? t.dashboard.stopBypass
-      : isTransitioning
+    const orbLabel = isTransitioning
       ? t.dashboard.pleaseWait
-      : t.dashboard.startBypass;
+      : isRunning ? t.dashboard.stopBypass : t.dashboard.startBypass;
 
     // Hero copy follows the transition: while starting/stopping the
     // headline must not claim the bypass is off (stage 7 follow-up).
-    const heroHeadline = isRunning
+    const disconnected = status.state === 'error' && status.last_engine_error === 'service_unavailable';
+    const heroHeadline = disconnected ? t.dashboard.serviceLostHeadline : isRunning
       ? t.dashboard.bypassOnHeadline
       : isStarting
       ? t.dashboard.bypassStartingHeadline
       : isStopping
       ? t.dashboard.bypassStoppingHeadline
       : t.dashboard.bypassOffHeadline;
-    const heroTransitionText = isStarting
+    const heroTransitionText = disconnected ? t.dashboard.serviceLostText : isStarting
       ? t.dashboard.bypassStartingText
       : isStopping
       ? t.dashboard.bypassStoppingText
@@ -212,6 +212,11 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
               </div>
             </div>
           )}
+        {status.last_engine_error === 'engine_dll_init_failed' && status.state !== 'running' && (
+          <div role="alert" className="flex gap-2 rounded-panel border border-warnline bg-warnwash p-4 text-xs text-ink2">
+            <AlertTriangle size={16} className="shrink-0"/>{t.controls.dllInitFailed}
+          </div>
+        )}
         {status.last_engine_error === 'windivert_open_failed' && status.state !== 'running' && (
           <div role="alert" className="flex gap-2 rounded-panel border border-warnline bg-warnwash p-4 text-xs text-ink2">
             <AlertTriangle size={16} className="shrink-0"/>{t.dashboard.windivertOpenFailed}
@@ -311,7 +316,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
             <div className="dawn-copy">
               <div className="dawn-status font-mono">
                 <span className={isTransitioning ? 'animate-pulse' : ''}/>
-                {status.state === 'error' ? t.status.error : statusWord}
+                {disconnected ? t.status.unknown : status.state === 'error' ? t.status.error : statusWord}
                 {isRunning && <EngineUptime variant="simple" />}
               </div>
               <h1 aria-live="polite"><span key={heroHeadline}>{heroHeadline}</span></h1>
@@ -345,6 +350,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
           {autoTuneError && <p role="alert" className="text-xs text-rose-300">{autoTuneError}</p>}
           <div className="flex flex-wrap items-center justify-end gap-2">
             <AutoTuneGoalSelect value={autoTuneGoal} onChange={setAutoTuneGoal} disabled={isAutoTuning || isTransitioning} />
+            <ProfileComparison disabled={isAutoTuning || isTransitioning} apply={onStartStrategy}/>
           </div>
 
           {/* ── What to unblock ── */}
@@ -363,7 +369,6 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
                     disabled={isTransitioning || missing}
                     onClick={() => {
                       if (g.presetId) {
-                        onSelectStrategy(g.presetId);
                         onStartStrategy(g.presetId);
                       } else {
                         setIsCustomGateOpen(true);
@@ -430,6 +435,7 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(
     return <>
       {banners}
       <ExpertDashboard
+        busy={isTransitioning}
         layout={expertLayout}
         onLayoutChange={onLayoutChange}
         status={status}

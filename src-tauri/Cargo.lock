@@ -6158,7 +6158,7 @@ dependencies = [
 
 [[package]]
 name = "zapret2-supervisor"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "clap",
  "embed-resource 2.5.2",
@@ -6193,6 +6193,7 @@ dependencies = [
  "webview2-com",
  "windows 0.58.0",
  "windows-core 0.62.2",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

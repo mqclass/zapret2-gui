@@ -43,6 +43,8 @@ zapret2-master/
 Zapret-GUI-main/
 
 # User Local Configuration & State
+/opencode.json
+/opencode.jsonc
 configs/
 logs/
 .agents/

@@ -2,6 +2,8 @@ import React from "react";
 import { useI18n } from "../i18n";
 import { THEMES, useTheme } from "../utils/theme";
 import { ThemeSwatch } from "./ThemeSwatch";
+import { invoke } from '@tauri-apps/api/core';
+import { setSoftwarePreference, softwareAtLaunch, useSoftwarePreference } from '../utils/useReducedMotion';
 
 /** Settings card with small sunrise landscapes. */
 export const ThemePicker: React.FC<{ className?: string; style?: React.CSSProperties }> = ({
@@ -12,6 +14,19 @@ export const ThemePicker: React.FC<{ className?: string; style?: React.CSSProper
   const { theme, setTheme } = useTheme();
   const [slate, setSlate] = React.useState(() => document.documentElement.dataset.design === "v2");
   const [saveFailed, setSaveFailed] = React.useState(false);
+  const software = useSoftwarePreference();
+  const [savingGpu, setSavingGpu] = React.useState(false);
+  const [gpuError, setGpuError] = React.useState(false);
+  async function toggleGpu() {
+    setSavingGpu(true);
+    setGpuError(false);
+    try {
+      const saved = await invoke<boolean>('set_software_rendering', { enable: !software });
+      if (saved !== !software) throw new Error('Failed to save renderer');
+      setSoftwarePreference(saved);
+    } catch { setGpuError(true); }
+    finally { setSavingGpu(false); }
+  }
   function toggleDesign() {
     const design = slate ? "classic" : "v2";
     document.documentElement.dataset.design = design;
@@ -46,6 +61,18 @@ export const ThemePicker: React.FC<{ className?: string; style?: React.CSSProper
         {saveFailed && <p role="status" className="text-xs text-amber-300">{t.expert.storageError}</p>}
         <p className="text-xs text-ink3">{t.theme.desc}</p>
       </div>
+      {(softwareAtLaunch != null || import.meta.env.MODE === 'demo') && (
+        <div className="mt-3 border-t border-line pt-3 text-xs">
+          <label className="flex items-center gap-2 font-medium text-ink2 cursor-pointer">
+            <input type="checkbox" checked={software} disabled={savingGpu} onChange={toggleGpu}
+              className="accent-accent" aria-describedby="gpu-mode-info"/>
+            {t.settingsTab.lowGpu}
+          </label>
+          <p className="mt-1 text-ink3" id="gpu-mode-info">{t.settingsTab.lowGpuHint}</p>
+          <p role="status" className="text-amber-300">{gpuError ? t.expert.storageError
+            : software !== (softwareAtLaunch ?? false) ? t.settingsTab.lowGpuRestart : ''}</p>
+        </div>
+      )}
       <div className="theme-options mt-4 grid gap-3" role="group" aria-label={t.theme.title}>
         {THEMES.map((def) => {
           const sel = def.id === theme;

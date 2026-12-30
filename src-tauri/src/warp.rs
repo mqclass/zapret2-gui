@@ -9,7 +9,7 @@ pub enum Action { Status, Connect, Disconnect }
 
 #[derive(Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum State { Missing, Disconnected, Pending, Connected, Unverified, DnsOnly, Unknown }
+pub enum State { Missing, Disconnected, Pending, Connected, Unverified, DnsOnly, Unknown, Conflict, Unchecked }
 
 #[cfg(windows)]
 fn executable() -> Result<PathBuf, String> {
@@ -70,6 +70,15 @@ async fn verify() -> Result<State, reqwest::Error> {
     Ok(trace_state(&response.text().await?))
 }
 
+#[cfg(windows)]
+fn connect_guard(routes: Option<Vec<u32>>) -> Option<State> {
+    match routes {
+        None => Some(State::Unchecked),
+        Some(indices) if !indices.is_empty() => Some(State::Conflict),
+        Some(_) => None,
+    }
+}
+
 #[tauri::command]
 pub async fn warp_client(action: Action) -> Result<State, String> {
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -77,7 +86,15 @@ pub async fn warp_client(action: Action) -> Result<State, String> {
     let path = executable()?;
     if !path.is_file() { return Ok(State::Missing); }
     match action {
-        Action::Connect => { cli(&path, &["connect"]).await?; }
+        Action::Connect => {
+            // A VPN can appear after the card rendered. Check again under the
+            // command lock; never disconnect somebody else's tunnel for them.
+            #[cfg(windows)]
+            if let Some(blocked) = connect_guard(crate::network::tunnel::routes()) {
+                return Ok(blocked);
+            }
+            cli(&path, &["connect"]).await?;
+        }
         Action::Disconnect => { cli(&path, &["disconnect"]).await?; }
         Action::Status => {}
     }
@@ -93,6 +110,10 @@ pub async fn warp_client(action: Action) -> Result<State, String> {
             continue;
         }
         if status == State::Unverified { return Ok(verify().await.unwrap_or(State::Unverified)); }
+        #[cfg(windows)]
+        if status == State::Disconnected {
+            return Ok(connect_guard(crate::network::tunnel::routes()).unwrap_or(status));
+        }
         return Ok(status);
     }
     Ok(State::Pending)
@@ -101,6 +122,13 @@ pub async fn warp_client(action: Action) -> Result<State, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn only_a_complete_snapshot_without_a_tunnel_allows_connect() {
+        assert_eq!(connect_guard(None), Some(State::Unchecked));
+        assert_eq!(connect_guard(Some(vec![10])), Some(State::Conflict));
+        assert_eq!(connect_guard(Some(vec![])), None);
+    }
     #[test]
     fn only_trace_confirms_tunnel() {
         assert_eq!(parse_status("Status update: Disconnected\nReason: User request"), State::Disconnected);

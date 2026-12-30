@@ -292,7 +292,7 @@ impl SvcClient {
                 temporary,
             })
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| format!("SVC_UNREACHABLE: {e}"))?;
         Self::into_response(msg).map(|_| ())
     }
 
@@ -300,7 +300,7 @@ impl SvcClient {
         let msg = self
             .roundtrip(&ClientMessage::Stop)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| format!("SVC_UNREACHABLE: {e}"))?;
         Self::into_response(msg).map(|_| ())
     }
 
@@ -540,6 +540,7 @@ impl SupervisorBackend {
                     let status = c.last_known_status().await.unwrap_or(SupervisorStatus {
                         state: crate::engine::SupervisorState::Error,
                         pid: None,
+                        capture_state: None,
                         active_strategy: None,
                         active_custom_args: false,
                         active_transport: None,
@@ -877,26 +878,29 @@ async fn wait_for_svc_gone(timeout: Duration) -> bool {
     }
 }
 
-/// Synchronously asks a running svc to shut down, then waits for its pipe
-/// to vanish. For the updater/installer: the svc exe cannot be replaced
-/// while the process is alive. Best-effort and silent when no svc runs.
-///
-/// Must be called from a blocking thread (e.g. inside `spawn_blocking`).
-pub fn shutdown_svc_blocking() {
-    let handle = match tokio::runtime::Handle::try_current() {
-        Ok(h) => h,
-        Err(_) => return,
-    };
-    let _ = tokio::task::block_in_place(|| {
-        handle.block_on(async {
-            let client = match SvcClient::connect().await {
-                Ok(c) => c,
-                Err(_) => return, // no svc running
-            };
-            let _ = client.shutdown().await;
-            let _ = wait_for_svc_gone(Duration::from_secs(10)).await;
-        })
-    });
+async fn request_idle_shutdown(
+    client: &SvcClient,
+    gone: impl std::future::Future<Output = bool>,
+) -> Result<(), String> {
+    // Only a complete positive reply or a lost reply followed by confirmed
+    // disappearance can authorize the swap. A refusal always wins.
+    let response = client.roundtrip(&ClientMessage::ShutdownIfIdle).await;
+    if let Ok(reply) = response {
+        SvcClient::into_response(reply)?;
+    }
+    if !gone.await { return Err("SVC_UNREACHABLE".into()); }
+    Ok(())
+}
+
+/// Called under the start gate immediately after verifying the stopped
+/// snapshot. A different service, even if reachable, is not ours to stop.
+pub async fn shutdown_idle_for_update(backend: &SupervisorBackend) -> Result<(), String> {
+    if let SupervisorBackend::Remote(client) = backend {
+        request_idle_shutdown(client, wait_for_svc_gone(Duration::from_secs(10))).await?;
+    } else if svc_is_alive().await {
+        return Err("ENGINE_CHANGED".into());
+    }
+    Ok(())
 }
 
 /// True when the backend needs (re-)attachment: local mode with a svc
@@ -1186,6 +1190,37 @@ mod tests {
             last_good: Mutex::new(None),
         };
         (svc, BufReader::new(server))
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn update_handoff_requires_idle_shutdown_and_confirmed_exit() {
+        for (reply, gone, expected) in [
+            (Some(true), true, Ok(())),
+            (Some(true), false, Err("SVC_UNREACHABLE")),
+            (Some(false), true, Err("ENGINE_CHANGED")),
+            (None, false, Err("SVC_UNREACHABLE")),
+            (None, true, Ok(())),
+        ] {
+            let (client, mut server) = pair().await;
+            let peer = async move {
+                let mut line = String::new();
+                server.read_line(&mut line).await.unwrap();
+                assert!(matches!(serde_json::from_str(&line), Ok(ClientMessage::ShutdownIfIdle)));
+                if let Some(ok) = reply {
+                    let answer = if ok { ServerMessage::ok() } else { ServerMessage::err("ENGINE_CHANGED") };
+                    server.get_mut().write_all(format!("{}\n", serde_json::to_string(&answer).unwrap()).as_bytes()).await.unwrap();
+                    line.clear();
+                    assert_eq!(server.read_line(&mut line).await.unwrap(), 0);
+                }
+            };
+            let request = async move {
+                let result = request_idle_shutdown(&client, async { gone }).await;
+                assert_eq!(result.as_ref().map(|_| ()).map_err(String::as_str), expected);
+                drop(client);
+            };
+            tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(peer, request) }).await.unwrap();
+        }
     }
 
     #[cfg(windows)]

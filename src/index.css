@@ -930,6 +930,15 @@ main {
   scroll-behavior: smooth;
 }
 
+/* GPU compatibility mode keeps the landscape, but removes animated paints and
+   full-window backdrop sampling, including overlays mounted under body. */
+html[data-low-gpu] main { scroll-behavior: auto; }
+html[data-low-gpu] *,
+html[data-low-gpu] *::before, html[data-low-gpu] *::after {
+  transition: none !important;
+  animation: none !important;
+  backdrop-filter: none !important;
+}
 @media (prefers-reduced-motion: reduce) {
   main { scroll-behavior: auto; }
   *, *::before, *::after {

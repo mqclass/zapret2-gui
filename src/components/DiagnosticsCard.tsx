@@ -12,12 +12,13 @@ import {
   X,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
-import { DiagnosticsReport, ProbeMetric } from "../types";
+import { DiagnosticsReport, ProbeMetric, StartStrategy } from "../types";
 import { NavTab } from "./Sidebar";
 import { useI18n } from "../i18n";
 import { formatErrorMessage } from "../utils/error";
 import { AUTO_TUNE_DEFAULT_GOAL, AutoTuneGoalSelect, useAutoTune, type AutoTuneGoal } from "./AutoTuneModal";
 import { ProbeStatusBadge } from "./ProbeStatusBadge";
+import { ProfileComparison } from './ProfileComparison';
 
 // The candidate list moved to AutoTuneModal.tsx with the cycle itself;
 // re-exported so the watchdog's import path stays unchanged.
@@ -27,7 +28,7 @@ interface DiagnosticsCardProps {
   report: DiagnosticsReport;
   onRefresh?: () => void;
   isRefreshing?: boolean;
-  onSelectAndStartStrategy?: (strategyId: string) => void;
+  onSelectAndStartStrategy?: StartStrategy;
   onNavigateTab?: (tab: NavTab) => void;
   /** Redesign stage 5: "simple" renders four compact service cards
    * (YouTube / Discord / Discord CDN / Telegram) instead of the six
@@ -116,6 +117,7 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
 
             <div className="flex flex-wrap items-center gap-2">
               <AutoTuneGoalSelect value={autoTuneGoal} onChange={setAutoTuneGoal} disabled={isAutoTuning} />
+              <ProfileComparison disabled={isAutoTuning} apply={onSelectAndStartStrategy}/>
               <button
                 type="button"
                 onClick={startAutoTune}
@@ -162,6 +164,7 @@ export const DiagnosticsCard: React.FC<DiagnosticsCardProps> = React.memo(
 
           <div className="flex flex-wrap items-center gap-2">
             <AutoTuneGoalSelect value={autoTuneGoal} onChange={setAutoTuneGoal} disabled={isAutoTuning} />
+            <ProfileComparison disabled={isAutoTuning} apply={onSelectAndStartStrategy}/>
             <button
               type="button"
               onClick={startAutoTune}

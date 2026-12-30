@@ -1,5 +1,7 @@
 //! Local network identity and a bounded history of verified strategies.
 //! Raw Windows network identifiers never leave this module or reach disk.
+#[cfg(windows)]
+pub(crate) mod tunnel;
 use parking_lot::Mutex;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -69,6 +71,7 @@ struct Store {
 #[derive(Debug, Serialize)]
 pub struct NetworkContext {
     pub id: Option<String>,
+    pub tunnel_route: Option<bool>,
     pub kind: String,
     pub metered: Option<bool>,
     pub economy_mode: EconomyMode,
@@ -81,6 +84,7 @@ pub struct NetworkContext {
 
 struct Observation {
     identity: Option<String>,
+    tunnel_route: Option<bool>,
     kind: &'static str,
     metered: Option<bool>,
 }
@@ -266,11 +270,13 @@ pub fn context() -> Result<NetworkContext, String> {
         .as_ref()
         .and_then(|id| store.profiles.iter().find(|p| &p.id == id));
     let preferred_strategies = profile
+        .filter(|_| observed.tunnel_route != Some(true))
         .and_then(|p| signature().ok().map(|s| preferred_services(p, &s, now())))
         .unwrap_or_default();
     let preferred_strategy = preferred_strategies.get("all").cloned();
     Ok(NetworkContext {
         id,
+        tunnel_route: observed.tunnel_route,
         kind: observed.kind.into(),
         metered: observed.metered,
         economy_mode: store.economy,
@@ -288,6 +294,29 @@ pub struct Verification {
     id: String,
     signature: String,
     generation: u64,
+}
+
+// Manual measurements never need a persistent network identifier. Keep this
+// snapshot private and in memory; even taking a first sample must not create
+// network_profiles.json or change a user's stored choices.
+#[derive(PartialEq, Eq)]
+pub(crate) struct VideoRoute {
+    identity: Option<String>,
+    tunnel_route: Option<bool>,
+}
+
+impl VideoRoute {
+    pub(crate) fn can_record(&self) -> bool {
+        // Other platforms do not have this Windows route detector.
+        !cfg!(windows) || (self.identity.is_some() && self.tunnel_route == Some(false))
+    }
+}
+
+pub(crate) async fn video_route() -> Result<VideoRoute, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let current = observe();
+        VideoRoute { identity: current.identity, tunnel_route: current.tunnel_route }
+    }).await.map_err(|_| "VIDEO_CONTEXT_CHANGED".into())
 }
 
 pub async fn begin(expected: Option<String>) -> Result<Option<Verification>, String> {
@@ -345,7 +374,8 @@ pub async fn finish(
         let mut store = load(&location)?;
         verify_identity(&store, &observed, &start.id)?;
         verify_configuration(&start, &signature()?)?;
-        if record(&mut store, start, strategy, now()) {
+        // A VPN can switch exits without changing the Windows network ID.
+        if observed.tunnel_route != Some(true) && record(&mut store, start, strategy, now()) {
             save(&location, &store)?;
         }
         Ok(())
@@ -477,9 +507,47 @@ pub async fn set_network_preferences(
 }
 
 #[cfg(windows)]
+fn scope_route(mut observation: Observation, routes: Option<Vec<u32>>) -> Observation {
+    observation.tunnel_route = routes.as_ref().map(|indices| !indices.is_empty());
+    match routes {
+        None => observation.identity = None,
+        Some(indices) if !indices.is_empty() => {
+            observation.identity = observation.identity.map(|id| format!("{id}:tunnel:{indices:?}"));
+        }
+        _ => {}
+    }
+    observation
+}
+
+#[cfg(windows)]
 fn observe() -> Observation {
+    scope_route(windows_profile(), tunnel::routes())
+}
+
+#[cfg(windows)]
+fn internet_profile() -> windows::core::Result<windows::Networking::Connectivity::ConnectionProfile> {
     use windows::{
-        Networking::Connectivity::{NetworkCostType, NetworkInformation},
+        core::{factory, Interface, Type},
+        Networking::Connectivity::{INetworkInformationStatics, NetworkInformation},
+    };
+    // windows 0.58 caches the statics for the lifetime of the process. A
+    // standalone probe can tear down the last WinRT apartment between reads.
+    // Keep the factory scoped to this call instead of reusing a stale pointer.
+    let api = factory::<NetworkInformation, INetworkInformationStatics>()?;
+    let mut profile = std::ptr::null_mut();
+    // SAFETY: same ABI as NetworkInformation::GetInternetConnectionProfile.
+    // The factory stays alive for the call; from_abi checks for null and takes
+    // ownership of the returned reference on success.
+    unsafe {
+        (api.vtable().GetInternetConnectionProfile)(api.as_raw(), &mut profile).ok()?;
+        Type::from_abi(profile)
+    }
+}
+
+#[cfg(windows)]
+fn windows_profile() -> Observation {
+    use windows::{
+        Networking::Connectivity::NetworkCostType,
         Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED},
     };
     struct Apartment(bool);
@@ -491,9 +559,10 @@ fn observe() -> Observation {
         }
     }
     let _apartment = Apartment(unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok());
-    let Ok(profile) = NetworkInformation::GetInternetConnectionProfile() else {
+    let Ok(profile) = internet_profile() else {
         return Observation {
             identity: None,
+            tunnel_route: None,
             kind: "unknown",
             metered: None,
         };
@@ -528,6 +597,7 @@ fn observe() -> Observation {
     });
     Observation {
         identity,
+        tunnel_route: None,
         kind,
         metered,
     }
@@ -537,6 +607,7 @@ fn observe() -> Observation {
 fn observe() -> Observation {
     Observation {
         identity: None,
+        tunnel_route: None,
         kind: "unknown",
         metered: None,
     }
@@ -548,8 +619,82 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn tunnel_changes_invalidate_the_network_without_renaming_the_underlying_profile() {
+        let home = || Observation {
+            identity: Some("home".into()),
+            kind: "wired",
+            metered: None,
+            tunnel_route: None,
+        };
+        let normal = scope_route(home(), Some(vec![]));
+        let vpn = scope_route(home(), Some(vec![10]));
+        assert_eq!(normal.identity.as_deref(), Some("home"));
+        assert_eq!(normal.tunnel_route, Some(false));
+        assert_eq!(vpn.tunnel_route, Some(true));
+        assert_ne!(vpn.identity, normal.identity);
+        assert_ne!(vpn.identity, scope_route(home(), Some(vec![11])).identity);
+        assert_eq!(scope_route(home(), None).identity, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_a_verified_non_tunnel_route_can_record_manual_node_results() {
+        let route = |id: Option<&str>, tunnel_route| VideoRoute { identity: id.map(str::to_owned), tunnel_route };
+        let home = route(Some("home"), Some(false));
+        assert!(home.can_record());
+        assert!(home != route(Some("hotel"), Some(false)));
+        for other in [route(Some("home"), Some(true)), route(None, Some(false)), route(Some("home"), None)] {
+            assert!(home != other);
+            assert!(!other.can_record());
+        }
+    }
+
+    /// Local test runner only. No GUI, engine commands, settings, host edits,
+    /// network history or identifiers. A completed test can report failed probes.
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "live HTTPS requests on the current Windows connection"]
+    async fn current_connection_sample() {
+        use crate::engine::{probes::{repeat_probe, DiagnosticsService}, speedtest};
+        let before = observe();
+        eprintln!("tunnel_route={:?}", before.tunnel_route);
+        for round in 1..=2 {
+            let diag = DiagnosticsService::new().for_strategy().unwrap();
+            let (web, gateway, cdn) = tokio::join!(
+                repeat_probe("web", || diag.probe_youtube_deep()),
+                repeat_probe("gateway", || diag.probe_discord()),
+                repeat_probe("cdn", || diag.probe_discord_cdn())
+            );
+            let mut rate_limited = false;
+            for sample in [web, gateway, cdn] {
+                let (m, e) = (sample.metric, sample.evidence);
+                rate_limited |= m.http_status == Some(429);
+                eprintln!("round={round} {} {:?} http={:?} ok={}/{} median_ms={:?} spread_ms={:?}",
+                    e.measurement_scope, m.status, m.http_status, e.success_count, e.attempt_count, e.median_ms, e.spread_ms);
+            }
+            if rate_limited { break; }
+            let video = speedtest::sample_video(true).await;
+            eprintln!("round={round} video={:?} http={:?} bytes={} duration_ms={} first_failure={:?} first_ms={:?}",
+                video.status, video.http_status, video.bytes_downloaded, video.duration_ms, video.first_failure, video.first_attempt_ms);
+            let after = observe();
+            assert!(before.identity == after.identity && before.tunnel_route == after.tunnel_route,
+                "network changed; discard results");
+            if video.http_status == Some(429) { break; }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     #[ignore = "read-only Windows connectivity API smoke check"]
     fn windows_connectivity_api_observation() {
+        for _ in 0..20 {
+            assert!(tunnel::routes().is_some());
+        }
+        eprintln!("20 routing snapshots completed");
+        for _ in 0..20 {
+            let _ = windows_profile();
+        }
+        eprintln!("20 profile snapshots completed");
         let current = observe();
         assert!(matches!(
             current.kind,
@@ -606,11 +751,13 @@ mod tests {
         let id = identify(&store.secret, "home");
         let home = Observation {
             identity: Some("home".into()),
+            tunnel_route: Some(false),
             kind: "wifi",
             metered: None,
         };
         let other = Observation {
             identity: Some("hotspot".into()),
+            tunnel_route: Some(false),
             kind: "wifi",
             metered: None,
         };

@@ -5,7 +5,29 @@ export type SupervisorState =
   | "stopping"
   | "error";
 
+export type CaptureState = 'pending' | 'ready' | 'exited' | 'unknown';
 export type ProbeStatus = "operational" | "degraded" | "blocked" | "checking";
+
+export type RobloxCheckStatus = 'received' | 'rate_limited' | 'redirect' | 'http_error' | 'too_large' | 'unexpected_content' | 'timeout' | 'network_error';
+export interface RobloxAttempt {
+  status: RobloxCheckStatus;
+  http_status: number | null;
+  elapsed_ms: number;
+}
+export interface RobloxEndpointResult {
+  id: string;
+  attempts: RobloxAttempt[];
+}
+export interface RobloxReport {
+  schema_version: number;
+  scope: string;
+  checked_at: number;
+  stopped_on_rate_limit: boolean;
+  game_udp: string;
+  login: string;
+  fps: string;
+  endpoints: RobloxEndpointResult[];
+}
 
 export interface ProbeMetric {
   target: string;
@@ -37,6 +59,7 @@ export interface StrategyProbeResult {
   youtube_status: ProbeStatus;
   youtube_ms: number | null;
   youtube_evidence: ProbeEvidence;
+  youtube_video?: SpeedtestResult | null;
   discord_status: ProbeStatus;
   discord_ms: number | null;
   discord_evidence: ProbeEvidence;
@@ -83,6 +106,7 @@ export interface StrategyScreenResult {
 export interface SupervisorStatus {
   state: SupervisorState;
   pid: number | null;
+  capture_state?: CaptureState | null;
   active_strategy: string | null;
   /** True when the running engine was started with one-off custom arguments; absent from older backends. */
   active_custom_args?: boolean;
@@ -239,6 +263,8 @@ export interface SupervisorStatusResponse {
   engine_revision: number;
 }
 
+export type StartStrategy = (id: string, options?: { silent?: boolean; expected?: EngineSnapshot }) => Promise<void>;
+
 export interface EngineSnapshot {
   engine_revision: number;
   state: SupervisorState;
@@ -306,6 +332,7 @@ export interface AppSettings {
   last_update_check?: number | null;
   /** Watchdog: background strategy re-checks with auto-escalation. */
   watchdog_enabled?: boolean;
+  software_rendering?: boolean;
   /** Watchdog check interval in minutes. */
   watchdog_interval_minutes?: number;
   /** Auto-hostlist: the engine learns newly blocked domains itself. */
@@ -326,6 +353,7 @@ export type EconomyMode = 'auto' | 'on' | 'off';
 
 export interface NetworkContext {
   id: string | null;
+  tunnel_route: boolean | null;
   kind: string;
   metered: boolean | null;
   economy_mode: EconomyMode;
@@ -345,6 +373,7 @@ export interface UpdateInfo {
   release_url: string;
   asset_name: string;
   asset_size: number;
+  asset_sha256: string;
   published_at: string;
 }
 
@@ -453,6 +482,7 @@ export interface SmartHostsStatus {
 export type YoutubeNodeVerdict = "fast" | "throttled" | "unreachable" | "unknown" | "mixed";
 
 export interface YoutubeNodeProbe {
+  link_refused: boolean;
   host: string;
   verdict: YoutubeNodeVerdict;
   mbps: number;
@@ -470,6 +500,7 @@ export interface YoutubeSubstitutionTest {
 }
 
 export interface YoutubeCheckResult {
+  read_only: boolean;
   outcome: YoutubeNodeVerdict;
   nodes: YoutubeNodeProbe[];
   substitution: YoutubeSubstitutionTest[];
@@ -502,17 +533,17 @@ export interface AssetCheckResult {
   apply_error: string | null;
 }
 
+export type VideoStatus = 'received' | 'slow' | 'unavailable' | 'adaptive' | 'rejected' | 'unexpected' | 'unreachable' | 'interrupted'
+  | 'connect_timeout' | 'connect_failed' | 'response_timeout' | 'read_timeout' | 'truncated' | 'rate_limited' | 'recovered';
 export interface SpeedtestResult {
-  success: boolean;
-  speed_mbps: number;
-  mbps?: number;
-  duration_ms: number;
-  download_time_ms?: number;
+  status: VideoStatus;
+  first_failure?: VideoStatus | null;
+  first_attempt_ms?: number | null;
+  host: string | null;
+  http_status: number | null;
   bytes_downloaded: number;
-  resolution_tier: string;
-  quality_tier?: string;
-  message: string;
-  verdict?: string;
+  duration_ms: number;
+  speed_mbps: number | null;
 }
 
 export interface ListSyncItem {

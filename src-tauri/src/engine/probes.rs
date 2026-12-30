@@ -357,6 +357,9 @@ where
     metric.status = status;
     metric.latency_ms = median_ms;
     if has_rate_limit {
+        // A later 429 must survive selection of a representative sample. The
+        // caller uses this field to stop the whole run, independent of locale.
+        metric.http_status = Some(429);
         metric.message = format!(
             "Получен HTTP 429; немедленный повтор пропущен (полных успехов {}/{}).",
             successful,
@@ -415,6 +418,9 @@ pub struct StrategyProbeResult {
     pub youtube_status: ProbeStatus,
     pub youtube_ms: Option<u64>,
     pub youtube_evidence: ProbeEvidence,
+    /// A separate sample from the video CDN, only for interactive YouTube finals.
+    #[serde(default)]
+    pub youtube_video: Option<crate::engine::speedtest::SpeedtestResult>,
     pub discord_status: ProbeStatus,
     pub discord_ms: Option<u64>,
     pub discord_evidence: ProbeEvidence,
@@ -666,10 +672,11 @@ impl DiagnosticsService {
             .build().unwrap_or_default()).clone()
     }
 
-    /// A separate connection pool for each measured launch. Never reuse a
-    /// previous strategy's HTTP/2 session or route through a system proxy.
+    /// Compare fresh connections. Reusing the first request's idle socket
+    /// skips TCP/TLS setup on subsequent attempts, making a healthy path
+    /// look unstable. Normal dashboard requests still use their pool.
     pub fn for_strategy(&self) -> Result<Self, reqwest::Error> {
-        let client = Self::client_builder().no_proxy().build()?;
+        let client = Self::client_builder().no_proxy().pool_max_idle_per_host(0).build()?;
         Ok(Self {
             cache: self.cache.clone(),
             measuring: self.measuring.clone(),
@@ -1395,8 +1402,14 @@ mod tests {
             assert_eq!(metric.http_status, Some(204));
             connections.push(tokio::time::timeout(Duration::from_secs(1), seen.recv()).await.unwrap().unwrap());
         }
+        let strategy = service.for_strategy().unwrap();
+        for _ in 0..2 {
+            let metric = strategy.measure_endpoint("test", "127.0.0.1", addr.port(), &url).await;
+            assert_eq!(metric.http_status, Some(204));
+            connections.push(tokio::time::timeout(Duration::from_secs(1), seen.recv()).await.unwrap().unwrap());
+        }
         server.abort();
-        assert_eq!(connections, [1, 1, 2, 2]);
+        assert_eq!(connections, [1, 1, 2, 2, 3, 4]);
     }
 
     /// Behaviors for the local test HTTP server (one connection).
@@ -1596,6 +1609,20 @@ mod tests {
         assert_eq!(result.metric.status, ProbeStatus::Degraded);
         assert!(result.evidence.unstable);
         assert!(result.metric.message.contains("HTTP 429"));
+    }
+
+    #[tokio::test]
+    async fn later_rate_limit_overrides_representative_http_status() {
+        for before in [vec![120], vec![20, 680]] {
+            let attempts = before.len() + 1;
+            let mut samples = before.into_iter().map(|ms| synthetic_metric(ProbeStatus::Operational, Some(ms), Some(200)))
+                .chain(std::iter::once(synthetic_metric(ProbeStatus::Degraded, Some(33), Some(429))));
+            let result = super::repeat_probe("fixture", move || std::future::ready(samples.next().expect("retry after 429"))).await;
+            assert_eq!(result.metric.http_status, Some(429));
+            assert_eq!(result.evidence.attempt_count as usize, attempts);
+            assert!(result.evidence.unstable);
+            assert_ne!(result.metric.status, ProbeStatus::Operational);
+        }
     }
 
     #[tokio::test]
