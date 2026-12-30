@@ -437,6 +437,7 @@ export interface YoutubeNodeProbe {
   verdict: YoutubeNodeVerdict;
   mbps: number;
   bytes: number;
+  link_refused: boolean;
 }
 
 // One IP-substitution attempt from a Mixed check: a dead node

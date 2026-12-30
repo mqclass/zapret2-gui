@@ -20,9 +20,25 @@
 //! classifies the sustained throughput. It only ever runs on the user's
 //! machine, on explicit user request — throttling is a property of the
 //! user's provider route, so measuring from anywhere else is pointless.
-//! Honest outcomes: when YouTube does not hand out stream data (bot
+//! Stream URLs come from the Innertube player API (ANDROID player
+//! client): watch pages no longer embed classic `adaptiveFormats`
+//! URLs — since late 2026 the only videoplayback URL in
+//! `ytInitialPlayerResponse` is `serverAbrStreamingUrl`, a UMP
+//! manifest (`application/vnd.yt-ump`) that answers any plain range
+//! GET with 403, which made every check report Unreachable
+//! ("servers did not respond") regardless of the real node health.
+//! The ANDROID player context still returns classic signed
+//! `adaptiveFormats` URLs that honor range requests (verified
+//! 2026-12-27: HTTP 206 with the full 3 MiB payload). Watch-page
+//! scraping stays as a fallback for when the API refuses to talk to
+//! us. Honest outcomes: when YouTube does not hand out stream data (bot
 //! wall, consent wall, datacenter IP), the result is `Unknown` and
-//! nothing is blocked. Since 2026-11-12, unreachable nodes are blocked
+//! nothing is blocked. A link the server refuses is not node evidence
+//! either: UMP URLs answer every range GET with 403, so such probes
+//! come back `Unknown` with `link_refused` set and are excluded from
+//! the stored records, the substitution plan and the aggregate
+//! outcome — a refused link must never land a cluster on the blocklist.
+//! Since 2026-11-12, unreachable nodes are blocked
 //! too — but only when the same check found a live node (Dom.ru case,
 //! Flowseal #18730: foreign GGC cut off, the local cluster fine); a
 //! Fast+Unreachable mix is reported as `Mixed`, never as Fast.
@@ -157,6 +173,24 @@ fn remaining_until(deadline: Instant) -> Duration {
 /// `Unknown` when none yields streaming data.
 const TEST_VIDEO_IDS: &[&str] = &["aqz-KE-bpKQ", "dQw4w9WgXcQ", "LXb3EKWsInQ"];
 
+/// Innertube player API endpoint. `prettyPrint=false` keeps the
+/// response compact. The API key is not required for the ANDROID
+/// player client.
+const INNERTUBE_PLAYER_URL: &str =
+    "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
+
+/// Player client that still serves classic `adaptiveFormats` URLs
+/// (see the module docs). Pinned like the test videos: when YouTube
+/// retires it, the check degrades to the watch-page fallback instead
+/// of fabricating Unreachable verdicts.
+const INNERTUBE_CLIENT_NAME: &str = "ANDROID";
+const INNERTUBE_CLIENT_VERSION: &str = "20.10.38";
+
+/// The ANDROID app's own user agent, sent for the Innertube request
+/// only (per-request header overrides the probe client's browser UA).
+const INNERTUBE_ANDROID_UA: &str =
+    "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip";
+
 const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
 
 /// Per-node verdict of a throughput measurement.
@@ -182,6 +216,14 @@ pub struct YoutubeNodeProbe {
     /// Sustained throughput in Mbit/s (0 when nothing was downloaded).
     pub mbps: f64,
     pub bytes: u64,
+    /// True when the server answered at the HTTP level but refused this
+    /// link (any status other than 200/206 — the UMP manifest's 403 is
+    /// the live example): the refusal is a property of the URL, not of
+    /// the node's network health. Such a probe carries no evidence: it
+    /// stays `Unknown` and is excluded from the stored records, the
+    /// substitution plan, and the aggregate outcome either way.
+    #[serde(default)]
+    pub link_refused: bool,
 }
 
 /// One IP-substitution attempt, from a Mixed check: a dead node
@@ -293,6 +335,40 @@ pub fn extract_videoplayback_urls(html: &str) -> Vec<String> {
     out
 }
 
+/// Extracts classic signed videoplayback URLs from an Innertube
+/// `player` response: `streamingData.adaptiveFormats[].url` and
+/// `formats[].url`. Entries without a plain `url` (signatureCipher
+/// formats a raw HTTP client cannot play anyway) and non-googlevideo
+/// URLs are skipped; duplicates are dropped. The node-host guard and
+/// the per-node cap are applied later by [`unique_node_urls`].
+pub fn extract_innertube_stream_urls(body: &str) -> Vec<String> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut out: Vec<String> = Vec::new();
+    for list in ["adaptiveFormats", "formats"] {
+        let Some(arr) = v
+            .pointer(&format!("/streamingData/{list}"))
+            .and_then(|x| x.as_array())
+        else {
+            continue;
+        };
+        for f in arr {
+            let Some(url) = f.get("url").and_then(|u| u.as_str()) else {
+                continue;
+            };
+            if !url.contains("googlevideo.com/videoplayback") {
+                continue;
+            }
+            if seen.insert(url) {
+                out.push(url.to_string());
+            }
+        }
+    }
+    out
+}
+
 /// Host part of an https URL, without a URL-parser dependency.
 fn url_host(url: &str) -> Option<String> {
     let rest = url.strip_prefix("https://")?;
@@ -323,6 +399,22 @@ pub fn unique_node_urls(urls: &[String]) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// Accepts one source's extracted URLs only when at least one survives
+/// the node-host guard. A source can yield URLs that are unusable for
+/// measuring (non-node hosts; on UMP-era watch pages every URL is a
+/// manifest the server refuses anyway) — such a source must send the
+/// check to the next source/video instead of "succeeding" with nothing
+/// to probe. Pure, so the loop's stay-or-move-on gate is unit-tested
+/// without a network.
+fn usable_node_urls(urls: Option<Vec<String>>) -> Option<Vec<(String, String)>> {
+    let nodes = unique_node_urls(urls?.as_slice());
+    if nodes.is_empty() {
+        None
+    } else {
+        Some(nodes)
+    }
 }
 
 /// Merges fresh measurements into the stored detector records.
@@ -427,10 +519,56 @@ async fn fetch_mapping_node(client: &reqwest::Client, deadline: Instant) -> Opti
     parse_report_mapping(&text)
 }
 
-/// Downloads one watch page and extracts its videoplayback URLs.
-/// `None` on any failure (bot wall, consent wall, no streamingData) —
-/// the caller moves on to the next test video. Bounded by the check's
-/// overall deadline like every other stage.
+/// Asks the Innertube player API for one video's stream URLs, using
+/// the ANDROID player client. This is the PRIMARY url source: watch
+/// pages currently serve only a UMP `serverAbrStreamingUrl` that 403s
+/// plain range GETs (see the module docs), so scraping the page yields
+/// URLs the probe cannot measure. `None` on any failure (API change,
+/// bot wall, no streamingData) — the caller falls back to watch-page
+/// scraping. Bounded by the check's overall deadline like every stage.
+async fn fetch_innertube_urls(
+    client: &reqwest::Client,
+    video_id: &str,
+    deadline: Instant,
+) -> Option<Vec<String>> {
+    let body = format!(
+        r#"{{"context":{{"client":{{"clientName":"{name}","clientVersion":"{ver}","androidSdkVersion":30,"hl":"ru","gl":"RU"}}}},"videoId":"{id}"}}"#,
+        name = INNERTUBE_CLIENT_NAME,
+        ver = INNERTUBE_CLIENT_VERSION,
+        id = video_id,
+    );
+    let fetch = async {
+        let resp = client
+            .post(INNERTUBE_PLAYER_URL)
+            .header("Content-Type", "application/json")
+            .header("User-Agent", INNERTUBE_ANDROID_UA)
+            .body(body)
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let text = resp.text().await.ok()?;
+        let urls = extract_innertube_stream_urls(&text);
+        if urls.is_empty() {
+            None
+        } else {
+            Some(urls)
+        }
+    };
+    tokio::time::timeout(remaining_until(deadline), fetch)
+        .await
+        .ok()?
+}
+
+/// FALLBACK url source: downloads one watch page and extracts its
+/// videoplayback URLs. Kept for when the Innertube API refuses to talk
+/// to us; on today's pages the only extracted URL is the UMP manifest
+/// that 403s range probes, so this path alone cannot produce a
+/// meaningful check. `None` on any failure (bot wall, consent wall, no
+/// streamingData) — the caller moves on to the next test video.
+/// Bounded by the check's overall deadline like every other stage.
 async fn fetch_watch_urls(
     client: &reqwest::Client,
     video_id: &str,
@@ -474,6 +612,24 @@ fn read_failure_is_fatal(bytes: u64, read_failed: bool) -> bool {
     read_failed && bytes < MIN_SAMPLE_BYTES
 }
 
+/// Decides a probe's fate when no stream bytes will be measured.
+/// `answered_http` is true when the server sent an HTTP response the
+/// probe could not use (any status other than 200/206): that is a
+/// refusal of the *link* — UMP manifests answer every plain range GET
+/// with 403 `application/vnd.yt-ump` — and carries no evidence about
+/// the node's health, so it is `Unknown` with `link_refused` set.
+/// `false` means no answer at all (connect timeout, reset): a network
+/// level `Unreachable`. A refused link must never land a cluster on
+/// the blocklist. Pure, so the two failure classes are unit-tested
+/// without a network.
+fn no_sample_outcome(answered_http: bool) -> (NodeVerdict, bool) {
+    if answered_http {
+        (NodeVerdict::Unknown, true)
+    } else {
+        (NodeVerdict::Unreachable, false)
+    }
+}
+
 /// Measures one node's sustained throughput with a ~3 MiB range
 /// request against the original signed URL. Hosts are never rewritten
 /// by the probe: the signature is not known to survive that. The
@@ -482,7 +638,10 @@ fn read_failure_is_fatal(bytes: u64, read_failed: bool) -> bool {
 /// override) whether the signature survives, and hosts stays
 /// untouched either way. The verdict is computed from the bytes that
 /// actually arrived. The measurement window ends at the earlier of
-/// the per-host cap and the check's overall deadline.
+/// the per-host cap and the check's overall deadline. When no bytes
+/// arrive, a link refusal (HTTP status, e.g. the UMP manifest's 403)
+/// is `Unknown` with `link_refused` set — no node evidence — while a
+/// missing answer (timeout, reset) is an honest `Unreachable`.
 async fn probe_host(client: &reqwest::Client, url: &str, deadline: Instant) -> YoutubeNodeProbe {
     let fallback_host = url_host(url).unwrap_or_default();
     let started = Instant::now();
@@ -494,21 +653,28 @@ async fn probe_host(client: &reqwest::Client, url: &str, deadline: Instant) -> Y
     let mut resp = match tokio::time::timeout(remaining_until(limit), send).await {
         Ok(Ok(r)) => r,
         _ => {
+            // No answer at all: a network-level failure.
+            let (verdict, link_refused) = no_sample_outcome(false);
             return YoutubeNodeProbe {
                 host: fallback_host,
-                verdict: NodeVerdict::Unreachable,
+                verdict,
                 mbps: 0.0,
                 bytes: 0,
+                link_refused,
             };
         }
     };
     let status = resp.status();
     if status != reqwest::StatusCode::OK && status != reqwest::StatusCode::PARTIAL_CONTENT {
+        // The node answered but refused the link (UMP manifests 403
+        // any range GET): not evidence about the node's health.
+        let (verdict, link_refused) = no_sample_outcome(true);
         return YoutubeNodeProbe {
             host: fallback_host,
-            verdict: NodeVerdict::Unreachable,
+            verdict,
             mbps: 0.0,
             bytes: 0,
+            link_refused,
         };
     }
     // The node that actually served the stream (after any redirect) is
@@ -547,6 +713,7 @@ async fn probe_host(client: &reqwest::Client, url: &str, deadline: Instant) -> Y
         verdict,
         mbps,
         bytes,
+        link_refused: false,
     }
 }
 
@@ -731,24 +898,40 @@ pub async fn run_youtube_throttle_check() -> YoutubeCheckResult {
     let deadline = Instant::now() + OVERALL_BUDGET;
     result.mapping_node = fetch_mapping_node(client, deadline).await;
 
-    let mut page_urls: Vec<String> = Vec::new();
+    // A source only counts when its URLs leave at least one
+    // guard-valid node after unique_node_urls: extracted URLs with
+    // zero usable nodes (non-node hosts, UMP-only pages) send the
+    // check to the next source / next test video instead of
+    // "succeeding" with nothing to measure. Everything shares the
+    // one overall deadline.
+    let mut probed_urls: Vec<(String, String)> = Vec::new();
     for id in TEST_VIDEO_IDS {
         if Instant::now() >= deadline {
             break;
         }
-        if let Some(urls) = fetch_watch_urls(client, id, deadline).await {
-            page_urls = urls;
+        // Innertube first: it still returns classic adaptiveFormats
+        // URLs that honor range probes. Watch-page scraping is the
+        // fallback — pages currently serve only UMP URLs that refuse
+        // range GETs.
+        if let Some(nodes) = usable_node_urls(fetch_innertube_urls(client, id, deadline).await) {
+            probed_urls = nodes;
+            break;
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        if let Some(nodes) = usable_node_urls(fetch_watch_urls(client, id, deadline).await) {
+            probed_urls = nodes;
             break;
         }
     }
-    if page_urls.is_empty() {
-        // Honest Unknown: YouTube gave us no stream data to measure.
+    if probed_urls.is_empty() {
+        // Honest Unknown: no measurable stream URLs from any source.
         return result;
     }
 
     // Sequential on purpose: parallel downloads would distort each
     // other's throughput and the verdicts with it.
-    let probed_urls = unique_node_urls(&page_urls);
     let mut nodes: Vec<YoutubeNodeProbe> = Vec::new();
     for (_, url) in &probed_urls {
         if Instant::now() >= deadline {
@@ -934,6 +1117,118 @@ mod tests {
         // Non-googlevideo videoplayback URLs never pass the guard.
         let foreign = vec!["https://rr3---sn-aaaa-bb.example.com/videoplayback?x=1".to_string()];
         assert!(unique_node_urls(&foreign).is_empty());
+    }
+
+    #[test]
+    fn innertube_stream_urls_extracted() {
+        // Synthetic player response: two adaptiveFormats with direct
+        // URLs on two nodes, one signatureCipher entry (no url) and
+        // one non-googlevideo URL that must be ignored, plus a
+        // progressive format that is kept.
+        let body = r#"{"streamingData":{
+            "adaptiveFormats":[
+              {"url":"https:\/\/rr3---sn-aaaa-bb.googlevideo.com\/videoplayback?expire=1&itag=137","mimeType":"video/mp4"},
+              {"signatureCipher":"s=XXX&url=https%3A%2F%2Frr3---sn-aaaa-bb.googlevideo.com%2Fvideoplayback","itag":140},
+              {"url":"https:\/\/rr9---sn-cccc-dd.googlevideo.com\/videoplayback?expire=1&itag=137","mimeType":"video/mp4"},
+              {"url":"https:\/\/example.com\/videoplayback?x=1","mimeType":"video/mp4"}
+            ],
+            "formats":[
+              {"url":"https:\/\/rr3---sn-aaaa-bb.googlevideo.com\/videoplayback?expire=1&itag=18","mimeType":"video/mp4"}
+            ]
+        }}"#;
+        let urls = extract_innertube_stream_urls(body);
+        assert_eq!(urls.len(), 3);
+        assert!(urls.iter().all(|u| u.contains("googlevideo.com/videoplayback")));
+        assert!(urls.iter().any(|u| u.contains("rr3---sn-aaaa-bb")));
+        assert!(urls.iter().any(|u| u.contains("rr9---sn-cccc-dd")));
+        assert!(!urls.iter().any(|u| u.contains("example.com")));
+        // Garbage in, nothing out: a foreign body or a response
+        // without streamingData must degrade to the fallback, not to
+        // fabricated measurements.
+        assert!(extract_innertube_stream_urls("not json").is_empty());
+        assert!(extract_innertube_stream_urls("{}").is_empty());
+        assert!(extract_innertube_stream_urls(
+            r#"{"streamingData":{"formats":[{"signatureCipher":"s=X"}]}}"#
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn no_sample_outcome_distinguishes_refusal_from_network() {
+        // The server answered but refused the link (UMP manifests 403
+        // any range GET): no evidence about the node, Unknown and
+        // flagged — never an Unreachable that could arm the blocklist
+        // guard next to a fast node.
+        assert_eq!(
+            no_sample_outcome(true),
+            (NodeVerdict::Unknown, true)
+        );
+        // No answer at all (connect timeout, reset): a network-level
+        // failure and real evidence.
+        assert_eq!(
+            no_sample_outcome(false),
+            (NodeVerdict::Unreachable, false)
+        );
+    }
+
+    #[test]
+    fn usable_node_urls_gate_keeps_check_moving() {
+        // A source failure is not a usable source.
+        assert!(usable_node_urls(None).is_none());
+        // Extracted URLs that leave zero guard-valid nodes are not a
+        // usable source either — the check must try the next source
+        // or video instead of "succeeding" with nothing to probe.
+        assert!(usable_node_urls(Some(Vec::new())).is_none());
+        let non_node = vec![
+            "https://example.com/videoplayback?x=1".to_string(),
+            "https://googlevideo.com/videoplayback?x=1".to_string(),
+            "https://rr1---sn-x.googlevideo.com.evil.com/videoplayback?x=1".to_string(),
+        ];
+        assert!(usable_node_urls(Some(non_node)).is_none());
+        // The first usable source wins: one guard-valid node URL is
+        // enough, extra hosts ride along capped by MAX_PROBE_HOSTS.
+        let usable = vec![
+            "https://rr3---sn-aaaa-bb.googlevideo.com/videoplayback?expire=1".to_string(),
+            "https://rr9---sn-cccc-dd.googlevideo.com/videoplayback?expire=1".to_string(),
+        ];
+        let nodes = usable_node_urls(Some(usable)).expect("usable source");
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(nodes[0].0, "rr3---sn-aaaa-bb.googlevideo.com");
+    }
+
+    #[test]
+    fn merge_measurements_refused_link_is_never_recorded() {
+        use crate::platform::settings::YoutubeNodeRecord;
+        let now = 1_000_000;
+        let mut throttled: Vec<YoutubeNodeRecord> = Vec::new();
+        let mut fast: Vec<YoutubeNodeRecord> = Vec::new();
+        // The maintainer's regression case: a fast node next to a
+        // refused link. The fast node is recorded; the refused link
+        // (Unknown verdict — a 403 UMP refusal carries no evidence)
+        // must not reach either list even though a live node was
+        // found in the same check.
+        merge_measurements(
+            &mut throttled,
+            &mut fast,
+            &[
+                ("rr1---sn-live-aa.googlevideo.com".to_string(), NodeVerdict::Fast),
+                ("rr2---sn-ump-bb.googlevideo.com".to_string(), NodeVerdict::Unknown),
+            ],
+            now,
+        );
+        assert_eq!(fast.len(), 1);
+        assert!(throttled.is_empty());
+        // Refused links alone change nothing either.
+        let mut throttled: Vec<YoutubeNodeRecord> = Vec::new();
+        let mut fast: Vec<YoutubeNodeRecord> = Vec::new();
+        merge_measurements(
+            &mut throttled,
+            &mut fast,
+            &[("rr2---sn-ump-bb.googlevideo.com".to_string(), NodeVerdict::Unknown)],
+            now,
+        );
+        assert!(throttled.is_empty());
+        assert!(fast.is_empty());
     }
 
     #[test]
@@ -1159,6 +1454,7 @@ mod tests {
             verdict,
             mbps: 0.0,
             bytes: 0,
+            link_refused: false,
         };
         // The Dom.ru shape: live nodes next to dead ones is Mixed,
         // never Fast.
@@ -1217,6 +1513,7 @@ mod tests {
             verdict,
             mbps: 0.0,
             bytes: 0,
+            link_refused: false,
         };
         let urls = vec![
             (
@@ -1255,6 +1552,7 @@ mod tests {
             verdict,
             mbps: 0.0,
             bytes: 0,
+            link_refused: false,
         };
         // Five dead nodes and one live: only the first three dead,
         // in page order, get tested.
@@ -1285,6 +1583,7 @@ mod tests {
             verdict,
             mbps: 0.0,
             bytes: 0,
+            link_refused: false,
         };
         // The first dead node has no sample URL (defensive case: an
         // Unreachable probe always keeps its URL host, so this should
