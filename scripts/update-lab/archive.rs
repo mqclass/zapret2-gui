@@ -2,6 +2,9 @@
 // substituted: install_update will independently hash and extract this ZIP.
 pub async fn download_update(_: AppHandle, confirmed: UpdateInfo) -> Result<PathBuf, String> {
     assert_eq!(confirmed.asset_name, "fixture.zip");
+    assert_eq!(confirmed.current_version, env!("CARGO_PKG_VERSION"));
+    let tag = format!("v{}", confirmed.latest_version);
+    assert!(newer_stable_release(env!("CARGO_PKG_VERSION"), &tag));
     let root = std::path::PathBuf::from(std::env::var_os("Z2_LAB_ROOT").unwrap());
     let mode = std::env::var("Z2_LAB_MODE").unwrap();
     let work_dir = root.join("work");
@@ -36,7 +39,7 @@ pub async fn download_update(_: AppHandle, confirmed: UpdateInfo) -> Result<Path
     validate_package(&staging)?;
     if mode == "tamper" { fs::write(&zip_path, b"incomplete").unwrap(); }
     *STAGED_UPDATE.write() = Some(StagedRecord {
-        zip_path, work_dir, expected_sha256, tag: "v1.8.0".into(),
+        zip_path, work_dir, expected_sha256, tag,
     });
     Ok(staging)
 }

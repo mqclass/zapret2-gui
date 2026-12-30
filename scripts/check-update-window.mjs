@@ -45,7 +45,13 @@ async function compile() {
   mkdirSync(join(root, 'lists'));
   copyFileSync('lists/youtube-bad-nodes.txt', join(root, 'lists/youtube-bad-nodes.txt'));
   const dist = join(root, 'dist');
-  await build({ configFile: false, publicDir: false, logLevel: 'warn', build: {
+  const current = JSON.parse(read('package.json')).version;
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(current);
+  assert(match, `Invalid app version: ${current}`);
+  const next = `${match[1]}.${match[2]}.${Number(match[3]) + 1}`;
+  console.log(`Isolated update fixture: ${current} -> ${next}`);
+  await build({ configFile: false, publicDir: false, logLevel: 'warn',
+    define: { __LAB_VERSIONS__: JSON.stringify({ current_version: current, latest_version: next }) }, build: {
     outDir: dist, emptyOutDir: true, target: 'esnext', rollupOptions: { input: resolve('scripts/update-lab/window.tsx'),
       output: { entryFileNames: 'window.js' } },
   } });

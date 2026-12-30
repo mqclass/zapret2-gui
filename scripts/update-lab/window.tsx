@@ -6,6 +6,8 @@ import { UpdateDialog } from '../../src/components/UpdateDialog';
 import { captureUpdateRun, installDownloadedUpdate, startAndConfirm } from '../../src/utils/engineActions';
 import { liveStatus } from '../../src/utils/watchdog';
 
+declare const __LAB_VERSIONS__: { current_version: string; latest_version: string };
+
 async function finish(result: string) {
   const status = await liveStatus().catch(() => null);
   return invoke('lab_finish', { report: { result, status } });
@@ -23,8 +25,8 @@ async function run() {
   const idle = mode === 'idle' || mode === 'success-idle';
   if (!idle) await startAndConfirm('original');
   const locale = await initialLanguage();
-  const info = { latest_version: '1.8.0', release_notes: 'Local test', release_url: '', asset_sha256: 'a'.repeat(64),
-    asset_name: 'fixture.zip', asset_size: 1, published_at: '2026-12-29', current_version: '1.7.0', update_available: true };
+  const info = { ...__LAB_VERSIONS__, release_notes: 'Local test', release_url: '', asset_sha256: 'a'.repeat(64),
+    asset_name: 'fixture.zip', asset_size: 1, published_at: '2026-12-29', update_available: true };
   const confirm = async () => {
     try {
       const original = await captureUpdateRun();
