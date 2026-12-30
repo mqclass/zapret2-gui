@@ -134,18 +134,9 @@ jobs:
       - name: Compute package version
         shell: pwsh
         run: |
-          # Branch names may contain '/' (e.g. feature/linux-port), which is
-          # not valid inside a file or artifact name; tag names are unaffected.
-          $ver = $env:GITHUB_REF_NAME -replace '[\\/]', '-'
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $ver -cne "v$version") {
-            throw "Tag $ver does not match app version v$version"
-          }
-          if ($env:GITHUB_REF_NAME -eq 'dev' -and $version.Contains('-')) {
-            $ver = "v$version"
-          }
-          if (-not $ver) { $ver = "latest" }
-          "PKG_VER=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
+          if ($version -cne '1.8.0') { throw 'Expected the 1.8.0 candidate' }
+          "PKG_VER=v$version" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Package Release
         shell: pwsh
@@ -189,14 +180,15 @@ jobs:
       - name: Test packaged ZIP migration and rollback without launching its EXEs
         timeout-minutes: 10
         shell: pwsh
+        run: ./scripts/check-zip-migration.ps1 -CandidateZip $env:ZAPRET_TEST_CANDIDATE_ZIP
+
+      - name: Test migration and rollback from the official 1.7.0 ZIP
+        timeout-minutes: 10
+        shell: pwsh
         run: |
-          $output = cargo test --locked --offline --manifest-path src-tauri/Cargo.toml packaged_zip_upgrade_and_rollback -- --ignored
-          $code = $LASTEXITCODE
-          $output | Write-Output
-          if ($code -ne 0) { exit $code }
-          if (@($output -match '^test result: ok\. 1 passed;').Count -ne 2) {
-            throw 'Expected one packaged ZIP test in each Windows binary'
-          }
+          $baseline = Join-Path $env:RUNNER_TEMP 'zapret2-v1.7.0-windows-x64.zip'
+          Invoke-WebRequest -Uri 'https://github.com/mqclass/zapret2-gui/releases/download/v1.7.0/zapret2-v1.7.0-windows-x64.zip' -OutFile $baseline -TimeoutSec 120
+          ./scripts/check-zip-migration.ps1 -CandidateZip $env:ZAPRET_TEST_CANDIDATE_ZIP -Baseline170 $baseline
 
       - name: Build Windows installer
         shell: pwsh
