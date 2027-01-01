@@ -6,8 +6,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/mqclass/zapret2-gui/releases/latest"><img src="https://img.shields.io/github/v/release/mqclass/zapret2-gui?style=flat-square&label=Windows%20x64&color=EA580C" alt="Stable Windows x64 release" /></a>
-  <a href="https://github.com/mqclass/zapret2-gui/releases"><img src="https://img.shields.io/github/downloads/mqclass/zapret2-gui/total?style=flat-square&label=Downloads&color=475569" alt="GitHub downloads" /></a>
+  <a href="https://github.com/mqclass/zapret2-gui/releases/latest"><img src="assets/badges/windows.svg" alt="Stable Windows x64 release" /></a>
+  <a href="https://github.com/mqclass/zapret2-gui/releases"><img src="assets/badges/downloads-en.svg" alt="Windows downloads" title="All Windows installer and ZIP downloads from GitHub, including updates and repeat downloads. Scheduled to refresh every 6 hours." /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-475569?style=flat-square" alt="MIT license" /></a>
 </p>
 
