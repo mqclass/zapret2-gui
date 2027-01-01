@@ -28,8 +28,21 @@ import type {
   EngineSnapshot,
   StrategyScreenResult,
   SupervisorStatusResponse,
+  ProbeEvidence,
 } from "../types";
 import { formatErrorMessage } from "./error";
+
+const unavailableEvidence = (measurement_scope: string): ProbeEvidence => ({
+  schema_version: 1,
+  measurement_scope,
+  attempt_count: 0,
+  success_count: 0,
+  attempt_messages: [],
+  median_ms: null,
+  mean_ms: null,
+  spread_ms: null,
+  unstable: false,
+});
 
 export async function installedCandidates(defaults: string[]): Promise<string[]> {
   const list = await invoke<LuaStrategy[]>("list_strategies");
@@ -38,10 +51,24 @@ export async function installedCandidates(defaults: string[]): Promise<string[]>
   return Array.from(new Set([...defaults.filter(id => ids.has(id)), ...custom]));
 }
 
-export async function liveStatus(): Promise<EngineSnapshot> {
-  const { supervisor, engine_revision } = await invoke<SupervisorStatusResponse>('get_supervisor_status', { live: true });
-  const { state, pid, active_strategy, active_custom_args = false } = supervisor;
-  return { state, pid, active_strategy, active_custom_args, engine_revision };
+export async function liveStatus(waitForStartup = false): Promise<EngineSnapshot> {
+  // A process can exit between the supervisor's 500 ms monitor ticks.
+  // Wait for its actual successor or Stopped before deciding what we own.
+  for (let attempt = 0; ; attempt++) {
+    const { supervisor, engine_revision, supervisor_fresh } = await invoke<SupervisorStatusResponse>('get_supervisor_status', { live: true });
+    // Old services can omit capture_state. An explicit failure to read the
+    // process is different: give it the same grace period as an observed exit.
+    // Engines without a capture message still need a bounded startup window.
+    // Only the first second of an explicitly pending launch needs this grace.
+    const pending = waitForStartup && supervisor.capture_state === 'pending' &&
+      supervisor.uptime_secs < 1 && attempt < 9;
+    if (!pending && supervisor_fresh !== false && supervisor.capture_state !== 'exited' && supervisor.capture_state !== 'unknown') {
+      const { state, pid, active_strategy, active_custom_args = false } = supervisor;
+      return { state, pid, active_strategy, active_custom_args, engine_revision };
+    }
+    if (!pending && attempt >= 5) throw new Error('ENGINE_CHANGED');
+    await new Promise(resolve => setTimeout(resolve, 120));
+  }
 }
 
 export type RunningPreset = EngineSnapshot & { pid: number; active_strategy: string };
@@ -57,6 +84,11 @@ export function sameRun(status: EngineSnapshot, expected: EngineSnapshot): boole
 }
 
 export function afterProbe(previous: EngineSnapshot, result: StrategyScreenResult): EngineSnapshot {
+  // Only a confirmed exit permits continuing from Stopped. A manual stop
+  // still wins because it changes engine_revision, even after a crash.
+  if (result.error === 'PROBE_ENGINE_EXITED') {
+    return { ...previous, state: 'stopped', pid: null, active_strategy: null };
+  }
   return result.engine_pid ? { ...previous, state: 'running', pid: result.engine_pid, active_strategy: result.strategy_id } : previous;
 }
 
@@ -78,7 +110,7 @@ export async function restoreAfterCycle(original: RunningPreset, owned: EngineSn
   for (let attempt = 0; ; attempt++) {
     let current: EngineSnapshot;
     try {
-      current = await liveStatus();
+      current = await liveStatus(attempted);
     } catch {
       if (attempt >= 2) return { state: 'failed', currentId: '' };
       await new Promise(resolve => setTimeout(resolve, 500));
@@ -94,16 +126,49 @@ export async function restoreAfterCycle(original: RunningPreset, owned: EngineSn
       attempted = true;
       await invoke('start_supervisor', { strategyId: original.active_strategy, expected: current });
     } catch (err) {
-      if (formatErrorMessage(err) === 'ENGINE_CHANGED') return { state: 'interrupted' };
+      const code = formatErrorMessage(err);
+      if (code === 'ENGINE_CHANGED') return { state: 'interrupted' };
+      // The service already performed its single loader retry. A second
+      // start from here would re-arm it and hide a persistent DLL failure.
+      if (code === 'ENGINE_DLL_INIT_FAILED') return { state: 'failed', currentId: '' };
     }
     if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 500));
   }
+}
+
+// Both manual workflows can start with the engine off. A successful stop
+// request alone does not confirm the final state, especially across IPC.
+export async function restoreProbeState(initial: EngineSnapshot, owned: EngineSnapshot): Promise<EngineSnapshot> {
+  if (runningPreset(initial)) {
+    const result = await restoreAfterCycle(initial, owned);
+    if (result.state === 'restored') return result.run;
+    throw new Error(result.state === 'interrupted' ? 'ENGINE_CHANGED' : 'RESTORE_FAILED');
+  }
+  const read = () => liveStatus().catch(() => { throw new Error('RESTORE_FAILED'); });
+  const current = await read();
+  if (current.engine_revision !== initial.engine_revision || !ownsEngine(current, owned)) throw new Error('ENGINE_CHANGED');
+  if (current.state === 'stopped') return current;
+  try {
+    await invoke('stop_supervisor', { expected: current });
+  } catch (error) {
+    if (formatErrorMessage(error) === 'ENGINE_CHANGED') throw error;
+    // A lost response can still mean the stop succeeded. Never retry it
+    // against a new process; confirm the live state below.
+  }
+  const stopped = await read();
+  if (stopped.engine_revision !== initial.engine_revision) throw new Error('ENGINE_CHANGED');
+  if (stopped.state !== 'stopped') throw new Error('RESTORE_FAILED');
+  return stopped;
 }
 
 /* Shared probe-cycle state (module-level: App, DiagnosticsCard and the
  * watchdog hook all run in the same webview). */
 
 let autoTuneModalOpen = false;
+let comparing = false;
+
+export function setComparisonOpen(value: boolean): void { comparing = value; }
+export function isComparisonOpen(): boolean { return comparing; }
 
 export function setAutoTuneModalOpenFlag(open: boolean): void {
   autoTuneModalOpen = open;
@@ -133,6 +198,15 @@ export function onProbeCycleEnd(listener: () => void) {
 
 export function isProbeCycleRunning(): boolean {
   return probeCycleRunning;
+}
+
+// The DNS page can unmount while a measurement is running. Use the same
+// process-wide guard as profile comparisons and release it even on IPC loss.
+export async function withVideoCheck<T>(action: () => Promise<T>): Promise<T> {
+  if (probeCycleRunning || autoTuneModalOpen || classifierModalOpen || comparing) throw new Error('VIDEO_BUSY');
+  setProbeCycleRunning(true);
+  try { return await action(); }
+  finally { setProbeCycleRunning(false); }
 }
 
 export function setProbeCycleRunning(running: boolean): void {
@@ -253,7 +327,7 @@ export async function runHeadlessAutoTune(
           }
           results.push(res);
           owned = afterProbe(owned, res);
-          if (res.error && /ADMIN_REQUIRED|SVC_UNREACHABLE|ENGINE_CHANGED|APP_EXITING|NETWORK_/.test(res.error)) {
+          if (res.error && /ADMIN_REQUIRED|SVC_UNREACHABLE|ENGINE_CHANGED|APP_EXITING|NETWORK_|PROBE_RATE_LIMITED/.test(res.error)) {
             results.length = 0;
             break;
           }
@@ -267,8 +341,11 @@ export async function runHeadlessAutoTune(
             youtube_ms: null,
             discord_status: "blocked",
             discord_ms: null,
-            voice_status: "blocked",
-            voice_ms: null,
+            discord_cdn_status: "blocked",
+            discord_cdn_ms: null,
+            youtube_evidence: unavailableEvidence('youtube_web_body'),
+            discord_evidence: unavailableEvidence('discord_gateway'),
+            discord_cdn_evidence: unavailableEvidence('discord_cdn_image'),
             score: 0,
             average_ping_ms: null,
             engine_running: false,

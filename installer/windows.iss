@@ -12,11 +12,18 @@
   #error OutputDir is required
 #endif
 
+; PE fixed versions need four numbers. Keep any prerelease suffix in the text fields.
+#define NumericVersion Copy(AppVersion, 1, Pos("-", AppVersion + "-") - 1) + ".0"
+
 [Setup]
 AppId={{9286B3B0-2F67-4730-B075-DA9D6F43EBC9}
 AppName=zapret2-gui
 AppVersion={#AppVersion}
 AppVerName=zapret2-gui {#AppVersion}
+VersionInfoVersion={#NumericVersion}
+VersionInfoTextVersion={#AppVersion}
+VersionInfoProductVersion={#NumericVersion}
+VersionInfoProductTextVersion={#AppVersion}
 AppPublisher=mqclass
 AppPublisherURL=https://github.com/mqclass/zapret2-gui
 AppSupportURL=https://github.com/mqclass/zapret2-gui/issues

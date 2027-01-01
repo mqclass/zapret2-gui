@@ -50,6 +50,12 @@ pub enum ProcessError {
     #[error("Failed to spawn process: {0}")]
     SpawnFailed(#[source] io::Error),
 
+    #[error("ENGINE_DLL_INIT_FAILED")]
+    DllInitFailed,
+
+    #[error("ENGINE_CHANGED")]
+    LaunchSuperseded,
+
     #[error("Spawned process has no raw handle")]
     MissingRawHandle,
 
@@ -303,11 +309,11 @@ pub fn discover_strategies() -> Result<Vec<LuaStrategy>, ProcessError> {
 
     list.push(LuaStrategy {
         id: "flowseal-fake-tls-auto".into(),
-        name: "Flowseal FAKE TLS AUTO (Игровой)".into(),
+        name: "Flowseal FAKE TLS AUTO".into(),
         filename: "general (FAKE TLS AUTO).bat (winws)".into(),
         path: PathBuf::from("presets/flowseal-fake-tls-auto"),
         size_bytes: 4017,
-        description: "Discord Голос + Минимальный пинг в онлайн-играх".into(),
+        description: "Discord Voice · GAME MODE включается отдельно".into(),
         engine: "winws".into(),
         category: "flowseal".into(),
         custom_args: None,
@@ -530,6 +536,9 @@ pub fn spawn_process(
     cmd.args(args);
     cmd.current_dir(bin_dir);
     cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    // An interrupted launch (including the DLL initialization check) must
+    // not leave a child running outside the supervisor's active slot.
+    cmd.kill_on_drop(true);
     cmd.stdin(std::process::Stdio::null());
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());

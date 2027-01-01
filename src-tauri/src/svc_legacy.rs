@@ -20,6 +20,12 @@ mod svc_client;
 mod svc_ipc;
 #[path = "svc_server.rs"]
 mod svc_server;
+#[cfg(all(windows, feature = "native-status"))]
+#[path = "status_pipe.rs"]
+mod status_pipe;
+#[cfg(all(windows, feature = "native-stop"))]
+#[path = "stop_pipe.rs"]
+mod stop_pipe;
 
 #[path = "engine_api.rs"]
 mod engine_api;
@@ -43,6 +49,10 @@ struct Args {
     /// Print version and exit.
     #[arg(long)]
     version_info: bool,
+    /// Permit the sibling Labs client to request a guarded stop of a preset.
+    #[cfg(all(windows, feature = "native-stop"))]
+    #[arg(long)]
+    native_stop: bool,
 }
 
 /// Returns false when another svc instance already holds the mutex.
@@ -177,6 +187,13 @@ async fn main() {
     );
 
     // Serve GUI clients until Ctrl+C.
+    #[cfg(all(windows, feature = "native-status"))]
+    let status_task = tokio::spawn(status_pipe::serve(supervisor.clone()));
+    #[cfg(all(windows, feature = "native-stop"))]
+    let stop_task = args.native_stop.then(|| {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        (send, tokio::spawn(stop_pipe::serve(supervisor.clone(), receive)))
+    });
     let server_task = tokio::spawn(run_pipe_server(
         supervisor.clone(),
         tgproxy.clone(),
@@ -186,6 +203,13 @@ async fn main() {
     tokio::signal::ctrl_c().await.ok();
     println!("zapret2-svc shutting down...");
     server_task.abort();
+    #[cfg(all(windows, feature = "native-status"))]
+    status_task.abort();
+    #[cfg(all(windows, feature = "native-stop"))]
+    if let Some((send, task)) = stop_task {
+        let _ = send.send(());
+        let _ = task.await;
+    }
     let _ = tgproxy.stop().await;
     let _ = supervisor.stop().await;
 }

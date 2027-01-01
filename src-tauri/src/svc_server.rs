@@ -250,6 +250,21 @@ async fn handle_client<S>(
                         subscription.update(&event_tx, state_only);
                         if write_msg(&writer, &ServerMessage::ok()).await.is_err() { break; }
                     }
+                    ClientMessage::ShutdownIfIdle => {
+                        let Some(_idle) = supervisor.reserve_idle_for_update() else {
+                            let _ = write_msg(&writer, &ServerMessage::err("ENGINE_CHANGED")).await;
+                            continue;
+                        };
+                        if shutting_down.swap(true, Ordering::SeqCst) {
+                            let _ = write_msg(&writer, &ServerMessage::err("APP_EXITING")).await;
+                            continue;
+                        }
+                        // No engine stop here: the service is already idle.
+                        // A maintenance restart must preserve bridge preferences.
+                        let _ = tgproxy.stop_transient().await;
+                        let _ = write_msg(&writer, &ServerMessage::ok()).await;
+                        std::process::exit(0);
+                    }
                     ClientMessage::Shutdown => {
                         shutting_down.store(true, Ordering::SeqCst);
                         let _ = write_msg(&writer, &ServerMessage::ok()).await;

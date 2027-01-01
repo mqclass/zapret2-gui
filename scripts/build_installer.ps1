@@ -37,6 +37,16 @@ if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notm
 if ($LASTEXITCODE -ne 0) { throw "Installer compilation failed: $LASTEXITCODE" }
 $setup = Join-Path $output "zapret2-v$version-windows-x64-setup.exe"
 if (!(Test-Path -LiteralPath $setup)) { throw 'Installer output missing' }
+$info = [Diagnostics.FileVersionInfo]::GetVersionInfo($setup)
+$numeric = ($version -split '-', 2)[0] + '.0'
+$fileNumeric = @($info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart) -join '.'
+$productNumeric = @($info.ProductMajorPart, $info.ProductMinorPart, $info.ProductBuildPart, $info.ProductPrivatePart) -join '.'
+# Inno Setup pads PE strings and limits FileVersion to 20 and ProductVersion to 50 characters.
+if ($fileNumeric -cne $numeric -or $productNumeric -cne $numeric -or
+    ([string]$info.FileVersion).TrimEnd() -cne $version.Substring(0, [Math]::Min(20, $version.Length)) -or
+    ([string]$info.ProductVersion).TrimEnd() -cne $version.Substring(0, [Math]::Min(50, $version.Length))) {
+    throw "Installer version mismatch: expected $version ($numeric), got $($info.FileVersion) ($fileNumeric), $($info.ProductVersion) ($productNumeric)"
+}
 $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText("$setup.sha256", "$hash  $([IO.Path]::GetFileName($setup))`n", [Text.UTF8Encoding]::new($false))
 Get-Item -LiteralPath $setup | Select-Object FullName,Length

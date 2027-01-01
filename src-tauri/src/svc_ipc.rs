@@ -91,6 +91,9 @@ pub enum ClientMessage {
     /// Graceful shutdown: stop the engine and terminate the svc process.
     /// Used by the updater/installer so the exe can be replaced.
     Shutdown,
+    /// Update handoff only. Older v2 peers reject this command; never retry
+    /// it as unconditional Shutdown, which could stop a replacement engine.
+    ShutdownIfIdle,
     /// Start the embedded Telegram MTProto→WebSocket bridge.
     TgproxyStart,
     /// Stop the Telegram bridge.

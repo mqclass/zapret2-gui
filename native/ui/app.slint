@@ -1,0 +1,384 @@
+import { AboutSlint, Palette } from "std-widgets.slint";
+import { Look, NavItem, Action, Fact, Landscape, Control, IconAction } from "controls.slint";
+
+export enum Signal { neutral, active, warning }
+export struct Snapshot {
+    title: string, detail: string, version: string, profile: string,
+    uptime: string, capture: string, report: string, received: bool, signal: Signal,
+}
+
+export struct Check { time: string, title: string, signal: Signal }
+
+component Indicator inherits Rectangle {
+    in property <Signal> signal;
+    width: 8px;
+    Rectangle {
+        height: 8px; border-radius: 4px;
+        background: root.signal == Signal.active ? #68e0af : root.signal == Signal.warning ? #ffac62 : Look.muted;
+    }
+}
+
+component Panel inherits Rectangle {
+    background: Look.panel;
+    border-width: 1px;
+    border-color: Look.rule;
+    border-radius: 16px;
+}
+
+component Heading inherits Text { font-size: 18px; font-weight: 650; color: Look.text; }
+component Hint inherits Text { font-size: 14px; color: Look.muted; wrap: word-wrap; }
+
+component Stamp inherits Text {
+    in property <bool> busy;
+    in property <bool> received;
+    in property <bool> stale;
+    in property <string> time;
+    text: busy ? "Запрос…" : (stale ? "Устарело · " : received ? "Снимок на " : "Попытка в ") + time;
+    color: stale && !busy ? #ffba7f : Look.muted;
+    font-size: 14px;
+    vertical-alignment: center;
+}
+
+export component Mini inherits Window {
+    icon: @image-url("icons/labs.svg");
+    title: "Незапретка Labs · Мини" + (pinned ? " · Закреплено" : "") + (tray-error ? " · Трей недоступен" : "");
+    width: 396px;
+    height: 208px;
+    background: Look.shell;
+    in property <Snapshot> data;
+    in property <string> checked-at;
+    in property <bool> busy;
+    in property <bool> demo;
+    in property <bool> control-mode;
+    in property <bool> stale;
+    in property <bool> restore-error;
+    in-out property <int> theme <=> Look.choice;
+    in-out property <bool> pinned;
+    in property <bool> pin-error;
+    in property <bool> tray-error;
+    callback hide-to-tray();
+    callback toggle-pin();
+    callback refresh();
+    callback expand();
+    VerticalLayout {
+        padding: 12px;
+        spacing: 10px;
+        Landscape {
+            border-radius: 14px;
+            vertical-stretch: 1;
+            VerticalLayout {
+                x: 0;
+                width: 242px;
+                alignment: center;
+                padding-left: 15px;
+                spacing: 7px;
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 7px;
+                    Indicator { signal: root.stale ? Signal.neutral : root.data.signal; }
+                    Text { text: root.demo ? "ДЕМО · ПРИМЕР" : root.control-mode ? "СЛУЖБА · LABS" : "ТОЛЬКО ЧТЕНИЕ"; color: Look.muted; font-weight: 650; font-size: 11px; letter-spacing: 1px; }
+                }
+                Text { text: root.data.title; color: Look.text; font-weight: 700; font-size: 19px; wrap: word-wrap; }
+                Text {
+                    text: root.tray-error ? "Трей Windows недоступен" : root.restore-error ? "Не удалось открыть большое окно" : root.pin-error ? "Ошибка закрепления окна" : !root.data.received ? "Состояние неизвестно" : root.data.profile == "—" ? "Служба " + root.data.version : root.data.profile;
+                    color: root.tray-error || root.restore-error || root.pin-error ? #ffba7f : #ddd8e5;
+                    font-size: 14px;
+                    overflow: elide;
+                }
+            }
+        }
+        HorizontalLayout {
+            height: 36px;
+            padding-left: 4px;
+            spacing: 8px;
+            Stamp { busy: root.busy; time: root.checked-at; received: root.data.received; stale: root.stale; font-size: 13px; }
+            Rectangle { horizontal-stretch: 1; }
+            IconAction { label: "Свернуть в трей"; icon: @image-url("icons/tray.svg"); activated => { root.hide-to-tray(); } }
+            IconAction {
+                label: root.pinned ? "Открепить окно" : "Поверх других окон";
+                icon: @image-url("icons/pin.svg");
+                selected: root.pinned;
+                accessible-checkable: true;
+                accessible-checked: root.pinned;
+                activated => { root.toggle-pin(); }
+            }
+            IconAction {
+                label: root.demo ? (root.control-mode ? "Повторить пример" : "Следующий пример") : "Обновить статус";
+                icon: @image-url("icons/refresh.svg");
+                enabled: !root.busy;
+                activated => { root.refresh(); }
+            }
+            IconAction { label: "Вернуться в приложение"; icon: @image-url("icons/expand.svg"); activated => { root.expand(); } }
+        }
+    }
+}
+
+export component Dashboard inherits Window {
+    out property <image> labs-icon: @image-url("icons/labs.svg");
+    icon: labs-icon;
+    title: "Незапретка Labs · Нативный интерфейс" + (demo && control-mode ? " · Демо · " + (confirm-stop ? "Остановить движок?" : data.title) : "") + (tray-error ? " · Трей недоступен" : "");
+    min-width: 700px;
+    preferred-width: 990px;
+    min-height: 440px;
+    preferred-height: 620px;
+    background: Look.shell;
+    default-font-size: 15px;
+    in property <Snapshot> data;
+    in property <bool> busy;
+    in property <bool> demo;
+    in property <bool> control-mode;
+    in property <bool> can-stop;
+    in-out property <bool> confirm-stop;
+    callback stop-engine();
+    changed page => { root.confirm-stop = false; }
+    in property <bool> stale;
+    in property <bool> mini-error;
+    in property <bool> save-error;
+    in property <bool> tray-error;
+    in property <string> checked-at;
+    in property <[Check]> history;
+    in-out property <int> page: 0;
+    in-out property <bool> collapsed;
+    in-out property <int> theme <=> Look.choice;
+    private property <bool> narrow: self.width < 850px;
+    private property <bool> compact: narrow || collapsed;
+    private property <bool> short: self.height < 540px;
+    private property <[string]> pages: ["Обзор", "История", "Отчёт", "Оформление", "О программе"];
+    callback refresh();
+    callback open-mini();
+    callback reveal();
+    callback hide-to-tray();
+    callback install-tray() -> bool;
+    callback remove-tray();
+    callback sync-mini();
+    callback snapshot-updated();
+    callback save-appearance();
+    init => { Palette.color-scheme = ColorScheme.dark; }
+
+    HorizontalLayout {
+        x: 0; y: 0; width: 100%; height: 100%;
+        Rectangle {
+            width: root.compact ? 68px : 200px;
+            background: Look.panel.darker(0.13);
+            Rectangle { x: parent.width - 1px; width: 1px; background: Look.rule; }
+            VerticalLayout {
+                padding: 11px;
+                padding-top: root.short ? 14px : 22px;
+                spacing: 5px;
+                Rectangle {
+                    height: 39px;
+                    Rectangle {
+                        width: 35px; height: 35px; x: 6px;
+                        background: @linear-gradient(145deg, Look.current.horizon, Look.accent 48%, Look.current.middle);
+                        border-radius: 11px;
+                        Image { source: @image-url("icons/mark.svg"); width: 32px; height: 32px; }
+                    }
+                    if !root.compact : Text { x: 51px; text: "Незапретка"; font-size: 19px; font-weight: 700; color: Look.text; }
+                }
+                Rectangle { height: root.short ? 9px : 21px; }
+                for item[i] in [@image-url("icons/home.svg"), @image-url("icons/history.svg"), @image-url("icons/report.svg")] : NavItem {
+                    icon: item; label: root.pages[i]; active: root.page == i; compact: root.compact;
+                    activated => { root.page = i; }
+                }
+                Rectangle { vertical-stretch: 1; }
+                for item[i] in [@image-url("icons/style.svg"), @image-url("icons/info.svg")] : NavItem {
+                    icon: item; label: root.pages[i + 3]; active: root.page == i + 3; compact: root.compact;
+                    activated => { root.page = i + 3; }
+                }
+                if !root.narrow : Rectangle { height: 14px; Rectangle { height: 1px; width: 88%; background: Look.rule; } }
+                if !root.narrow : NavItem {
+                    accessible-checkable: false;
+                    accessible-expandable: true;
+                    accessible-expanded: !root.collapsed;
+                    icon: @image-url("icons/sidebar.svg"); label: root.collapsed ? "Развернуть меню" : "Свернуть меню"; compact: root.compact;
+                    activated => { root.collapsed = !root.collapsed; root.save-appearance(); }
+                }
+            }
+        }
+        VerticalLayout {
+            padding: root.short ? 14px : 24px;
+            padding-left: root.narrow ? 18px : 28px;
+            padding-right: root.narrow ? 18px : 28px;
+            spacing: root.short ? 12px : 20px;
+            HorizontalLayout {
+                height: root.short ? 30px : 36px;
+                spacing: 7px;
+                Text { text: root.pages[root.page]; font-size: root.short ? 22px : 26px; font-weight: 700; color: Look.text; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                Rectangle { width: 15px; Image { source: @image-url("icons/lock.svg"); height: 15px; colorize: Look.muted; } }
+                Text { text: root.demo ? "Демо · тестовые данные" : root.control-mode ? "Управление · Labs" : "Только чтение"; color: root.demo || root.control-mode ? Look.accent : Look.muted; font-size: 13px; vertical-alignment: center; }
+                Rectangle { width: 6px; }
+                Rectangle {
+                    width: 36px;
+                    IconAction { label: "Свернуть в трей"; icon: @image-url("icons/tray.svg"); activated => { root.hide-to-tray(); } }
+                }
+                Rectangle {
+                    width: 36px;
+                    IconAction { label: "Мини-окно"; icon: @image-url("icons/mini.svg"); activated => { root.open-mini(); } }
+                }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                if root.page == 0 : VerticalLayout {
+                    spacing: root.short ? 10px : 16px;
+                    Landscape {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            x: 0;
+                            width: parent.width * 0.56;
+                            padding-left: root.short ? 20px : 28px;
+                            alignment: center;
+                            spacing: root.short ? 8px : 12px;
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: 8px;
+                                Indicator { signal: root.stale ? Signal.neutral : root.data.signal; }
+                                Text { text: "СЛУЖБА ZAPRET2"; font-size: 12px; letter-spacing: 1.3px; font-weight: 650; color: #ece7f1; }
+                            }
+                            Text { text: root.confirm-stop ? "Остановить движок?" : root.data.title; font-size: parent.width < 370px ? 26px : 32px; font-weight: 700; color: Look.text; wrap: word-wrap; }
+                            Text { text: root.confirm-stop ? (root.demo ? "Это пример. Движок и интернет продолжат работать как обычно." : "Связь может прерваться. Для повторного запуска понадобится основное приложение.") : root.data.detail; font-size: root.short ? 14px : 15px; color: #d9d6e1; wrap: word-wrap; }
+                        }
+                    }
+                    Heading { text: "Подробности"; height: root.short ? 22px : 26px; }
+                    HorizontalLayout {
+                        height: root.short ? 98px : 128px;
+                        spacing: root.narrow ? 9px : 13px;
+                        Fact { label: "Профиль"; value: root.data.profile; icon: @image-url("icons/profile.svg"); tint: Look.accent; }
+                        Fact { label: "Время работы"; value: root.data.uptime; icon: @image-url("icons/time.svg"); tint: #be9aff; }
+                        Fact { label: "Захват пакетов"; value: root.data.capture; icon: @image-url("icons/activity.svg"); tint: #62dbbf; }
+                        Fact { label: "Версия службы"; value: root.data.version; icon: @image-url("icons/server.svg"); tint: #79b4ff; }
+                    }
+                }
+                if root.page == 1 : VerticalLayout {
+                    spacing: 14px;
+                    Hint { text: "Последние пять запросов к службе. История очищается при закрытии окна."; }
+                    Panel {
+                        vertical-stretch: 1;
+                        if root.history.length == 0 : Hint { text: "Здесь появятся результаты проверок"; horizontal-alignment: center; }
+                        VerticalLayout {
+                            padding: 12px;
+                            alignment: start;
+                            for entry[i] in root.history : Rectangle {
+                                height: root.short ? 41px : 54px;
+                                if i > 0 : Rectangle { y: 0; height: 1px; background: Look.rule; }
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 14px;
+                                    Indicator { signal: entry.signal; }
+                                    Text { text: entry.title; color: Look.text; font-weight: 600; vertical-alignment: center; }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    Text { text: entry.time; color: Look.muted; vertical-alignment: center; }
+                                }
+                            }
+                        }
+                    }
+                }
+                if root.page == 2 : Panel {
+                    VerticalLayout {
+                        padding: root.short ? 17px : 26px;
+                        spacing: root.short ? 10px : 16px;
+                        Heading { text: "Отчёт для обращения"; }
+                        Hint { text: "Имя профиля, адреса, пути и журналы исключены. Проверь текст перед отправкой."; }
+                        Rectangle {
+                            vertical-stretch: 1;
+                            background: Look.shell;
+                            border-radius: 12px;
+                            summary := TextInput {
+                                accessible-label: "Текст отчёта";
+                                x: 16px; y: 14px; width: parent.width - 32px; height: parent.height - 28px;
+                                text: root.data.report; color: Look.text; read-only: true; single-line: false;
+                            }
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            Action {
+                                label: "Скопировать отчёт"; icon: @image-url("icons/copy.svg"); enabled: !root.busy;
+                                activated => { summary.select-all(); summary.copy(); }
+                            }
+                        }
+                    }
+                }
+                if root.page == 3 : VerticalLayout {
+                    spacing: 16px;
+                    Heading { text: "Цвет окна"; }
+                    HorizontalLayout {
+                        height: root.short ? 132px : 168px;
+                        spacing: 12px;
+                        for theme[i] in Look.schemes : Control {
+                            label: theme.name;
+                            horizontal-stretch: 1;
+                            accessible-checkable: true;
+                            accessible-checked: root.theme == i;
+                            border-color: root.theme == i ? Look.accent : self.hover ? #ffffff66 : Look.rule;
+                            border-width: 2px;
+                            border-radius: 16px;
+                            background: Look.panel;
+                            activated => { root.theme = i; root.save-appearance(); }
+                            VerticalLayout {
+                                padding: 10px;
+                                spacing: 9px;
+                                Landscape {
+                                    vertical-stretch: 1;
+                                    border-radius: 9px;
+                                    scheme: theme;
+                                }
+                                Text { accessible-role: none; text: theme.name; height: 24px; horizontal-alignment: center; color: Look.text; font-weight: 600; }
+                            }
+                        }
+                    }
+                    Hint { text: root.demo ? "В деморежиме оформление действует до закрытия окна." : "Тема и вид меню сохраняются на этом компьютере только для Незапретки Labs."; }
+                    Rectangle { vertical-stretch: 1; }
+                }
+                if root.page == 4 : Panel {
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 14px;
+                        padding: 20px;
+                        Heading { text: "Незапретка Labs"; horizontal-alignment: center; font-size: 24px; }
+                        Hint { text: "Нативный прототип для Windows на Rust и Slint. Работает без WebView2.\nСтатус обновляется при запуске и по кнопке. Закрытие окна не останавливает движок."; horizontal-alignment: center; }
+                        AboutSlint { height: 116px; }
+                    }
+                }
+            }
+            Panel {
+                height: root.short ? 58px : 72px;
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 14px;
+                    spacing: 12px;
+                    Rectangle { width: 20px; Image { source: @image-url("icons/history.svg"); height: 20px; colorize: Look.muted; } }
+                    if !root.mini-error && !root.save-error && !root.tray-error : Stamp { busy: root.busy; time: root.checked-at; received: root.data.received; stale: root.stale; }
+                    if root.mini-error || root.save-error || root.tray-error : Text { text: root.tray-error ? "Трей Windows недоступен" : root.mini-error ? "Мини-окно недоступно" : "Оформление не сохранено"; color: #ffba7f; font-size: 14px; vertical-alignment: center; overflow: elide; }
+                    Rectangle { horizontal-stretch: 1; }
+                    if root.page == 0 && root.control-mode && root.can-stop && !root.stale && !root.busy : Rectangle {
+                        width: 146px;
+                        Action {
+                            width: parent.width;
+                            label: root.confirm-stop ? "Отмена" : "Остановить";
+                            icon: root.confirm-stop ? @image-url("icons/cancel.svg") : @image-url("icons/stop.svg");
+                            activated => { root.confirm-stop = !root.confirm-stop; }
+                        }
+                    }
+                    Rectangle {
+                        width: root.control-mode && !root.demo ? 178px : 210px;
+                        if root.confirm-stop : Action {
+                            x: parent.width - self.width;
+                            width: self.min-width;
+                            label: "Да, остановить"; icon: @image-url("icons/stop.svg"); primary: true;
+                            enabled: !root.busy && root.can-stop && !root.stale;
+                            activated => { root.stop-engine(); }
+                        }
+                        if !root.confirm-stop : Action {
+                            x: parent.width - self.width;
+                            width: self.min-width;
+                            label: root.demo ? (root.control-mode ? "Повторить пример" : "Следующий пример") : "Обновить статус"; icon: @image-url("icons/refresh.svg"); primary: true;
+                            enabled: !root.busy;
+                            activated => { root.refresh(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

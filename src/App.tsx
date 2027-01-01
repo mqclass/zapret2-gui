@@ -38,7 +38,7 @@ import { ExpertJump, type ExpertDestination } from './components/ExpertNav';
 import { readLayout } from './components/ExpertLayout';
 import { AlertCircle, CheckCircle2, ShieldAlert, X } from "lucide-react";
 import { useI18n } from "./i18n";
-import { formatErrorMessage } from "./utils/error";
+import { formatErrorMessage, profileCheckError } from "./utils/error";
 import { notifyUser, setNotificationsEnabled } from "./utils/notify";
 import {
   applyAccent,
@@ -49,9 +49,11 @@ import {
   readDraftAccent,
 } from "./utils/accent";
 import { useWatchdog } from "./utils/useWatchdog";
-import { networkSnapshot, readNetwork, useNetwork } from './utils/network';
+import { appliedTunnelMode, captureUpdateRun, displayEngine, installDownloadedUpdate, restartAfterSetting, saveTunnelMode, startAndConfirm, stopAndConfirm, UpdateInstallError } from './utils/engineActions';
+import { setSoftwarePreference, useReducedMotion } from './utils/useReducedMotion';
+import { networkSnapshot, readNetwork, useNetwork, watchVisibleNetwork } from './utils/network';
 import { EngineLogContext, useEngineLogs } from './utils/useEngineLogs';
-import { isProbeCycleRunning, onProbeCycleEnd } from "./utils/watchdog";
+import { isProbeCycleRunning, liveStatus, onProbeCycleEnd, runningPreset } from "./utils/watchdog";
 import { save } from "@tauri-apps/plugin-dialog";
 
 const CommandPalette = React.lazy(() => import('./components/CommandPalette').then(m => ({ default: m.CommandPalette })));
@@ -71,14 +73,9 @@ const pageVariants = {
 };
 
 export const App: React.FC = () => {
+  const reducedMotion = useReducedMotion();
   const network = useNetwork();
-  useEffect(() => {
-    const refresh = () => { if (!document.hidden) void readNetwork().catch(() => {}); };
-    refresh();
-    const timer = window.setInterval(refresh, 30_000);
-    document.addEventListener('visibilitychange', refresh);
-    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', refresh); };
-  }, []);
+  useEffect(watchVisibleNetwork, []);
   const { t } = useI18n();
 
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
@@ -212,7 +209,7 @@ export const App: React.FC = () => {
   const [autoUpdateOn, setAutoUpdateOn] = useState<boolean>(true);
   const [isTogglingAutoUpdate, setIsTogglingAutoUpdate] = useState<boolean>(false);
   const [isCheckingUpdates, setIsCheckingUpdates] = useState<boolean>(false);
-  const [updateDialogOpen, setUpdateDialogOpen] = useState<boolean>(false);
+  const [dialogUpdate, setDialogUpdate] = useState<UpdateInfo | null>(null);
   const [updatePhase, setUpdatePhase] = useState<UpdatePhase>("confirm");
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null);
   const updateAttempt = useRef<'idle' | 'download' | 'cancelled' | 'install'>('idle');
@@ -230,22 +227,6 @@ export const App: React.FC = () => {
       setShowAdminGate(true);
     }
   }, [isElevated, adminGateApplicable]);
-
-  const handleModeChange = useCallback(async (mode: SplitTunnelMode, opts?: { silent?: boolean }) => {
-    try {
-      const updated = await invoke<AppSettings>("set_split_tunnel_mode", { mode });
-      setSplitTunnelMode(updated.split_tunnel_mode);
-      // Silent saves come from the dashboard's restart confirmation:
-      // the engine is restarted right after, so the "restart to
-      // apply" alert would be stale on arrival.
-      if (!opts?.silent && status.state === "running") {
-        setSuccessAlert(t.alerts.tunnelModeChanged);
-      }
-    } catch (err: any) {
-      console.error("Failed to set split tunnel mode:", err);
-      setErrorAlert(formatErrorMessage(err));
-    }
-  }, [status.state]);
 
   const readAutostart = useCallback(async () => {
     try {
@@ -421,7 +402,10 @@ export const App: React.FC = () => {
       } catch (err: any) {
         if (manual) {
           const reason = formatErrorMessage(err);
-          setErrorAlert(reason.startsWith('NETWORK:') ? t.update.networkFailed : `${t.update.checkFailed}: ${reason}`);
+          if (reason === 'UPDATE_PACKAGE_INCOMPLETE') {
+            setUpdateInfo(null);
+            setErrorAlert(t.update.incomplete);
+          } else setErrorAlert(reason.startsWith('NETWORK:') ? t.update.networkFailed : `${t.update.checkFailed}: ${reason}`);
         } else {
           // Quiet scheduled failure (GitHub blocked / offline): retry later.
           console.debug("Scheduled update check failed (will retry):", err);
@@ -454,11 +438,12 @@ export const App: React.FC = () => {
   }, [autoUpdateOn]);
 
   const handleOpenUpdateDialog = useCallback(() => {
+    if (!updateInfo?.update_available || updateAttempt.current !== 'idle') return;
     setUpdatePhase("confirm");
     setUpdateProgress(null);
     setUpdateError(null);
-    setUpdateDialogOpen(true);
-  }, []);
+    setDialogUpdate(updateInfo);
+  }, [updateInfo]);
 
   const handleDismissUpdate = useCallback(() => {
     setDismissedUpdateVersion(updateInfo?.latest_version ?? null);
@@ -472,7 +457,7 @@ export const App: React.FC = () => {
    * terminates this process, so this function never returns.
    */
   const handleConfirmUpdate = useCallback(async () => {
-    if (!updateInfo || updateAttempt.current !== 'idle') return;
+    if (!dialogUpdate || updateAttempt.current !== 'idle') return;
     updateAttempt.current = 'download';
     const cancelled = () => updateAttempt.current === 'cancelled';
     const checkCancelled = () => {
@@ -485,12 +470,14 @@ export const App: React.FC = () => {
     let unlisten: (() => void) | undefined;
     let stage: "download" | "install" = "download";
     try {
+      const initialRun = await captureUpdateRun();
+      checkCancelled();
       unlisten = await listen<UpdateProgress>("update-download-progress", (e) => {
         if (updateAttempt.current === 'download') setUpdateProgress(e.payload);
       });
 
       checkCancelled();
-      await invoke<string>("download_update");
+      await invoke<string>("download_update", { confirmed: dialogUpdate });
       checkCancelled();
 
       // Check install prerequisites before interrupting an active connection.
@@ -503,22 +490,10 @@ export const App: React.FC = () => {
         );
       }
 
-      const st = await invoke<SupervisorStatusResponse>("get_supervisor_status", { live: true });
-      checkCancelled();
-      if (isProbeCycleRunning()) throw new Error('ENGINE_RUNNING');
       updateAttempt.current = 'install';
       stage = "install";
       setUpdatePhase("installing");
-      if (st.supervisor.state === "running") {
-        await invoke("stop_supervisor", { expected: { ...st.supervisor, engine_revision: st.engine_revision } });
-      } else if (st.supervisor.state !== "stopped") {
-        throw new Error('ENGINE_RUNNING');
-      }
-      await invoke("install_update");
-
-      // Reached only if the backend returned without installing or restarting.
-      setUpdateError(t.update.installFailed);
-      setUpdatePhase("error");
+      await installDownloadedUpdate(initialRun);
     } catch (err: any) {
       const raw = formatErrorMessage(err);
       // User-cancelled download: back to the confirmation step, no error.
@@ -531,12 +506,23 @@ export const App: React.FC = () => {
       let msg: string;
       if (/sha256 mismatch|STAGED_TAMPERED|checksum mismatch/i.test(raw)) {
         msg = t.update.hashMismatch;
-      } else if (/ENGINE_RUNNING|ENGINE_CHANGED/.test(raw)) {
+      } else if (/ENGINE_CHANGED/.test(raw)) {
+        msg = t.update.runChanged;
+      } else if (/PROBE_BUSY|STOP_UNCONFIRMED|SVC_UNREACHABLE/.test(raw)) {
+        msg = profileCheckError(raw, t);
+      } else if (/UPDATE_NOT_APPLIED/.test(raw)) {
+        msg = t.update.installFailed;
+      } else if (/UPDATE_PACKAGE_INCOMPLETE/.test(raw)) {
+        msg = t.update.incomplete;
+      } else if (/UPDATE_BACKUP_CONFLICT/.test(raw)) {
+        msg = t.update.backupConflict;
+      } else if (/ENGINE_RUNNING/.test(raw)) {
         msg = t.update.engineRunning;
       } else if (/SIDECAR_RUNNING/.test(raw)) {
         const name = raw.split("SIDECAR_RUNNING:")[1]?.trim() || "?";
         msg = t.update.sidecarRunning.replace("{name}", name);
       } else if (/RELEASE_CHANGED/.test(raw)) {
+        setUpdateInfo(info => info === dialogUpdate ? null : info);
         msg = t.update.releaseChanged;
       } else if (/NETWORK:/.test(raw)) {
         msg = t.update.networkFailed;
@@ -546,13 +532,18 @@ export const App: React.FC = () => {
             ? `${t.update.installFailed}: ${raw}`
             : `${t.update.downloadFailed}: ${raw}`;
       }
+      if (err instanceof UpdateInstallError) {
+        const note = err.recovery === 'restored' ? t.update.restored
+          : err.recovery === 'failed' ? t.update.restoreFailed : t.update.runChanged;
+        if (note !== msg) msg += ` ${note}`;
+      }
       setUpdateError(msg);
       setUpdatePhase("error");
     } finally {
       updateAttempt.current = 'idle';
       if (unlisten) unlisten();
     }
-  }, [updateInfo, t]);
+  }, [dialogUpdate, t]);
 
   /** Aborts an in-flight update download; the backend cleans up temp files. */
   const handleCancelUpdateDownload = useCallback(async () => {
@@ -699,6 +690,15 @@ export const App: React.FC = () => {
 
   // A slow attach must not let a heartbeat re-enable the controls mid-command.
   const engineTransitionRef = useRef(false);
+  const readAfterCommand = useRef<() => void>();
+  // State events can precede the reply and the final live status check.
+  // Keep the controls disabled for as long as their handlers reject clicks.
+  const [commandPending, setCommandPending] = useState(false);
+  const setEngineTransition = useCallback((pending: boolean) => {
+    engineTransitionRef.current = pending;
+    setCommandPending(pending);
+    if (!pending) readAfterCommand.current?.();
+  }, []);
 
   // Only the dashboard and diagnostics consume periodic light measurements.
   // Manual deep checks and the watchdog have independent schedules.
@@ -706,7 +706,7 @@ export const App: React.FC = () => {
     : activeTab !== 'dashboard' ? null
     : !expertMode ? defaultTargets
     : expertLayout.hidden.includes('services') ? null : expertLayout.services;
-  const changingEngine = status.state === 'starting' || status.state === 'stopping';
+  const changingEngine = commandPending || status.state === 'starting' || status.state === 'stopping';
   useEffect(() => {
     if (!visibleTargets?.length || changingEngine || !network) return;
     let disposed = false;
@@ -769,9 +769,10 @@ export const App: React.FC = () => {
       if (privileges?.admin_gate_applicable !== admin_gate_applicable) setAdminGateApplicable(admin_gate_applicable);
       privileges = { is_elevated, admin_gate_applicable };
     };
-    const acceptStatus = (next: SupervisorStatus, fresh: boolean) => {
-      const { state, pid, active_strategy, active_custom_args, last_engine_error, split_tunnel_applied_mode } = next;
-      uptime.publish(state === 'running' ? next.uptime_secs : 0);
+    const acceptStatus = (next: SupervisorStatus | null, fresh: boolean) => {
+      const status = displayEngine(next, fresh);
+      const { state, pid, active_strategy, active_custom_args, last_engine_error, split_tunnel_applied_mode } = status;
+      uptime.publish(state === 'running' && next ? next.uptime_secs : 0);
       const prev = applied?.revision === statusRevision.current ? applied.status : undefined;
       if (!prev || applied?.fresh !== fresh) {
         setEngineConfirmed(fresh);
@@ -780,13 +781,12 @@ export const App: React.FC = () => {
       // A service reconnect can reveal a new process without a state event.
       if (prev && (prev.pid !== pid || prev.state !== state || prev.active_strategy !== active_strategy ||
         !!prev.active_custom_args !== !!active_custom_args)) {
-        if (state === 'starting' || state === 'stopping') invalidateMetrics();
+        if (!fresh || state === 'starting' || state === 'stopping') invalidateMetrics();
         else scheduleRefresh();
       }
       if (prev && prev.state === state && prev.pid === pid && prev.active_strategy === active_strategy &&
         prev.active_custom_args === active_custom_args && prev.last_engine_error === last_engine_error &&
         prev.split_tunnel_applied_mode === split_tunnel_applied_mode) return;
-      const status = { state, pid, active_strategy, active_custom_args, last_engine_error, split_tunnel_applied_mode };
       applied = { revision: statusRevision.current, status, fresh };
       setStatus(status);
     };
@@ -808,6 +808,7 @@ export const App: React.FC = () => {
           setNotificationsOn(notifEnabled);
           setNotificationsEnabled(notifEnabled);
           setWatchdogOn(cfg.watchdog_enabled ?? true);
+          if (typeof cfg.software_rendering === 'boolean') setSoftwarePreference(cfg.software_rendering);
           setWatchdogInterval(cfg.watchdog_interval_minutes ?? 15);
           setAutoHostlistOn(cfg.auto_hostlist_enabled ?? true);
           setEngineDebug(cfg.engine_debug ?? false);
@@ -885,7 +886,9 @@ export const App: React.FC = () => {
       statusRevision.current++;
       setEngineConfirmed(false);
       if (event.payload !== 'running') uptime.publish(0);
-      setStatus(prev => prev.state === event.payload ? prev : { ...prev, state: event.payload });
+      // The event carries no launch mode. Wait for a fresh snapshot before
+      // displaying the previous process's mode as active on a new run.
+      setStatus(prev => ({ ...prev, state: event.payload, split_tunnel_applied_mode: null }));
       if (event.payload === 'starting' || event.payload === 'stopping') invalidateMetrics();
       else scheduleRefresh();
     });
@@ -904,12 +907,12 @@ export const App: React.FC = () => {
           acceptStatus(res.supervisor, res.supervisor_fresh);
         })
         .catch(() => {
-          if (disposed || revision !== statusRevision.current || !applied?.fresh) return;
-          applied.fresh = false;
-          setEngineConfirmed(false);
+          if (disposed || document.hidden || revision !== statusRevision.current) return;
+          acceptStatus(null, false);
         })
         .finally(() => { polling = false; });
     };
+    readAfterCommand.current = pollStatus;
     let scanning = false;
     let lastScan = -Infinity;
     const scanConflicts = () => {
@@ -951,6 +954,7 @@ export const App: React.FC = () => {
       disposed = true;
       document.removeEventListener("visibilitychange", onVisibility);
       clearInterval(heartbeat);
+      readAfterCommand.current = undefined;
       clearInterval(conflictsTimer);
       unlistenStatePromise.then((unlisten) => unlisten());
       unlistenProbesPromise.then((unlisten) => unlisten());
@@ -974,7 +978,7 @@ export const App: React.FC = () => {
 
   const handleStart = useCallback(async (customArgs?: string[]) => {
     if (engineTransitionRef.current) return;
-    engineTransitionRef.current = true;
+    setEngineTransition(true);
     statusRevision.current++;
     setEngineConfirmed(false);
     uptime.publish(0);
@@ -982,10 +986,8 @@ export const App: React.FC = () => {
     setSuccessAlert(null);
     setStatus((prev) => ({ ...prev, state: "starting" }));
     try {
-      await invoke("start_supervisor", {
-        strategyId: selectedStrategyId || null,
-        customArgs: customArgs?.length ? customArgs : null,
-      });
+      const current = await startAndConfirm(selectedStrategyId || null, undefined, customArgs);
+      setStatus({ ...current, last_engine_error: null });
       const stratName =
         strategies.find((s) => s.id === selectedStrategyId)?.name || selectedStrategyId || "";
       notifyUser(
@@ -995,35 +997,35 @@ export const App: React.FC = () => {
       scheduleRefresh();
     } catch (err: any) {
       console.error("Failed to start bypass:", err);
-      const msg = formatErrorMessage(err);
+      const msg = profileCheckError(err, t);
       setErrorAlert(msg);
       notifyUser(t.notify.engineErrorTitle, msg);
-      if (msg.includes("ADMIN_REQUIRED")) {
+      if (formatErrorMessage(err).includes("ADMIN_REQUIRED")) {
         setShowAdminGate(true);
       }
-      setStatus((prev) => ({ ...prev, state: "stopped" }));
+      setStatus(prev => prev.state === 'starting' ? { ...prev, state: 'error' } : prev);
     } finally {
-      engineTransitionRef.current = false;
+      setEngineTransition(false);
     }
-  }, [selectedStrategyId, scheduleRefresh, strategies, t, uptime]);
+  }, [selectedStrategyId, scheduleRefresh, strategies, t, uptime, setEngineTransition]);
 
   const handleStartStrategy = useCallback(async (strategyId: string, opts?: { silent?: boolean; expected?: EngineSnapshot }) => {
-    if (engineTransitionRef.current) return;
-    engineTransitionRef.current = true;
+    const comparison = !opts?.silent && opts?.expected;
+    if (engineTransitionRef.current) {
+      if (comparison) throw new Error('PROBE_BUSY');
+      return;
+    }
+    setEngineTransition(true);
     statusRevision.current++;
     setEngineConfirmed(false);
     if (!opts?.expected) uptime.publish(0);
-    if (!opts?.expected) setSelectedStrategyId(strategyId);
     setErrorAlert(null);
     setSuccessAlert(null);
     if (!opts?.expected) setStatus((prev) => ({ ...prev, state: "starting" }));
     try {
-      await invoke("start_supervisor", {
-        strategyId: strategyId,
-        customArgs: null,
-        expected: opts?.expected,
-      });
-      if (opts?.expected) setSelectedStrategyId(strategyId);
+      const current = await startAndConfirm(strategyId, opts?.expected);
+      setStatus({ ...current, last_engine_error: null });
+      setSelectedStrategyId(strategyId);
       const stratName = strategies.find((s) => s.id === strategyId)?.name || strategyId;
       // The watchdog speaks for itself with its own toast after
       // verifying the switch: a second engine-started toast from the
@@ -1036,19 +1038,25 @@ export const App: React.FC = () => {
       }
       scheduleRefresh();
     } catch (err: any) {
+      if (comparison) {
+        // Keep the dialog open with its own error and reconcile with the service.
+        scheduleRefresh();
+        if (formatErrorMessage(err).includes('ADMIN_REQUIRED')) setShowAdminGate(true);
+        throw err;
+      }
       if (opts?.expected && formatErrorMessage(err) === 'ENGINE_CHANGED') return;
       console.error("Failed to start strategy:", err);
-      const msg = formatErrorMessage(err);
+      const msg = profileCheckError(err, t);
       setErrorAlert(msg);
       notifyUser(t.notify.engineErrorTitle, msg);
-      if (msg.includes("ADMIN_REQUIRED")) {
+      if (formatErrorMessage(err).includes("ADMIN_REQUIRED")) {
         setShowAdminGate(true);
       }
-      if (!opts?.expected) setStatus((prev) => ({ ...prev, state: "stopped" }));
+      if (!opts?.expected) setStatus(prev => prev.state === 'starting' ? { ...prev, state: 'error' } : prev);
     } finally {
-      engineTransitionRef.current = false;
+      setEngineTransition(false);
     }
-  }, [scheduleRefresh, strategies, t, uptime]);
+  }, [scheduleRefresh, strategies, t, uptime, setEngineTransition]);
 
   // The palette's own auto-tune instance — the same cycle the
   // dashboard and diagnostics buttons run, with pre-check errors
@@ -1081,7 +1089,7 @@ export const App: React.FC = () => {
 
   const handleStop = useCallback(async () => {
     if (engineTransitionRef.current) return;
-    engineTransitionRef.current = true;
+    setEngineTransition(true);
     statusRevision.current++;
     setEngineConfirmed(false);
     uptime.publish(0);
@@ -1089,17 +1097,56 @@ export const App: React.FC = () => {
     setSuccessAlert(null);
     setStatus((prev) => ({ ...prev, state: "stopping" }));
     try {
-      await invoke("stop_supervisor");
+      const stopped = await stopAndConfirm();
+      setStatus({ ...stopped, last_engine_error: null });
       notifyUser(t.notify.engineStoppedTitle, t.notify.engineStoppedBody);
-      scheduleRefresh();
     } catch (err: any) {
       console.error("Failed to stop bypass:", err);
-      setErrorAlert(formatErrorMessage(err));
-      setStatus((prev) => ({ ...prev, state: "stopped" }));
+      setErrorAlert(profileCheckError(err, t));
     } finally {
-      engineTransitionRef.current = false;
+      setEngineTransition(false);
+      scheduleRefresh();
     }
-  }, [scheduleRefresh, t, uptime]);
+  }, [scheduleRefresh, t, uptime, setEngineTransition]);
+
+  const handleModeChange = useCallback(async (mode: SplitTunnelMode, expected?: Awaited<ReturnType<typeof liveStatus>>) => {
+    if (engineTransitionRef.current) throw new Error('PROBE_BUSY');
+    setEngineTransition(true);
+    statusRevision.current++;
+    if (expected) setEngineConfirmed(false);
+    setErrorAlert(null);
+    setSuccessAlert(null);
+    try {
+      await saveTunnelMode(mode, setSplitTunnelMode, expected);
+    } catch (err) {
+      setErrorAlert(profileCheckError(err, t));
+      throw err;
+    } finally {
+      setEngineTransition(false);
+      scheduleRefresh();
+    }
+  }, [scheduleRefresh, setEngineTransition, t]);
+
+  const captureSettingRun = useCallback(async () => {
+    if (engineTransitionRef.current || status.state !== 'running' || status.active_custom_args) return null;
+    const current = await liveStatus().catch(() => null);
+    return current && runningPreset(current) ? current : null;
+  }, [status.state, status.active_custom_args]);
+
+  const restartSettingRun = useCallback(async (before: Awaited<ReturnType<typeof captureSettingRun>>) => {
+    if (!before || engineTransitionRef.current) return;
+    setEngineTransition(true);
+    statusRevision.current++;
+    setEngineConfirmed(false);
+    try {
+      await restartAfterSetting(before);
+    } catch (error) {
+      throw new Error(profileCheckError(error, t));
+    } finally {
+      setEngineTransition(false);
+      scheduleRefresh();
+    }
+  }, [scheduleRefresh, t, setEngineTransition]);
 
   // Auto-hostlist toggle: the setting shapes the engine's argument
   // list, so it only takes effect at engine start. When the engine
@@ -1113,26 +1160,19 @@ export const App: React.FC = () => {
   const handleToggleAutoHostlist = useCallback(async () => {
     setIsTogglingAutoHostlist(true);
     try {
+      const before = await captureSettingRun();
       const res = await invoke<boolean>("set_auto_hostlist_enabled", {
         enable: !autoHostlistOn,
       });
       setAutoHostlistOn(res);
-      if (
-        status.state === "running" &&
-        status.active_strategy &&
-        !status.active_custom_args
-      ) {
-        const restartTarget = status.active_strategy;
-        await handleStop();
-        await handleStartStrategy(restartTarget, { silent: true });
-      }
+      await restartSettingRun(before);
     } catch (err: any) {
       console.error("Failed to toggle auto-hostlist:", err);
       setErrorAlert(formatErrorMessage(err));
     } finally {
       setIsTogglingAutoHostlist(false);
     }
-  }, [autoHostlistOn, status.state, status.active_strategy, status.active_custom_args, handleStop, handleStartStrategy]);
+  }, [autoHostlistOn, captureSettingRun, restartSettingRun]);
 
 // Engine debug toggle: the setting shapes the engine's argument list
   // (--debug=1 vs --debug=0), so it only takes effect at engine start.
@@ -1145,26 +1185,19 @@ export const App: React.FC = () => {
   const handleToggleEngineDebug = useCallback(async () => {
     setIsTogglingEngineDebug(true);
     try {
+      const before = await captureSettingRun();
       const res = await invoke<boolean>("set_engine_debug", {
         enable: !engineDebug,
       });
       setEngineDebug(res);
-      if (
-        status.state === "running" &&
-        status.active_strategy &&
-        !status.active_custom_args
-      ) {
-        const restartTarget = status.active_strategy;
-        await handleStop();
-        await handleStartStrategy(restartTarget, { silent: true });
-      }
+      await restartSettingRun(before);
     } catch (err: any) {
       console.error("Failed to toggle engine debug:", err);
       setErrorAlert(formatErrorMessage(err));
     } finally {
       setIsTogglingEngineDebug(false);
     }
-  }, [engineDebug, status.state, status.active_strategy, status.active_custom_args, handleStop, handleStartStrategy]);
+  }, [engineDebug, captureSettingRun, restartSettingRun]);
 
   // Same shape as the auto-hostlist toggle: the setting is consumed at
   // engine start (it shapes binary resolution), so a running engine is
@@ -1173,26 +1206,19 @@ export const App: React.FC = () => {
   const handleToggleMonkeyDriver = useCallback(async () => {
     setIsTogglingMonkeyDriver(true);
     try {
+      const before = await captureSettingRun();
       const res = await invoke<boolean>("set_monkey_driver_enabled", {
         enable: !monkeyDriverOn,
       });
       setMonkeyDriverOn(res);
-      if (
-        status.state === "running" &&
-        status.active_strategy &&
-        !status.active_custom_args
-      ) {
-        const restartTarget = status.active_strategy;
-        await handleStop();
-        await handleStartStrategy(restartTarget, { silent: true });
-      }
+      await restartSettingRun(before);
     } catch (err: any) {
       console.error("Failed to toggle hidden driver:", err);
       setErrorAlert(formatErrorMessage(err));
     } finally {
       setIsTogglingMonkeyDriver(false);
     }
-  }, [monkeyDriverOn, status.state, status.active_strategy, status.active_custom_args, handleStop, handleStartStrategy]);
+  }, [monkeyDriverOn, captureSettingRun, restartSettingRun]);
 
   // Same shape as the monkey toggle, with one difference: on a
   // Flowseal (winws) strategy the setting changes nothing — the drop
@@ -1202,30 +1228,22 @@ export const App: React.FC = () => {
   const handleToggleQuicToTcp = useCallback(async () => {
     setIsTogglingQuicToTcp(true);
     try {
+      const before = await captureSettingRun();
       const res = await invoke<boolean>("set_quic_to_tcp_enabled", {
         enable: !quicToTcpOn,
       });
       setQuicToTcpOn(res);
       const activeEngine = strategies.find(
-        (s) => s.id === status.active_strategy
+        (s) => s.id === before?.active_strategy
       )?.engine;
-      if (
-        status.state === "running" &&
-        status.active_strategy &&
-        !status.active_custom_args &&
-        activeEngine !== "winws"
-      ) {
-        const restartTarget = status.active_strategy;
-        await handleStop();
-        await handleStartStrategy(restartTarget, { silent: true });
-      }
+      if (activeEngine !== 'winws') await restartSettingRun(before);
     } catch (err: any) {
       console.error("Failed to toggle QUIC→TCP mode:", err);
       setErrorAlert(formatErrorMessage(err));
     } finally {
       setIsTogglingQuicToTcp(false);
     }
-  }, [quicToTcpOn, strategies, status.state, status.active_strategy, status.active_custom_args, handleStop, handleStartStrategy]);
+  }, [quicToTcpOn, strategies, captureSettingRun, restartSettingRun]);
 
   const handleRelaunchElevated = useCallback(async () => {
     try {
@@ -1313,7 +1331,8 @@ export const App: React.FC = () => {
         activeTab={activeTab}
         onTabChange={setActiveTab}
         state={status.state}
-        splitTunnelMode={splitTunnelMode}
+        serviceUnavailable={status.state === 'error' && status.last_engine_error === 'service_unavailable'}
+        splitTunnelMode={appliedTunnelMode(status)}
         isElevated={isElevated}
         expertMode={expertMode}
         onExpertModeChange={handleExpertModeChange}
@@ -1344,9 +1363,9 @@ export const App: React.FC = () => {
           key={activeTab}
           custom={tabDir}
           variants={pageVariants}
-          initial="enter"
+          initial={reducedMotion ? false : 'enter'}
           animate="center"
-          exit="exit"
+          exit={reducedMotion ? undefined : 'exit'}
           className="app-view relative z-10 flex-1 overflow-y-auto space-y-4"
         >
           <ErrorBoundary key={activeTab} label={activeTab}>
@@ -1377,6 +1396,7 @@ export const App: React.FC = () => {
           <FeedbackEngine.Provider value={engineConfirmed ? status : null}>
           {activeTab === "dashboard" && (
             <DashboardView
+              isTransitioning={changingEngine}
               expertLayout={expertMode ? expertLayout : undefined}
               onLayoutChange={setExpertLayout}
               status={status}
@@ -1387,7 +1407,6 @@ export const App: React.FC = () => {
               splitTunnelMode={splitTunnelMode}
               onStart={handleStart}
               onStop={handleStop}
-              onSelectStrategy={setSelectedStrategyId}
               onStartStrategy={handleStartStrategy}
               onRefreshProbes={handleRefreshProbes}
               isRefreshingProbes={isRefreshingProbes}
@@ -1411,9 +1430,10 @@ export const App: React.FC = () => {
               onStart={handleStart}
               onSaveCustomProfile={handleSaveCustomProfile}
               onDeleteCustomProfile={handleDeleteCustomProfile}
-              disabled={status.state === "starting" || status.state === "stopping"}
+              disabled={changingEngine || (status.state === 'running' && !engineConfirmed)}
               splitTunnelMode={splitTunnelMode}
-              appliedMode={(status.split_tunnel_applied_mode ?? null) as SplitTunnelMode | null}
+              appliedMode={appliedTunnelMode(status)}
+              activePid={status.pid}
               activeCustomArgs={status.active_custom_args ?? false}
               onModeChange={handleModeChange}
               autoHostlistOn={autoHostlistOn}
@@ -1620,15 +1640,15 @@ engineDebug={engineDebug}
 
       {/* Update confirmation / progress dialog */}
       <React.Suspense fallback={null}>
-      {updateDialogOpen && updateInfo && (
+      {dialogUpdate && (
         <UpdateDialog
-          info={updateInfo}
+          info={dialogUpdate}
           engineRunning={status.state === "running"}
           phase={updatePhase}
           progress={updateProgress}
           error={updateError}
           onConfirm={handleConfirmUpdate}
-          onClose={() => setUpdateDialogOpen(false)}
+          onClose={() => setDialogUpdate(null)}
           onCancelDownload={handleCancelUpdateDownload}
         />
       )}
@@ -1640,9 +1660,7 @@ engineDebug={engineDebug}
         open
         onClose={handleClosePalette}
         isRunning={status.state === "running"}
-        isTransitioning={
-          status.state === "starting" || status.state === "stopping"
-        }
+        isTransitioning={changingEngine}
         isAutoTuning={paletteAutoTune.isAutoTuning}
         isRefreshingProbes={isRefreshingProbes}
         isStrayCleaning={isStrayCleaning}

@@ -4,7 +4,7 @@ import { emit } from '@tauri-apps/api/event';
 import { readStoredAccent } from './utils/accent';
 import { targets, type Target } from './utils/probeHistory';
 import type { Language, Translations } from './i18n/types';
-import type { AppSettings, DnsStatus, EngineSnapshot, NetworkContext, ProbeMetric, SmartHostsStatus, StrategyProbeResult, StrategyScreenResult, TelegramRoutes, TgProxyStatus, UpdatePrefs } from './types';
+import type { AppSettings, Diagnosis, DnsStatus, EngineSnapshot, NetworkContext, ProbeEvidence, ProbeMetric, SmartHostsStatus, StrategyProbeResult, StrategyScreenResult, TelegramRoutes, TgProxyStatus, UpdatePrefs } from './types';
 
 document.title = 'zapret2 • Демо';
 document.documentElement.dataset.preview = 'true';
@@ -12,17 +12,26 @@ document.documentElement.dataset.preview = 'true';
 // Keep these labels out of the desktop bundle and show them in both phases.
 const previewLabels = {
   ru: ['Демо', 'Результаты смоделированы. Подбор не запускает движок и не меняет подключение.',
-    'Демонстрация без подключения к Telegram', 'Пример задержки в демо — {ms} мс'],
+    'Демонстрация без подключения к Telegram', 'Пример задержки в демо — {ms} мс',
+    'Демо: результат смоделирован. Подключение не меняется.'],
   en: ['Demo', 'These results are simulated. Auto-tune does not start the engine or change your connection.',
-    'Simulate a check without contacting Telegram', 'Simulated latency • {ms} ms'],
+    'Simulate a check without contacting Telegram', 'Simulated latency • {ms} ms',
+    'Demo: this result is simulated. Your connection stays unchanged.'],
   uk: ['Демо', 'Результати змодельовано. Підбір не запускає рушій і не змінює підключення.',
-    'Демонстрація без підключення до Telegram', 'Приклад затримки в демо — {ms} мс'],
+    'Демонстрація без підключення до Telegram', 'Приклад затримки в демо — {ms} мс',
+    'Демо: результат змодельовано. Підключення не змінюється.'],
 } as const;
 export function previewTranslations(language: Language, locale: Translations): Translations {
-  const [label, autoTuneDesc, testHint, testOk] = previewLabels[language];
+  const [label, autoTuneDesc, testHint, testOk, resultHeader] = previewLabels[language];
   return {
     ...locale,
-    diagnostics: { ...locale.diagnostics, autoTuneModalTitle: `${label} • ${locale.diagnostics.autoTuneModalTitle}`, autoTuneDesc },
+    roblox: { ...locale.roblox, title: `${label} · ${locale.roblox.title}`, scope: autoTuneDesc, snapshot: resultHeader },
+    diagnostics: { ...locale.diagnostics, autoTuneModalTitle: `${label} • ${locale.diagnostics.autoTuneModalTitle}`, autoTuneDesc,
+      autoTuneScope: `${autoTuneDesc} ${locale.diagnostics.autoTuneScope}`,
+      autoTuneScreenScope: `${autoTuneDesc} ${locale.diagnostics.autoTuneScreenScope}`,
+      comparison: { ...locale.diagnostics.comparison, hint: autoTuneDesc } },
+    classifier: { ...locale.classifier, modalTitle: `${label} • ${locale.classifier.modalTitle}`, resultHeader,
+      confirmRunning: `{target} · {strategy}. ${resultHeader}`, confirmStopped: `{target}. ${resultHeader}` },
     feedback: { ...locale.feedback, title: `${label} • ${locale.feedback.title}` },
     header: { ...locale.header, version: `${locale.header.version} (${label})` },
     telegram: { ...locale.telegram, testHint, testOk },
@@ -31,7 +40,7 @@ export function previewTranslations(language: Language, locale: Translations): T
 mockWindows('main');
 const strategies = [
   ['flowseal-alt', 'Flowseal ALT', 'YouTube'],
-  ['flowseal-fake-tls-auto', 'Flowseal Fake TLS Auto', 'Discord'],
+  ['flowseal-fake-tls-auto', 'Flowseal FAKE TLS AUTO', 'Discord Voice'],
   ['flowseal-alt11', 'Flowseal ALT11', 'YouTube + Discord'],
   ['flowseal-general', 'Flowseal General', 'Multisplit'],
   ['flowseal-simple-fake', 'Flowseal Simple Fake', 'Wi-Fi'],
@@ -54,9 +63,10 @@ let active: string | null = null;
 let started = 0;
 let simulatedPid = 1000;
 let engineRevision = 0;
+let classifierCancelled = false;
 let autostart = false;
 const previewNetwork: NetworkContext = {
-  id: 'demo-network', kind: 'wifi', metered: false, economy_mode: 'auto', economy: false,
+  id: 'demo-network', kind: 'wifi', metered: false, economy_mode: 'auto', economy: false, tunnel_route: false,
   label: '', preferred_strategy: null, preferred_strategies: {}, verified_at: null,
 };
 const settings: AppSettings = { split_tunnel_mode: 'full', game_filter_tcp: '1024-65535', game_filter_udp: '1024-65535',
@@ -82,11 +92,19 @@ const hosts: SmartHostsStatus = {
   youtube_blocked_count: 0, youtube_asset_healing_enabled: false, youtube_asset_fixed_count: 0,
 };
 const epoch = () => Math.floor(Date.now() / 1000);
+const evidence = (measurement_scope: string, measured: boolean, latency_ms: number, passed = measured): ProbeEvidence => ({
+  schema_version: 1, measurement_scope, attempt_count: measured ? 2 : 0,
+  success_count: measured && passed ? 2 : 0, median_ms: measured ? latency_ms : null,
+  attempt_messages: measured ? Array(2).fill(passed ? 'Демо • проверка пройдена' : 'Демо • частичный результат') : [],
+  mean_ms: measured ? latency_ms : null, spread_ms: measured ? 0 : null, unstable: false,
+});
 let logSequence = 0;
 const logs = [{ sequence: ++logSequence, timestamp: epoch(), level: 'info', message: 'Демо • Сеть и настройки Windows не изменяются' }];
+let customRun = false;
+let appliedMode: AppSettings['split_tunnel_mode'] | null = null;
 function snapshot(): EngineSnapshot {
   return { engine_revision: engineRevision, state: active ? 'running' : 'stopped',
-    pid: active ? simulatedPid : null, active_strategy: active, active_custom_args: false };
+    pid: active ? simulatedPid : null, active_strategy: active, active_custom_args: customRun };
 }
 
 function verifyExpected(expected: EngineSnapshot) {
@@ -96,9 +114,12 @@ function verifyExpected(expected: EngineSnapshot) {
   }
 }
 
-function changeEngine(id: string | null) {
-  if (active === id) return;
+function changeEngine(id: string | null, custom = false) {
+  if (active === id && !custom && !customRun) return;
+  customRun = custom;
   active = id;
+  appliedMode = id && !custom && id !== 'zapret2-ru-ultimate' && !id.startsWith('kinlay0-')
+    ? settings.split_tunnel_mode : null;
   measured.clear();
   started = epoch();
   if (id) simulatedPid++;
@@ -106,7 +127,7 @@ function changeEngine(id: string | null) {
 
 // Exercise both ranking phases and the normal cancel/restore path without
 // making requests. Make it explicit that these are simulated measurements.
-async function simulateProbe(id: string, screenOnly: boolean, reuseRunning: boolean): Promise<StrategyScreenResult | StrategyProbeResult> {
+async function simulateProbe(id: string, screenOnly: boolean, reuseRunning: boolean, checkVideo: boolean, comparison: boolean): Promise<StrategyScreenResult | StrategyProbeResult> {
   const index = strategies.findIndex(strategy => strategy.id === id);
   if (index < 0) throw new Error('Неизвестная стратегия в демо');
   if (reuseRunning) {
@@ -121,24 +142,42 @@ async function simulateProbe(id: string, screenOnly: boolean, reuseRunning: bool
     engine_running: sameRun, engine_pid: sameRun ? pid : null,
     error: sameRun ? null : 'Демо • Состояние изменилось',
     youtube_status: sameRun ? 'operational' : 'blocked', youtube_ms: sameRun ? latency : null,
+    youtube_evidence: evidence('youtube_web', sameRun, latency),
     discord_status: sameRun ? 'operational' : 'blocked', discord_ms: sameRun ? latency + 3 : null,
+    discord_evidence: evidence('discord_gateway', sameRun, latency + 3),
+    discord_cdn_status: sameRun ? 'operational' : 'blocked',
+    discord_cdn_ms: sameRun ? latency + 6 : null,
+    discord_cdn_evidence: evidence('discord_cdn_image', sameRun, latency + 6),
   };
   if (screenOnly) return screen;
-  const discordOk = index % 3 !== 0;
+  const discordOk = (comparison && (index === 0 || (index === 3 && !reuseRunning))) || index % 3 !== 0;
   const result: StrategyProbeResult = {
     ...screen, discord_status: !sameRun ? 'blocked' : discordOk ? 'operational' : 'degraded',
-    discord_ms: sameRun ? latency + 3 : null, voice_status: sameRun ? 'operational' : 'blocked',
-    voice_ms: sameRun ? latency + 6 : null, score: !sameRun ? 0 : discordOk ? 6 : 5,
+    discord_ms: sameRun ? latency + 3 : null,
+    discord_cdn_status: sameRun ? 'operational' : 'blocked',
+    discord_cdn_ms: sameRun ? latency + 6 : null,
+    youtube_evidence: evidence('youtube_web_body', sameRun, latency),
+    youtube_video: !checkVideo || !sameRun ? null : {
+      status: index === 0 ? 'interrupted' : 'received', host: 'rr1---sn-demo.googlevideo.com',
+      http_status: 206, duration_ms: 150, bytes_downloaded: index === 0 ? 16384 : 262144,
+      speed_mbps: index === 0 ? null : 13.98,
+    },
+    discord_evidence: evidence('discord_gateway', sameRun, latency + 3, sameRun && discordOk),
+    discord_cdn_evidence: evidence('discord_cdn_image', sameRun, latency + 6),
+    score: !sameRun ? 0 : discordOk ? 6 : 5,
     average_ping_ms: sameRun ? latency + 3 : null,
   };
-  if (result.score === 6) {
+  if (comparison) return result;
+  const videoOk = result.youtube_video?.status === 'received';
+  if (result.score === 6 && videoOk) {
     previewNetwork.preferred_strategy = id;
     previewNetwork.verified_at = epoch();
   }
   if (sameRun) {
     previewNetwork.preferred_strategies = {
-      ...previewNetwork.preferred_strategies, youtube: id,
-      ...(discordOk ? { discord: id, all: id } : {}),
+      ...previewNetwork.preferred_strategies,
+      ...(videoOk ? { youtube: id } : {}), ...(discordOk ? { discord: id } : {}),
+      ...(videoOk && discordOk ? { all: id } : {}),
     };
   }
   return result;
@@ -184,7 +223,8 @@ mockIPC(async (command, payload) => {
       return { is_elevated: true, admin_gate_applicable: false, conflicts: [], supervisor_fresh: true,
         diagnostics: command === 'get_system_status' ? probes([]) : undefined,
         engine_revision: args?.live ? engineRevision : 0,
-        supervisor: { state: active ? 'running' : 'stopped', active_strategy: active, active_custom_args: false,
+        supervisor: { state: active ? 'running' : 'stopped', active_strategy: active, active_custom_args: customRun,
+          split_tunnel_applied_mode: appliedMode,
           uptime_secs: active ? epoch() - started : 0, pid: active ? simulatedPid : null,
           active_transport: null, binary_path: null, last_engine_error: null, total_logs_buffered: logs.length } };
     case 'get_autostart_status': return { enabled: autostart, requires_confirmation: false, launcher_available: true };
@@ -192,15 +232,16 @@ mockIPC(async (command, payload) => {
     case 'probe_strategy_screen':
     case 'probe_strategy': {
       verifyExpected(args?.expected as EngineSnapshot);
-      return simulateProbe(String(args?.strategyId), command === 'probe_strategy_screen', args?.reuseRunning === true);
+      return simulateProbe(String(args?.strategyId), command === 'probe_strategy_screen', args?.reuseRunning === true, args?.checkVideo === true, args?.comparison === true);
     }
     case 'start_supervisor':
     case 'stop_supervisor': {
       await new Promise(resolve => setTimeout(resolve, 650));
       if (args?.expected) verifyExpected(args.expected as EngineSnapshot);
       else engineRevision++;
-      changeEngine(command === 'stop_supervisor' ? null : String(args?.strategyId || settings.last_strategy_id || strategies[0].id));
-      if (active) settings.last_strategy_id = active;
+      changeEngine(command === 'stop_supervisor' ? null : String(args?.strategyId || settings.last_strategy_id || strategies[0].id),
+        command === 'start_supervisor' && Array.isArray(args?.customArgs) && args.customArgs.length > 0);
+      if (active && !customRun) settings.last_strategy_id = active;
       const entry = { sequence: ++logSequence, timestamp: epoch(), level: 'info', message: `Демо • ${active || 'OFF'}` };
       logs.push(entry);
       if (logs.length > 1000) logs.shift();
@@ -211,6 +252,34 @@ mockIPC(async (command, payload) => {
     case 'set_log_stream_active': return false;
     case 'get_logs': return logs.slice();
     case 'take_classifier_restored': return null;
+    case 'cancel_classify_target': classifierCancelled = true; return;
+    case 'classify_target': {
+      const expected = args?.expected as EngineSnapshot;
+      verifyExpected(expected);
+      const hosts = new Map([
+        ['youtube', 'www.youtube.com'], ['discord', 'discord.com'], ['discord_voice', 'cdn.discordapp.com'],
+        ['telegram', 'web.telegram.org'], ['twitter', 'x.com'],
+      ]);
+      const input = String(args?.target);
+      const target = hosts.get(input) ?? new URL(/^https?:\/\//i.test(input) ? input : `https://${input}`).hostname;
+      classifierCancelled = false;
+      await new Promise(resolve => setTimeout(resolve, 500));
+      verifyExpected(expected);
+      // A real pause and restore produces a new PID, including on cancellation.
+      if (active) simulatedPid++;
+      if (classifierCancelled) throw new Error('CLASSIFIER_CANCELLED');
+      return {
+        class: 'unknown', context: 'demo', target, target_name: hosts.has(input) ? String(args?.targetName) : target,
+        partial_mode: false, details: {
+          ctrl_alive: true, sys_addrs: ['192.0.2.1'], ref_addrs: ['192.0.2.1'],
+          ref_evidence_grade: true, ref_corroborated: true, partial_mode: false,
+          ctrl_neutral_alive: false, deadline_hit: false, cert_valid: null, cert_subject: null,
+          repeated_https_timeouts: 1,
+          addr_outcomes: ['192.0.2.1: tcp=Ok/NotMeasured tls=Timeout/Timeout foreign=Timeout/Timeout'],
+          sys_https: ['Blocked', 'Blocked'],
+        },
+      } satisfies Diagnosis;
+    }
     case 'clear_logs': {
       const through = logSequence;
       logs.length = 0;
@@ -252,9 +321,19 @@ mockIPC(async (command, payload) => {
       return { ...dns };
     }
     case 'refresh_probes': await new Promise(resolve => setTimeout(resolve, 400)); return probes();
+    case 'check_roblox': return {
+      schema_version: 1, scope: 'public_https_only', checked_at: epoch(), stopped_on_rate_limit: false,
+      game_udp: 'not_tested', login: 'not_tested', fps: 'not_tested',
+      endpoints: ['site', 'client', 'cdn'].map((id, index) => ({ id, attempts: [0, 1].map(round => ({ status: 'received', http_status: 200, elapsed_ms: 80 + index * 20 + round * 10 })) })),
+    };
     case 'get_probe_metrics': return probes(args?.targets as Target[] | undefined);
     case 'set_split_tunnel_mode': settings.split_tunnel_mode = args?.mode as AppSettings['split_tunnel_mode']; return { ...settings };
     case 'get_app_settings': return { ...settings };
+    case 'benchmark_youtube_speed': return {
+      status: 'received', host: 'rr1---sn-demo.googlevideo.com', http_status: 206,
+      bytes_downloaded: 3145728, duration_ms: 1310, speed_mbps: 19.21,
+    };
+    case 'set_software_rendering': return settings.software_rendering = args?.enable === true;
     case 'set_accent_color': return args?.color;
     case 'get_update_prefs': return { auto_check_enabled: false, last_check_epoch: 0 } satisfies UpdatePrefs;
     case 'get_active_transport': return null;
@@ -296,3 +375,13 @@ mockIPC(async (command, payload) => {
       throw new Error('Недоступно в демо');
   }
 }, { shouldMockEvents: true });
+
+// The event API sends `eventId`, while the mock in @tauri-apps/api 2.12.3
+// removes listeners by `id`. Pass both keys so discarded views release their
+// subscriptions, including the first StrictMode mount. Browser preview only.
+const mock = (window as unknown as { __TAURI_INTERNALS__: {
+  invoke: (command: string, args?: Record<string, unknown>, options?: unknown) => Promise<unknown>;
+} }).__TAURI_INTERNALS__;
+const invokePreview = mock.invoke;
+mock.invoke = (command, args, options) => invokePreview(command,
+  command === 'plugin:event|unlisten' && args?.eventId != null ? { ...args, id: args.eventId } : args, options);

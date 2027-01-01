@@ -32,6 +32,27 @@ export function readNetwork(): Promise<NetworkContext> {
   return task;
 }
 
+// Only the visible UI needs periodic network labels. The watchdog and manual
+// commands still call readNetwork() directly, even when the UI is hidden.
+export function watchVisibleNetwork(): () => void {
+  let timer: number | undefined;
+  function refresh() {
+    if (!document.hidden) void readNetwork().catch(() => {});
+  }
+  function sync() {
+    window.clearInterval(timer);
+    if (document.hidden) return;
+    refresh();
+    timer = window.setInterval(refresh, 30_000);
+  }
+  document.addEventListener('visibilitychange', sync);
+  sync();
+  return () => {
+    window.clearInterval(timer);
+    document.removeEventListener('visibilitychange', sync);
+  };
+}
+
 export function saveNetworkPreferences(preferences: {
   mode: EconomyMode; networkId: string | null; label: string | null; forget: boolean;
 }): Promise<NetworkContext> {
@@ -47,8 +68,13 @@ export function saveNetworkPreferences(preferences: {
   return task;
 }
 
+function subscribeNetwork(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
 export function useNetwork(): NetworkContext | null {
-  return useSyncExternalStore(listener => { listeners.add(listener); return () => { listeners.delete(listener); }; }, networkSnapshot);
+  return useSyncExternalStore(subscribeNetwork, networkSnapshot);
 }
 
 export function preferCandidate(candidates: string[], network: NetworkContext | null, goal: 'youtube' | 'discord' | 'all' = 'all'): string[] {

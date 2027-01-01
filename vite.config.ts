@@ -4,7 +4,17 @@ import { cloudTipsUrl, loadSupport } from "./scripts/support.mjs";
 
 // https://vitejs.dev/config/
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), {
+    name: 'reload-translations',
+    apply: 'serve',
+    hotUpdate({ file, modules, timestamp }) {
+      // Lazy views and the provider must use the same React context instance.
+      if (this.environment.name !== 'client' || !/\/src\/i18n\/[^/]+\.tsx?$/.test(file)) return;
+      for (const mod of modules) this.environment.moduleGraph.invalidateModule(mod, undefined, timestamp, true);
+      this.environment.hot.send({ type: 'full-reload', path: '*' });
+      return [];
+    },
+  }],
   define: {
     __SUPPORT_ADDRESSES__: JSON.stringify(loadSupport()),
     __CLOUDTIPS_URL__: JSON.stringify(cloudTipsUrl),
@@ -14,6 +24,8 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
+    // Cargo emits HTML during builds; it is unrelated to the running webview.
+    watch: { ignored: ['**/src-tauri/target/**', '**/labs/promo/**'] },
   },
   envPrefix: ["VITE_", "TAURI_"],
   build: {

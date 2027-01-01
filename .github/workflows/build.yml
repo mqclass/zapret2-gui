@@ -27,28 +27,24 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Check version consistency
+      - name: Use the runner temporary directory for isolated test diagnostics
         shell: pwsh
         run: |
-          $cargo = [regex]::Match((Get-Content src-tauri/Cargo.toml -Raw), '(?ms)\[package\].*?^version\s*=\s*"([^"]+)"').Groups[1].Value
-          $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $tauri = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          $i18n = @{}
-          foreach ($lang in @('ru','en','uk')) {
-            $i18n[$lang] = [regex]::Match((Get-Content "src/i18n/$lang.ts" -Raw), '(?m)^\s*version:\s*"v?([^"]+)"').Groups[1].Value
-          }
-          Write-Host "Versions: cargo=$cargo package=$pkg tauri=$tauri ru=$($i18n['ru']) en=$($i18n['en']) uk=$($i18n['uk'])"
-          $all = @($cargo, $pkg, $tauri, $i18n['ru'], $i18n['en'], $i18n['uk'])
-          if (($all | Select-Object -Unique).Count -ne 1) {
-            Write-Error "Version mismatch across sources: cargo=$cargo package=$pkg tauri=$tauri ru=$($i18n['ru']) en=$($i18n['en']) uk=$($i18n['uk'])"
-            exit 1
-          }
+          if (!$env:RUNNER_TEMP -or !(Test-Path -LiteralPath $env:RUNNER_TEMP -PathType Container)) { throw 'Runner temporary directory missing' }
+          "TEMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: 'npm'
+
+      - name: Check Windows release versions and package names
+        run: |
+          node scripts/check-release-version.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test scripts/check-release-badges.mjs
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -61,15 +57,39 @@ jobs:
       - name: Build frontend
         run: npm run build
 
+      - name: Lint frontend and typecheck the isolated update window
+        run: |
+          npm run lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run test:update-window-types
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/check-portable-zip.ps1
+
       - name: Check Lua syntax and run Windows tests
         run: |
           npm run test:autotune
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run test:engine-actions
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run test:network
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run test:roblox
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run test:roblox-profile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run test:diagnosis-copy
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/check-lua.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src-tauri/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --locked --manifest-path src-tauri/Cargo.toml --bin zapret2-supervisor
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/check-update-helper.mjs
+
+      - name: Test update window, service and rollback without a network engine
+        timeout-minutes: 20
+        run: node scripts/check-update-window.mjs
 
       - name: Setup runtime binaries
         shell: pwsh
@@ -82,10 +102,10 @@ jobs:
       - name: Build Tauri supervisor release binary
         run: |
           cd src-tauri
-          # Build zapret2-svc first: the main binary's build script bundles it
-          # as a Tauri resource, so it must exist before tauri-build runs.
-          cargo build --release --bin zapret2-svc
-          cargo build --release
+          cargo build --release --locked --bin zapret2-svc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --locked --bins
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify Windows execution levels before packaging
         shell: pwsh
@@ -104,6 +124,13 @@ jobs:
             if ($level -ne $expected) { throw "$bin requires $expected, found $level" }
           }
 
+      - name: Verify standalone updater compatibility with 1.7.0
+        shell: pwsh
+        run: |
+          ./scripts/check-update-loader.ps1 -Exe src-tauri/target/release/zapret2-supervisor.exe
+          node scripts/check-update-helper.mjs --release-ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Compute package version
         shell: pwsh
         run: |
@@ -117,6 +144,8 @@ jobs:
           if ($env:GITHUB_REF_NAME -eq 'dev' -and $version.Contains('-')) {
             $ver = "v$version"
           }
+          # Manual builds prepare release candidates without creating a tag or release.
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { $ver = "v$version" }
           if (-not $ver) { $ver = "latest" }
           "PKG_VER=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
 
@@ -148,20 +177,39 @@ jobs:
           Copy-Item -Path ./SUPPORT.md -Destination "$pkgDir/" -Force
           New-Item -ItemType Directory -Path "$pkgDir/assets" -Force | Out-Null
           Copy-Item -Path ./assets/screenshot.png, ./assets/screenshot-en.png, ./assets/themes.png, ./assets/themes-en.png, ./assets/support-*.svg -Destination "$pkgDir/assets/" -Force
+          Copy-Item -LiteralPath ./assets/badges -Destination "$pkgDir/assets/badges" -Recurse -Force
           Copy-Item -Path ./CONFIG_GUIDE.md -Destination "$pkgDir/" -Force
           Copy-Item -Path ./LICENSE -Destination "$pkgDir/" -Force
 
           # Create launch bat
           "@echo off`r`ncd /d `"%~dp0`"`r`nstart `"`" `"zapret2.exe`"" | Set-Content -Path "$pkgDir/Запустить zapret2.bat" -Encoding ASCII
 
-          # Actions archives the directory itself. Only Releases need a separate ZIP.
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            Compress-Archive -Path "$pkgDir/*" -DestinationPath "./zapret2-${env:PKG_VER}-windows-x64.zip" -CompressionLevel Optimal
-          }
+          # Test the same portable ZIP that will be uploaded or published.
+          $zip = Join-Path $PWD "zapret2-${env:PKG_VER}-windows-x64.zip"
+          ./scripts/build_portable_zip.ps1 -PackageDir $pkgDir -OutputZip $zip
+          "ZAPRET_TEST_CANDIDATE_ZIP=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Test packaged ZIP migration and rollback without launching its EXEs
+        timeout-minutes: 10
+        shell: pwsh
+        run: ./scripts/check-zip-migration.ps1 -CandidateZip $env:ZAPRET_TEST_CANDIDATE_ZIP
+
+      - name: Test migration and rollback from the official 1.7.0 ZIP
+        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/tags/v1.8.0' || startsWith(github.ref, 'refs/tags/v1.8.0-')
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $baseline = Join-Path $env:RUNNER_TEMP 'zapret2-v1.7.0-windows-x64.zip'
+          Invoke-WebRequest -Uri 'https://github.com/mqclass/zapret2-gui/releases/download/v1.7.0/zapret2-v1.7.0-windows-x64.zip' -OutFile $baseline -TimeoutSec 120
+          ./scripts/check-zip-migration.ps1 -CandidateZip $env:ZAPRET_TEST_CANDIDATE_ZIP -Baseline170 $baseline
 
       - name: Build Windows installer
         shell: pwsh
         run: ./scripts/build_installer.ps1 -PackageDir ./release-pkg -OutputDir ./installer-output
+
+      - name: Test installer version metadata on isolated fixtures
+        shell: pwsh
+        run: ./scripts/check-installer-version.ps1
 
       - name: Test installer lifecycle without starting the engine
         shell: pwsh
@@ -183,6 +231,15 @@ jobs:
           path: ./release-pkg/
           if-no-files-found: error
 
+      - name: Upload tested portable ZIP and checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: zapret2-${{ env.PKG_VER }}-windows-x64-portable
+          path: |
+            ./zapret2-*-windows-x64.zip
+            ./zapret2-*-windows-x64.zip.sha256
+          if-no-files-found: error
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
@@ -190,6 +247,7 @@ jobs:
           name: zapret2 ${{ github.ref_name }}
           files: |
             ./zapret2-*-windows-x64.zip
+            ./zapret2-*-windows-x64.zip.sha256
             ./installer-output/*.exe
             ./installer-output/*.sha256
           draft: false
@@ -197,6 +255,20 @@ jobs:
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload isolated update diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-update-diagnostics
+          path: |
+            ${{ runner.temp }}/z2-window-*/build.log
+            ${{ runner.temp }}/z2-window-*/*/result.json
+            ${{ runner.temp }}/z2-window-*/*/wire.jsonl
+            ${{ runner.temp }}/z2-window-*/*/zapret2-update.log
+            ${{ runner.temp }}/z2-helper-*/*/work/zapret2-update.log
+          if-no-files-found: ignore
+          retention-days: 7
 
   linux-check:
     name: Check & Test Linux x86_64
@@ -227,6 +299,7 @@ jobs:
         run: |
           npm run test:autotune
           npm run test:network
+          npm run test:diagnosis-copy
           npm run build
 
       - name: Setup runtime binaries

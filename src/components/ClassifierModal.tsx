@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { HelpCircle, Loader2, X } from "lucide-react";
+import { ReportCopy } from './ReportCopy';
 import {
   ClassifierStage,
   Diagnosis,
@@ -11,6 +12,7 @@ import {
 } from "../types";
 import { useI18n } from "../i18n";
 import { formatErrorMessage } from "../utils/error";
+import { formatDiagnosisForClipboard } from "../utils/diagnosisClipboard";
 import {
   isProbeCycleRunning,
   liveStatus,
@@ -69,6 +71,7 @@ export const ClassifierModal: React.FC<ClassifierModalProps> = ({
 }) => {
   const { t } = useI18n();
   const [phase, setPhase] = useState<Phase>("loading");
+  const [attempt, setAttempt] = useState(0);
   const [engine, setEngine] = useState<EngineContext>({ running: false, customArgs: false, strategyName: null });
   const [stage, setStage] = useState<ClassifierStage>("control");
   const [diagnosis, setDiagnosis] = useState<Diagnosis | null>(null);
@@ -96,9 +99,11 @@ export const ClassifierModal: React.FC<ClassifierModalProps> = ({
     return () => setClassifierModalOpenFlag(false);
   }, [open ]);
 
-  // On open: learn the engine state for the confirmation text (§6).
+  // Restoration can change the PID. Each retry needs a fresh snapshot and
+  // confirmation before the backend may pause the engine again.
   useEffect(() => {
     if (!open || !request) return;
+    confirmedRun.current = null;
     setPhase("loading");
     setDiagnosis(null);
     setErrorText(null);
@@ -135,7 +140,7 @@ export const ClassifierModal: React.FC<ClassifierModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [open, request]);
+  }, [open, request, attempt]);
 
   // Stage progress events while a cycle runs.
   useEffect(() => {
@@ -155,7 +160,7 @@ export const ClassifierModal: React.FC<ClassifierModalProps> = ({
   }, [phase]);
 
   const runClassification = useCallback(async () => {
-    if (!request) return;
+    if (!request || !confirmedRun.current) return;
     // Re-check the probe lock at start time (§4.2): the watchdog or
     // the auto-tune may have claimed it while this modal sat on its
     // confirmation screen. Starting anyway would interleave engine
@@ -274,7 +279,7 @@ export const ClassifierModal: React.FC<ClassifierModalProps> = ({
 
         {phase === "confirm" && (
           <>
-            <p className="mt-3 text-xs leading-relaxed text-ink2">{confirmText}</p>
+            <p className="mt-3 break-words text-xs leading-relaxed text-ink2">{confirmText}</p>
             <div className="mt-4 flex justify-end gap-2">
               <button
                 type="button"
@@ -331,13 +336,27 @@ export const ClassifierModal: React.FC<ClassifierModalProps> = ({
         {phase === "result" && diagnosis && (
           <>
             <p className="mt-3 text-[11px] leading-relaxed text-ink4">{t.classifier.resultHeader}</p>
-            <h4 className="mt-2 text-sm font-semibold text-ink">
+            <h4 className="mt-2 break-words text-sm font-semibold text-ink">
               {t.classifier[CLASS_TEXT[diagnosis.class].title].replace("{target}", diagnosis.target_name)}
             </h4>
-            <p className="mt-1.5 text-xs leading-relaxed text-ink2">
+            {diagnosis.class === "unknown" && diagnosis.details.repeated_https_timeouts > 0 && (
+              <p className="mt-1.5 text-xs leading-relaxed text-ink2">
+                {t.classifier.httpsTimeoutNote.replace("{count}", String(diagnosis.details.repeated_https_timeouts))}
+              </p>
+            )}
+            <p className="mt-1.5 break-words text-xs leading-relaxed text-ink2">
               {t.classifier[CLASS_TEXT[diagnosis.class].body].replace("{target}", diagnosis.target_name)}
             </p>
 
+            {request.target === "youtube" && (
+              <p className="mt-2 text-[11px] leading-relaxed text-ink3">{t.classifier.youtubeNote}</p>
+            )}
+            {(request.target === "discord" || request.target === "discord_voice") && (diagnosis.class === "unknown" || diagnosis.class === "open") && (
+              <p className="mt-2 text-[11px] leading-relaxed text-ink3">{t.classifier.discordNote}</p>
+            )}
+            {diagnosis.details.deadline_hit && (
+              <p className="mt-2 text-[11px] leading-relaxed text-ink2">{t.classifier.deadlineNote}</p>
+            )}
             {diagnosis.partial_mode && diagnosis.class !== "no_network" && (
               <p className="mt-2 text-[11px] leading-relaxed text-amber-300/90">{t.classifier.partialNote}</p>
             )}
@@ -346,31 +365,8 @@ export const ClassifierModal: React.FC<ClassifierModalProps> = ({
             )}
             {errorText && <p className="mt-2 text-[11px] text-rose-400">{errorText}</p>}
 
-            <details className="mt-3 rounded-panel border border-raise bg-cardin/40 p-3">
-              <summary className="cursor-pointer text-[11px] font-semibold text-ink3">{t.classifier.detailsTitle}</summary>
-              <dl className="mt-2 space-y-1 font-mono text-[11px] text-ink4 break-all">
-                <div>target: {diagnosis.target}</div>
-                <div>class: {diagnosis.class}</div>
-                <div>context: {diagnosis.context}</div>
-                <div>ctrl_alive: {String(diagnosis.details.ctrl_alive)}</div>
-                <div>sys_addrs: {diagnosis.details.sys_addrs.join(", ") || "—"}</div>
-                <div>ref_addrs: {diagnosis.details.ref_addrs.join(", ") || "—"}</div>
-                <div>
-                  ref_evidence_grade: {String(diagnosis.details.ref_evidence_grade)}; corroborated:{" "}
-                  {String(diagnosis.details.ref_corroborated)}
-                </div>
-                <div>ctrl_neutral_alive: {String(diagnosis.details.ctrl_neutral_alive)}</div>
-                <div>deadline_hit: {String(diagnosis.details.deadline_hit)}</div>
-                <div>
-                  cert_valid: {diagnosis.details.cert_valid === null ? "—" : String(diagnosis.details.cert_valid)}
-                  {diagnosis.details.cert_subject ? ` (${diagnosis.details.cert_subject})` : ""}
-                </div>
-                <div>sys_https: {diagnosis.details.sys_https.join(" / ") || "—"}</div>
-                {diagnosis.details.addr_outcomes.map((line) => (
-                  <div key={line}>{line}</div>
-                ))}
-              </dl>
-            </details>
+            <ReportCopy privacy={t.classifier.copyPrivacy}
+              report={formatDiagnosisForClipboard(diagnosis, [t.header.version, __BUILD_COMMIT__].filter(Boolean).join(' '))} />
 
             <div className="mt-4 flex flex-wrap justify-end gap-2">
               {diagnosis.class === "dns" && !dnsApplied && (
@@ -412,7 +408,7 @@ export const ClassifierModal: React.FC<ClassifierModalProps> = ({
               {diagnosis.class === "unknown" && (
                 <button
                   type="button"
-                  onClick={() => setPhase("confirm")}
+                  onClick={() => setAttempt(value => value + 1)}
                   className="rounded-control border border-linestrong bg-raise px-4 py-1.5 text-xs font-semibold text-ink2 hover:bg-linestrong cursor-pointer"
                 >
                   {t.classifier.retryBtn}

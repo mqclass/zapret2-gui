@@ -1,0 +1,155 @@
+struct Scheme { name: string, accent: color, sky: color, middle: color, horizon: color, shell: color, panel: color }
+
+export global Look {
+    out property <[Scheme]> schemes: [
+        { name: "Рассвет", accent: #ff884b, sky: #392143, middle: #db5c67, horizon: #ffad52, shell: #0c0c0f, panel: #19191e },
+        { name: "Сумерки", accent: #b59bff, sky: #201744, middle: #8562d7, horizon: #f2a4e5, shell: #0d0b15, panel: #1c1929 },
+        { name: "Лагуна", accent: #57dbcb, sky: #12273f, middle: #1885a2, horizon: #6beed6, shell: #080f13, panel: #142126 },
+    ];
+    in-out property <int> choice: 0;
+    out property <Scheme> current: schemes[choice];
+    out property <color> accent: current.accent;
+    out property <color> shell: current.shell;
+    out property <color> panel: current.panel;
+    out property <color> text: #faf9fb;
+    out property <color> muted: #b1b1bc;
+    out property <color> rule: #ffffff16;
+}
+
+// Single activation path for the mouse, keyboard and Windows accessibility API.
+export component Control inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    out property <bool> hover: enabled && pointer.has-hover;
+    out property <bool> pressed: enabled && pointer.pressed;
+    callback activated;
+    forward-focus: keys;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (root.enabled) { root.activated(); } }
+    opacity: enabled ? 1 : 0.55;
+    @children
+    pointer := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.activated(); }
+    }
+    keys := FocusScope {
+        width: 0;
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (!root.enabled || e.modifiers.alt || e.modifiers.control || e.modifiers.meta || e.modifiers.shift) {
+                return reject;
+            }
+            if (e.text == Key.Return || e.text == Key.Space) {
+                if (!e.repeat) { root.activated(); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if keys.has-focus && root.enabled : Rectangle { border-width: 2px; border-radius: root.border-radius; border-color: white; }
+}
+
+export component NavItem inherits Control {
+    in property <image> icon;
+    in property <bool> active;
+    in property <bool> compact;
+    height: 41px;
+    border-radius: 11px;
+    border-width: 1px;
+    border-color: active ? #ffffff24 : transparent;
+    background: self.pressed ? #ffffff20 : active ? @linear-gradient(90deg, #ffffff1e, #ffffff0b) : self.hover ? #ffffff0c : transparent;
+    Tooltip { text: root.compact ? @markdown("\{root.label}") : @markdown(""); }
+    accessible-checkable: true;
+    accessible-checked: active;
+    if active : Rectangle { x: 4px; width: 3px; height: 17px; border-radius: 2px; background: Look.accent; }
+    Image {
+        accessible-role: none;
+        source: root.icon;
+        x: root.compact ? (parent.width - self.width) / 2 : 15px;
+        width: 19px; height: 19px;
+        colorize: root.active ? Look.accent : root.hover ? Look.text : Look.muted;
+    }
+    if !compact : Text {
+        accessible-role: none;
+        x: 46px;
+        text: root.label;
+        font-size: 14px;
+        font-weight: root.active ? 600 : 500;
+        color: root.active || root.hover ? Look.text : Look.muted;
+    }
+}
+
+export component IconAction inherits Control {
+    in property <image> icon;
+    in property <bool> selected;
+    width: 36px;
+    height: 36px;
+    border-radius: 11px;
+    background: self.pressed ? #ffffff30 : selected ? Look.accent.with-alpha(0.22) : self.hover ? #ffffff20 : #ffffff0e;
+    Tooltip { text: @markdown("\{root.label}"); }
+    Image { accessible-role: none; source: root.icon; width: 19px; height: 19px; colorize: root.selected ? Look.accent : Look.text; }
+}
+
+export component Action inherits Control {
+    in property <image> icon;
+    in property <bool> primary;
+    height: 38px;
+    min-width: content.min-width;
+    border-radius: 19px;
+    background: primary ? (self.pressed ? Look.accent.darker(0.15) : self.hover ? Look.accent.brighter(0.12) : Look.accent)
+        : self.pressed ? #ffffff0c : self.hover ? #ffffff22 : #ffffff15;
+    content := HorizontalLayout {
+        alignment: center;
+        padding-left: 17px;
+        padding-right: 17px;
+        spacing: 8px;
+        Rectangle {
+            width: 17px;
+            Image { accessible-role: none; width: 17px; height: 17px; source: root.icon; colorize: root.primary ? #141117 : Look.text; }
+        }
+        Text { accessible-role: none; text: root.label; font-size: 14px; font-weight: 600; color: root.primary ? #141117 : Look.text; vertical-alignment: center; }
+    }
+}
+
+export component Fact inherits Rectangle {
+    in property <image> icon;
+    in property <color> tint;
+    in property <string> label;
+    in property <string> value;
+    min-width: 125px;
+    horizontal-stretch: 1;
+    border-radius: 15px;
+    border-color: Look.rule;
+    border-width: 1px;
+    background: Look.panel;
+    VerticalLayout {
+        x: 0; y: 0; width: 100%; height: 100%;
+        padding: root.height < 110px || root.width < 160px ? 11px : 16px;
+        spacing: 4px;
+        Rectangle {
+            height: root.height < 110px ? 24px : 32px;
+            Rectangle {
+                x: 0;
+                width: parent.height;
+                border-radius: 9px;
+                background: root.tint.with-alpha(0.13);
+                Image { width: 17px; height: 17px; source: root.icon; colorize: root.tint; }
+            }
+        }
+        Rectangle { vertical-stretch: 1; }
+        Text { text: root.label; font-size: 13px; color: Look.muted; }
+        Text { text: root.value; font-size: root.width < 160px ? 16px : 18px; font-weight: 600; color: Look.text; overflow: elide; }
+    }
+}
+
+export component Landscape inherits Rectangle {
+    in property <Scheme> scheme: Look.current;
+    background: @linear-gradient(180deg, scheme.sky, scheme.middle 42%, scheme.horizon 65%, scheme.middle);
+    border-radius: 18px;
+    clip: true;
+    Image { accessible-role: none; width: 100%; height: 100%; source: @image-url("horizon.svg"); image-fit: fill; }
+    @children
+}

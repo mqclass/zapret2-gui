@@ -29,6 +29,7 @@ interface ExpertProps {
   watchdog: boolean;
   interval: number;
   onToggle: () => void;
+  busy: boolean;
   onNavigate: (tab: NavTab) => void;
   diagnostics: DiagnosticsReport;
   history: ProbeHistory;
@@ -68,15 +69,17 @@ function RecentLogs({ compact }: { compact: boolean }) {
   </section>;
 }
 
+import { appliedTunnelMode } from '../../utils/engineActions';
+
 export default function ExpertDashboard({ status, headline, strategy, strategyName, mode, watchdog,
-  interval, onToggle, onNavigate, diagnostics, history, onRefresh, refreshing, layout, onLayoutChange }: ExpertProps) {
+  interval, onToggle, busy, onNavigate, diagnostics, history, onRefresh, refreshing, layout, onLayoutChange }: ExpertProps) {
   const { t } = useI18n();
   const openTelegram = React.useCallback(() => onNavigate('telegram'), [onNavigate]);
   const { open: jump } = React.useContext(ExpertJump);
   const running = status.state === 'running';
-  const busy = status.state === 'starting' || status.state === 'stopping';
   const action = busy ? t.dashboard.pleaseWait : running ? t.dashboard.stopBypass : t.dashboard.startBypass;
-  const modeText = mode === 'game_mode' ? t.sidebar.modeGame : mode === 'strict' ? t.sidebar.modeStrict : t.sidebar.modeFull;
+  const applied = appliedTunnelMode(status);
+  const modeText = applied === 'game_mode' ? t.sidebar.modeGame : applied === 'strict' ? t.sidebar.modeStrict : applied === 'full' ? t.sidebar.modeFull : '—';
   const links = [
     ['presets', Layers, t.nav.presets], ['dns', Globe2, t.nav.dns], ['diagnostics', Activity, t.nav.diagnostics],
   ] as const;
@@ -101,7 +104,7 @@ export default function ExpertDashboard({ status, headline, strategy, strategyNa
       <div className="expert-scene">
         <HorizonScene on={running} busy={busy} label={action} onToggle={onToggle}/>
         <div className="relative min-w-0">
-          <h1 aria-live="polite">{status.state === 'error' ? t.status.error : headline}</h1>
+          <h1 aria-live="polite">{status.state === 'error' && status.last_engine_error !== 'service_unavailable' ? t.status.error : headline}</h1>
           <button type="button" className="expert-strategy" title={t.dashboard.changeStrategy} onClick={() => onNavigate('presets')}>
             <Layers size={14} className="shrink-0 text-sun2"/><span className="truncate">{strategyName}</span><ArrowUpRight size={14} className="shrink-0 text-ink4"/>
           </button>
@@ -112,12 +115,12 @@ export default function ExpertDashboard({ status, headline, strategy, strategyNa
       </div>
       <div className="expert-stats">
         <div><Cpu/><span>{t.expert.engine}</span><strong>{strategy?.engine ?? '—'}</strong></div>
-        <button type="button" title={t.presetsTab.changeMode} onClick={() => jump('presets', 'expert-mode')}><Waypoints/><span>{t.status.strategy}</span><strong>{modeText}</strong></button>
+        <button type="button" title={t.presetsTab.changeMode} onClick={() => jump('presets', 'expert-mode')}><Waypoints/><span>{t.splitTunnel.applied}</span><strong>{modeText}</strong></button>
         <button type="button" title={t.settingsTab.watchdogTitle} onClick={() => jump('settings', 'expert-watchdog')}><Activity/><span>{t.expert.watchdog}</span>
           <strong>{watchdog ? `${interval} ${t.settingsTab.watchdogMinutes}` : t.settingsTab.watchdogOff}</strong>
         </button>
       </div>
-      {status.split_tunnel_applied_mode && status.split_tunnel_applied_mode !== mode && <p className="px-4 pb-3 text-xs text-amber-300">{t.splitTunnel.restartHint}</p>}
+      {applied && applied !== mode && <p className="px-4 pb-3 text-xs text-amber-300">{t.splitTunnel.restartHint}</p>}
     </section>
     {layout.order.filter(id => !layout.hidden.includes(id)).map(id => <React.Fragment key={id}>{blocks[id]}</React.Fragment>)}
   </div>;

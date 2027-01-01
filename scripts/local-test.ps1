@@ -1,6 +1,6 @@
 # Windows PowerShell 5.1 / pwsh. Double-click local-test-hidden.vbs for a windowless run.
 [CmdletBinding()]
-param([switch]$Quick, [switch]$Json, [string]$LogDir)
+param([switch]$Quick, [switch]$Json, [string]$LogDir, [string]$Engine)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -9,6 +9,11 @@ $dir = [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUn
 $log = Join-Path $dir.FullName ('local-test-{0}-{1}.log' -f (Get-Date -Format yyyyMMdd-HHmmss-fff), $PID)
 Set-Content -LiteralPath $log -Encoding UTF8 -Value "START $root"
 try {
+    if ($PSBoundParameters.ContainsKey('Engine')) {
+        if ($Quick) { throw '-Engine requires a full run. Remove -Quick.' }
+        if (!(Test-Path -LiteralPath $Engine -PathType Leaf)) { throw "Engine not found: $Engine" }
+        $env:ZAPRET_TEST_ENGINE = (Resolve-Path -LiteralPath $Engine).Path
+    }
     $tools = Join-Path $env:USERPROFILE 'Tools\localtest'
     if (!(Get-Command node.exe -ErrorAction SilentlyContinue)) {
         $node = Get-ChildItem "$tools\node\*\node.exe" -ErrorAction SilentlyContinue | Select-Object -First 1

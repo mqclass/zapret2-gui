@@ -1,5 +1,18 @@
 import { StrategyProbeResult } from "../types";
 
+/** Classifier requests never need a page path, credentials or query string.
+ * Rust still validates the host, port and resolved addresses before probing. */
+export function classifierOrigin(input: string): { target: string; host: string } | null {
+  const value = input.trim();
+  try {
+    const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `https://${value}`);
+    if (url.protocol !== "https:" || !url.hostname) return null;
+    return { target: value === "cloudflare" ? value : url.origin, host: url.host };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The only evidence the gate reads: whether the engine really ran and
  * the probe completed without an error. Both full probe results and

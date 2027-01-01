@@ -136,6 +136,14 @@ fn session_field(field: WTS_INFO_CLASS) -> Option<String> {
     }
 }
 
+/// Restrict status readers to the same account as the service, even if a
+/// different account supplied credentials at the UAC prompt.
+#[cfg(feature = "native-status")]
+#[allow(dead_code)] // the GUI also builds this module
+pub(crate) fn status_reader_sid() -> Option<String> {
+    sid_to_string(&process_token_sid()?)
+}
+
 /// SID bytes of the current process token user.
 fn process_token_sid() -> Option<Vec<u8>> {
     unsafe {

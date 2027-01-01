@@ -1,7 +1,16 @@
 export type Language = "ru" | "en" | "uk";
 
 export interface Translations {
+  roblox: {
+    title: string; scope: string; check: string; running: string; wait: string; safe: string; unmeasured: string;
+    route: string; notChecked: string; rateLimit: string; snapshot: string; privacy: string;
+    endpoints: Record<'site' | 'client' | 'cdn', string>;
+    hints: Record<'site' | 'client' | 'cdn', string>;
+    statuses: Record<import('../types').RobloxCheckStatus, string>;
+    errors: Record<'busy' | 'cooldown' | 'changed' | 'failed', string>;
+  };
   network: {
+    tunnel: string; tunnelPaused: string; quicWarning: string;
     title: string; description: string; connection: string; unknown: string;
     wifi: string; wired: string; cellular: string; costUnknown: string; metered: string; unrestricted: string;
     economy: string; auto: string; on: string; off: string; active: string; inactive: string; economyHint: string;
@@ -59,6 +68,7 @@ export interface Translations {
     stopping: string;
     stopped: string;
     error: string;
+    unknown: string;
     pid: string;
     uptime: string;
     strategy: string;
@@ -69,6 +79,8 @@ export interface Translations {
     stop: string;
     starting: string;
     stopping: string;
+    stopUnconfirmed: string;
+    dllInitFailed: string;
     stopStrategy: string;
     startStrategy: string;
     advanced: string;
@@ -151,6 +163,7 @@ export interface Translations {
     discovered: string;
     friendlyAntidpi: string;
     friendlyAuto: string;
+    gamePreset: string;
     friendlyCustom: string;
     engineFlowseal: string;
     engineZapret2: string;
@@ -288,6 +301,8 @@ export interface Translations {
     autoTuneApply: string;
     autoTuneScreening: string;
     autoTuneFinal: string;
+    autoTuneTime: string;
+    autoTuneScreenScope: string;
     autoTuneFastMode: string;
     autoTuneGoalLabel: string;
     autoTuneGoalYoutube: string;
@@ -295,15 +310,29 @@ export interface Translations {
     autoTuneGoalAll: string;
     autoTuneScope: string;
     autoTunePartial: string;
+    autoTuneRepeatLabel: string;
+    autoTuneUnstable: string;
+    autoTuneProbeDetails: string;
     autoTuneCancel: string;
+    autoTuneCancelling: string;
     autoTuneWinner: string;
     autoTuneEngineFailed: string;
+    autoTuneEngineExited: string;
     autoTuneEmpty: string;
     autoTuneUnmeasured: string;
     autoTuneApplyBest: string;
     autoTuneBusy: string;
+    probeRateLimited: string;
+    serviceUnavailable: string;
     autoTuneCustom: string;
     autoTuneRestoreFailed: string;
+    comparison: {
+      title: string; required: string; profiles: string; current: string; hint: string; start: string;
+      restored: string; changed: string; unknown: string; pass: string; fail: string;
+      keep: string; noMatch: string; matches: string; unverified: string; video: string; edit: string;
+      round: string; restoring: string; skipped: string; privacy: string;
+      applying: string; unconfirmed: string;
+    };
   };
   classifier: {
     /** Diagnostics banner + card. */
@@ -312,6 +341,9 @@ export interface Translations {
     /** Target picker in Diagnostics. */
     targetLabel: string;
     customPlaceholder: string;
+    checkHost: string;
+    videoHostHint: string;
+    customInvalid: string;
     customBtn: string;
     /** Modal chrome. */
     modalTitle: string;
@@ -327,6 +359,15 @@ export interface Translations {
     stageVerdict: string;
     resultHeader: string;
     detailsTitle: string;
+    copyResult: string;
+    copiedResult: string;
+    copySelected: string;
+    copyFailed: string;
+    copyPrivacy: string;
+    youtubeNote: string;
+    discordNote: string;
+    httpsTimeoutNote: string;
+    deadlineNote: string;
     partialNote: string;
     okBtn: string;
     retryBtn: string;
@@ -417,6 +458,9 @@ export interface Translations {
     modeStrictDesc: string;
     modeGame: string;
     modeGameDesc: string;
+    applied: string;
+    saved: string;
+    saveError: string;
     badgeGame: string;
     badgeStrict: string;
     badgeFull: string;
@@ -548,6 +592,9 @@ export interface Translations {
     fastText: string;
     unreachableText: string;
     unknownText: string;
+    refusedText: string;
+    refusedPartial: string;
+    readOnly: string;
     throttledText: string;
     mixedText: string;
     substitutionWorks: string;
@@ -578,6 +625,11 @@ export interface Translations {
     dohNote: string;
   };
   speedtest: {
+    videoStatus: Record<import('../types').VideoStatus, string>;
+    firstAttempt: string;
+    busy: string;
+    contextChanged: string;
+    retry: string;
     title: string;
     subtitle: string;
     runBtn: string;
@@ -734,6 +786,9 @@ export interface Translations {
     quicTcpFlowsealNote: string;
     accentTitle: string;
     designPreview: string;
+    lowGpu: string;
+    lowGpuHint: string;
+    lowGpuRestart: string;
     accentDesc: string;
     accentCustom: string;
     accentSunrise: string;
@@ -800,6 +855,11 @@ export interface Translations {
     networkFailed: string;
     hashMismatch: string;
     installFailed: string;
+    runChanged: string;
+    restored: string;
+    restoreFailed: string;
+    incomplete: string;
+    backupConflict: string;
     engineRunning: string;
     sidecarRunning: string;
     releaseChanged: string;
@@ -868,7 +928,7 @@ export interface Translations {
     modeGame: string;
 
   };
-  warp: Record<'description' | 'missing' | 'install' | 'connect' | 'disconnect' | 'pending' | 'disconnected' | 'connected' | 'dnsonly' | 'unverified' | 'unknown', string>;
+  warp: Record<'description' | 'missing' | 'install' | 'connect' | 'disconnect' | 'pending' | 'disconnected' | 'connected' | 'dnsonly' | 'unverified' | 'unknown' | 'conflict' | 'unchecked', string>;
   expert: {
     categories: string;
     system: string;
@@ -945,13 +1005,15 @@ export interface Translations {
     bypassOffHeadline: string;
     bypassStartingHeadline: string;
     bypassStoppingHeadline: string;
+    serviceLostHeadline: string;
+    serviceLostText: string;
     bypassStartingText: string;
     bypassStoppingText: string;
     simpleOnText: string;
     simpleOffText: string;
     servicesTitle: string;
     checkBtn: string;
-    svcVoice: string;
+    svcCdn: string;
     svcWorks: string;
     svcSlow: string;
     svcDown: string;

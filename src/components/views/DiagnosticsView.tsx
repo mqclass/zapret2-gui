@@ -2,21 +2,21 @@ import React, { useCallback, useState } from "react";
 import { DiagnosticsCard } from "../DiagnosticsCard";
 import { NetworkDoctorModal } from "../NetworkDoctorModal";
 import { ClassifierModal, ClassifierTargetRequest } from "../ClassifierModal";
-import { DiagnosticsReport, ProbeStatus } from "../../types";
+import { DiagnosticsReport, ProbeStatus, StartStrategy } from "../../types";
 import { NavTab } from "../Sidebar";
 import { Wrench, HelpCircle } from "lucide-react";
 import { useI18n } from "../../i18n";
 import { isAutoTuneModalOpen, isProbeCycleRunning } from "../../utils/watchdog";
+import { classifierOrigin } from "../../utils/classifier";
+import { RobloxDiagnostics } from '../RobloxDiagnostics';
 
 interface DiagnosticsViewProps {
   diagnostics: DiagnosticsReport;
   onRefreshProbes: () => void;
   isRefreshingProbes: boolean;
-  onSelectAndStartStrategy: (id: string) => void;
+  onSelectAndStartStrategy: StartStrategy;
   onNavigateTab: (tab: NavTab) => void;
-  /** Redesign stage 5: "simple" renders the compact doctor row, the
-   * classifier card without the custom-domain form, and the compact
-   * probe cards. The modals (doctor, classifier) are the same. */
+  /** The simple layout collapses custom checks until requested. */
   variant?: "full" | "simple";
 }
 
@@ -48,6 +48,7 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(
     const [isClassifierOpen, setIsClassifierOpen] = useState(false);
     const [classifierBusyNote, setClassifierBusyNote] = useState(false);
     const [customDomain, setCustomDomain] = useState("");
+    const customInput = React.useRef<HTMLInputElement>(null);
 
     const startClassify = useCallback((req: ClassifierTargetRequest) => {
       // §4.2: never start under another probe cycle or the auto-tune
@@ -147,21 +148,49 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(
             })}
           </div>
 
-          {/* Custom-domain check is an expert action: typing a domain
-              by hand. The simple view keeps the five target buttons. */}
-          {variant === "full" && (
+          <details className="mt-3 text-[11px] text-ink3" open={variant === 'full' || undefined}>
+            <summary className="cursor-pointer font-semibold">{t.classifier.checkHost}</summary>
+            <p className="mt-2 leading-relaxed">{t.classifier.videoHostHint}</p>
             <form
               className="mt-3 flex items-center gap-2"
               onSubmit={(e) => {
                 e.preventDefault();
                 const value = customDomain.trim();
-                if (value) startClassify({ target: value, targetName: value });
+                if (!value) return;
+                // Only the origin is checked. Keep signed URLs and credentials
+                // out of the confirmation, IPC payload and copied report.
+                const url = classifierOrigin(value);
+                if (!url) {
+                  customInput.current?.setCustomValidity(t.classifier.customInvalid);
+                  customInput.current?.reportValidity();
+                  return;
+                }
+                const known = CLASSIFIER_TARGETS.find(item => item.id === value);
+                if (!known) setCustomDomain(url.host);
+                startClassify({ target: known?.id ?? url.target, targetName: known?.name ?? url.host });
               }}
             >
               <input
+                ref={customInput}
                 type="text"
+                aria-label={t.classifier.customPlaceholder}
+                autoComplete="off"
+                spellCheck={false}
                 value={customDomain}
-                onChange={(e) => setCustomDomain(e.target.value)}
+                onPaste={(e) => {
+                  // Remove the signature before rendering a pasted Network URL.
+                  const input = e.clipboardData.getData('text').trim();
+                  if (!/[/?#@]/.test(input)) return;
+                  const origin = classifierOrigin(input);
+                  if (!origin) return;
+                  e.preventDefault();
+                  e.currentTarget.setCustomValidity('');
+                  setCustomDomain(origin.target);
+                }}
+                onChange={(e) => {
+                  e.currentTarget.setCustomValidity("");
+                  setCustomDomain(e.target.value);
+                }}
                 placeholder={t.classifier.customPlaceholder}
                 className="min-w-0 flex-1 rounded-control border border-linestrong bg-raise px-3 py-1.5 text-[11px] text-ink placeholder:text-ink4 outline-none focus:border-accent"
               />
@@ -172,7 +201,7 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(
                 {t.classifier.customBtn}
               </button>
             </form>
-          )}
+          </details>
 
           {classifierBusyNote && (
             <p className="mt-2 text-[11px] text-amber-300">{t.classifier.busyNote}</p>
@@ -188,6 +217,8 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(
           onNavigateTab={onNavigateTab}
           variant={variant}
         />
+
+        <RobloxDiagnostics/>
 
         {/* Network Doctor Modal */}
         <NetworkDoctorModal

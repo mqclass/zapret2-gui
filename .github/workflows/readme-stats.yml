@@ -1,0 +1,47 @@
+name: Refresh README badges
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['scripts/release-badges.mjs', 'scripts/check-release-badges.mjs', '.github/workflows/readme-stats.yml']
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+concurrency: readme-stats
+
+jobs:
+  update:
+    if: github.repository == 'mqclass/zapret2-gui' && (github.event_name == 'release' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check badge counting
+        run: node --test scripts/check-release-badges.mjs
+      - name: Count release downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > releases.json
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > latest.json
+          node scripts/release-badges.mjs releases.json latest.json assets/badges
+      - name: Publish changed images only
+        run: |
+          git add assets/badges/windows.svg assets/badges/downloads.svg assets/badges/downloads-en.svg
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Refresh release and download badges'
+          git pull --rebase origin main
+          git push origin HEAD:main

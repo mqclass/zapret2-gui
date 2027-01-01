@@ -14,14 +14,15 @@ interface SidebarProps {
   activeTab: NavTab;
   onTabChange: (tab: NavTab) => void;
   state: SupervisorState;
-  splitTunnelMode: SplitTunnelMode;
+  serviceUnavailable: boolean;
+  splitTunnelMode: SplitTunnelMode | null;
   isElevated: boolean;
   expertMode: boolean;
   onExpertModeChange: (expert: boolean) => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = React.memo(
-  ({ activeTab, onTabChange, state, splitTunnelMode, expertMode, onExpertModeChange }) => {
+  ({ activeTab, onTabChange, state, serviceUnavailable, splitTunnelMode, expertMode, onExpertModeChange }) => {
     const { t } = useI18n();
     const isRunning = state === "running";
     const isBusy = state === "starting" || state === "stopping";
@@ -40,7 +41,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
         ? t.sidebar.modeGame
         : splitTunnelMode === "strict"
         ? t.sidebar.modeStrict
-        : t.sidebar.modeFull;
+        : splitTunnelMode === 'full' ? t.sidebar.modeFull : null;
 
     return (
       <aside className="w-[212px] max-[850px]:w-[184px] shrink-0 flex flex-col border-r border-line bg-sidebar select-none">
@@ -120,11 +121,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                 />
               </span>
               <span className="text-[12px] text-ink2 group-hover:text-ink transition-colors">
-                {isRunning ? t.theme.statusOn : isBusy ? t.theme.statusBusy : t.theme.statusOff}
+                {serviceUnavailable ? t.status.unknown : isRunning ? t.theme.statusOn : isBusy ? t.theme.statusBusy : t.theme.statusOff}
               </span>
             </div>
             <div className="mt-1.5 pl-[14px] flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.06em] text-ink4">
-              <span>{modeText}</span>
+              {modeText && <span>{modeText}</span>}
               {isRunning && <EngineUptime variant="sidebar" />}
             </div>
           </button>

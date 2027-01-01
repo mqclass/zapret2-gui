@@ -6,8 +6,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/mqclass/zapret2-gui/releases/latest"><img src="https://img.shields.io/github/v/release/mqclass/zapret2-gui?style=flat-square&label=Windows%20x64&color=EA580C" alt="Stable Windows x64 release" /></a>
-  <a href="https://github.com/mqclass/zapret2-gui/releases"><img src="https://img.shields.io/github/downloads/mqclass/zapret2-gui/total?style=flat-square&label=Downloads&color=475569" alt="GitHub downloads" /></a>
+  <a href="https://github.com/mqclass/zapret2-gui/releases/latest"><img src="assets/badges/windows.svg" alt="Stable Windows x64 release" /></a>
+  <a href="https://github.com/mqclass/zapret2-gui/releases"><img src="assets/badges/downloads-en.svg" alt="Windows downloads" title="All Windows installer and ZIP downloads from GitHub, including updates and repeat downloads. Scheduled to refresh every 6 hours." /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-475569?style=flat-square" alt="MIT license" /></a>
 </p>
 
@@ -15,6 +15,7 @@
   <strong><a href="https://github.com/mqclass/zapret2-gui/releases/latest">Download for Windows</a></strong> ·
   <a href="#first-launch">First launch</a> ·
   <a href="https://t.me/zapret2_gui">Telegram</a> ·
+  <a href="https://github.com/mqclass/zapret2-gui/blob/main/labs/README.md">nezapretka Labs (RU)</a> ·
   <a href="https://github.com/mqclass/zapret2-gui/blob/main/SUPPORT.md">Support</a> ·
   <a href="README.md">Русский</a>
 </p>
@@ -29,6 +30,12 @@ I wanted zapret2-gui to be easy to use from the first launch. Choose a service o
 
 The [zapret2](https://github.com/bol-van/zapret2) engine runs on your computer. The main mode works without a VPN and keeps your public IP address and location unchanged. Results depend on your provider and the type of restriction.
 
+## Windows requirements
+
+- **Windows 10 or 11, x64.** Both installed and portable versions need [Microsoft Edge WebView2 Runtime (Evergreen x64)](https://developer.microsoft.com/microsoft-edge/webview2/#download) to display the interface. Setup includes a bootstrapper that needs internet access if the runtime is missing. The ZIP does not install it.
+- **Administrator privileges.** This version requests elevation at launch. The engine uses the bundled WinDivert driver to intercept and modify selected network packets. Incorrect rules may interrupt connectivity. Only approve elevation for a verified build.
+- **Compatibility.** Another copy of zapret or GoodbyeDPI may process the same packets. A VPN or system proxy can change the route and test results.
+
 ## What it does
 
 - **Service presets.** Choose YouTube, Discord & games, or Everything at once on the home screen.
@@ -42,9 +49,9 @@ The [zapret2](https://github.com/bol-van/zapret2) engine runs on your computer. 
 
 ## First launch
 
-Download [stable release 1.7.0](https://github.com/mqclass/zapret2-gui/releases/tag/v1.7.0) for **Windows 10 or 11, x64**.
+Download the [latest stable release](https://github.com/mqclass/zapret2-gui/releases/latest) for **Windows 10 or 11, x64**.
 
-1. Under **Assets**, download `zapret2-v1.7.0-windows-x64-setup.exe` or `zapret2-v1.7.0-windows-x64.zip`. Skip the **Source code** archives.
+1. Under **Assets**, download the installer ending in `-windows-x64-setup.exe` or the archive ending in `-windows-x64.zip`. The version in its name must match the selected release. Skip the **Source code** archives.
 2. Run the installer and approve the Windows prompt, or extract the archive into its own folder and run `zapret2.exe`. The WinDivert network driver requires administrator privileges.
 3. On **Home**, choose **YouTube**, **Discord & games** or **Everything at once**. If you already have a preset selected, press the round start button.
 4. Click **Check now**, then try the feature you need. Play a YouTube video and skip ahead, or join a Discord voice channel and check that you can hear each other.
@@ -55,8 +62,21 @@ To **stop the bypass**, press the round button again. Closing the window hides i
 
 ## Troubleshooting
 
+**“Could not find the WebView2 Runtime.”** Install or repair [WebView2 Evergreen x64 from Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/#download), then reopen the app. The Tauri interface still requires WebView2. The [native prototype](https://github.com/mqclass/zapret2-gui/blob/main/native/README.md) is developed separately and does not replace the regular Windows version.
+
+**Antivirus blocks the download.** Network drivers and packet interception may trigger alerts. Keep protection on and do not add exclusions. Check the exact file name and SHA-256 against the [selected official release](https://github.com/mqclass/zapret2-gui/releases). For example, for the 1.7.0 ZIP in PowerShell, from the download folder:
+
+```powershell
+Get-FileHash .\zapret2-v1.7.0-windows-x64.zip -Algorithm SHA256
+```
+
+The 1.7.0 ZIP digest is `754095e894857ef78e17b707b37068a3fdcba64308738181b06ec4ac39fc0e8e`. For the installer, substitute its file name and compare with `.exe.sha256`. A match confirms file integrity. If the hash differs or the warning persists, do not run the file. Report the antivirus name, app version and detection message without personal paths.
+
+**High GPU usage.** The 1.8.0 test build has a low GPU usage option in Settings. Exit from the tray and reopen the app to apply `--disable-gpu` to WebView2. CPU usage may rise. Compare usage with the window open and in the tray. The app does not add `--disable-gpu-vsync`.
+
 | Symptom | What to try |
 | --- | --- |
+| Results vary with a VPN or system proxy | Mention which was active in your report. Keep any required connection active. Avoid running a second packet interceptor for comparison. |
 | YouTube responds but a video won't load | The card checks whether a particular address responds, not the video itself. Click **Pick automatically**, then replay the same video and skip ahead. |
 | Discord text chat works but voice fails | Test audio in both directions in the same channel. Note the step where the connection fails. |
 | The app reports a conflict or fails to start a preset | Open **Diagnostics & Logs** and save the first startup error. Check whether another copy of zapret or GoodbyeDPI is running. |
@@ -101,7 +121,15 @@ In **1.7.0**, you can add up to eight of your own Workers compatible with tg-ws-
 
 </details>
 
-## What's new in 1.7.0
+## What's new in 1.8.0
+
+- Compare up to four profiles, cancel a run and restore the original state.
+- Separate results for the YouTube website, video and Discord services.
+- Safer repeated actions in the window and tray, improved settings migration and update rollback.
+
+See the [release notes (RU)](docs/release-notes-1.8.0.md). Automated checks do not guarantee video playback or voice calls on every network.
+
+## Previous release: 1.7.0
 
 The sun doubles as the start button. In Expert mode, you can reorder or hide dashboard sections and choose which services to plot. Telegram has a dedicated tab, and each service card lets you prepare feedback.
 
@@ -124,6 +152,8 @@ Download official builds from [GitHub Releases](https://github.com/mqclass/zapre
 Windows is the primary platform. Linux and macOS builds currently support a smaller set of features.
 
 **Linux** is in development. The `dev` branch includes a GUI and service using `nfqws2` and `nftables`. Changing system DNS and applying split DNS are currently unavailable. There is no stable Linux package yet.
+
+**Android 8.0+**: a separate [closed alpha](docs/android-preview-2026-12-29.md) is in development. Its local VPN uses ByeDPI and HEV rather than the Windows zapret2 engine. No public stable APK is available yet; it is not included in the Windows package.
 
 **macOS 12+** has a separate interface with three `tpws` profiles and a domain list editor. It handles IPv4 TCP on ports 80 and 443. UDP, QUIC, Lua and per-app routing are unavailable.
 

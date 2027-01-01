@@ -37,6 +37,7 @@ pub struct UpdateInfo {
     pub release_url: String,
     pub asset_name: String,
     pub asset_size: u64,
+    pub asset_sha256: String,
     pub published_at: String,
 }
 
@@ -76,7 +77,7 @@ pub async fn check_for_updates() -> Result<UpdateInfo, String> {
 pub fn cancel_download_update() {}
 
 /// Downloads the release asset. Refused on Linux in phase 1 (module docs).
-pub async fn download_update(_app: AppHandle) -> Result<PathBuf, String> {
+pub async fn download_update(_app: AppHandle, _confirmed: UpdateInfo) -> Result<PathBuf, String> {
     Err(LINUX_UPDATE_UNAVAILABLE.to_string())
 }
 
@@ -90,6 +91,8 @@ pub fn rescue_user_lists_at_startup() {}
 pub fn install_update(
     _engine_state: SupervisorState,
     _sidecars: &[Arc<dyn ManagedSidecar>],
+    _resume_strategy: Option<String>,
+    _before_exit: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     Err(LINUX_UPDATE_UNAVAILABLE.to_string())
 }

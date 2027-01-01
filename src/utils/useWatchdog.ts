@@ -36,6 +36,7 @@ import { AUTO_TUNE_CANDIDATES } from "../components/DiagnosticsCard";
 import {
   degradedServices,
   isAutoTuneModalOpen,
+  isComparisonOpen,
   isClassifierModalOpen,
   isProbeCycleRunning,
   liveStatus,
@@ -117,8 +118,13 @@ export function useWatchdog(options: UseWatchdogOptions): void {
     // The window may have spent hours in the tray on a different connection.
     // Refresh the OS cost before issuing any background network request.
     const network = await readNetwork();
+    // A tunnel failure must not trigger a background round of engine restarts.
+    if (network.tunnel_route) {
+      previousFailure.current = null;
+      return;
+    }
     const cancelled = () => version !== revision.current || !optsRef.current.enabled ||
-      isAutoTuneModalOpen() || isClassifierModalOpen() || network.economy ||
+      isAutoTuneModalOpen() || isComparisonOpen() || isClassifierModalOpen() || network.economy ||
       network.id !== optsRef.current.networkId;
     if (cancelled() || isProbeCycleRunning()) return;
     // A hidden window has no heartbeat. Even the same preset may have
@@ -135,6 +141,11 @@ export function useWatchdog(options: UseWatchdogOptions): void {
       return;
     }
     if (cancelled() || isProbeCycleRunning()) return;
+    // A server asking us to back off cannot justify changing a profile.
+    if ([report.youtube, report.discord, report.discord_voice].some(m => m?.http_status === 429)) {
+      previousFailure.current = null;
+      return;
+    }
     // A mid-flight report proves nothing either way: skip, do not reset.
     if (
       report.youtube.status === "checking" ||
@@ -161,6 +172,8 @@ export function useWatchdog(options: UseWatchdogOptions): void {
       return;
     }
     previousFailure.current = null;
+    const latest = await readNetwork();
+    if (latest.tunnel_route || latest.economy || latest.id !== network.id || cancelled()) return;
     await escalate(report, repeated, before, cancelled);
   }
 
@@ -223,6 +236,8 @@ export function useWatchdog(options: UseWatchdogOptions): void {
       ) {
         return;
       }
+      const network = await readNetwork();
+      if (network.tunnel_route || network.economy || network.id !== o3.networkId) return;
       const current = await liveStatus();
       if (!sameRun(current, restore.run) || cancelled() || isProbeCycleRunning()) return;
       const fromName =

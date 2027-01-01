@@ -21,7 +21,7 @@ const defaults: Layout = {
 };
 
 export function serviceNames(t: Translations): Record<Target, string> {
-  return { youtube: 'YouTube', discord: 'Discord', discord_voice: t.dashboard.svcVoice,
+  return { youtube: 'YouTube', discord: 'Discord', discord_voice: t.dashboard.svcCdn,
     telegram: 'Telegram', twitter: 'X (Twitter)', cloudflare: 'Cloudflare' };
 }
 
