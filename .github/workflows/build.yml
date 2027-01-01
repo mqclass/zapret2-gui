@@ -3,7 +3,7 @@ name: Windows 1.8 validation (no release)
 on:
   push:
     branches:
-      - validation/windows-180-20261229-150726
+      - validation/windows-180-20270101-release
   workflow_dispatch:
 
 permissions:
@@ -25,29 +25,11 @@ jobs:
           "TEMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Check version consistency
-        shell: pwsh
+      - name: Check release versions and README badge generator
         run: |
-          $cargo = [regex]::Match((Get-Content src-tauri/Cargo.toml -Raw), '(?ms)\[package\].*?^version\s*=\s*"([^"]+)"').Groups[1].Value
-          $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $tauri = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          $i18n = @{}
-          foreach ($lang in @('ru','en','uk')) {
-            $i18n[$lang] = [regex]::Match((Get-Content "src/i18n/$lang.ts" -Raw), '(?m)^\s*version:\s*"v?([^"]+)"').Groups[1].Value
-          }
-          Write-Host "Versions: cargo=$cargo package=$pkg tauri=$tauri ru=$($i18n['ru']) en=$($i18n['en']) uk=$($i18n['uk'])"
-          $all = @($cargo, $pkg, $tauri, $i18n['ru'], $i18n['en'], $i18n['uk'])
-          if (($all | Select-Object -Unique).Count -ne 1) {
-            Write-Error "Version mismatch across sources: cargo=$cargo package=$pkg tauri=$tauri ru=$($i18n['ru']) en=$($i18n['en']) uk=$($i18n['uk'])"
-            exit 1
-          }
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: 'npm'
-
+          node scripts/check-release-version.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test scripts/check-release-badges.mjs
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -166,6 +148,7 @@ jobs:
           Copy-Item -Path ./SUPPORT.md -Destination "$pkgDir/" -Force
           New-Item -ItemType Directory -Path "$pkgDir/assets" -Force | Out-Null
           Copy-Item -Path ./assets/screenshot.png, ./assets/screenshot-en.png, ./assets/themes.png, ./assets/themes-en.png, ./assets/support-*.svg -Destination "$pkgDir/assets/" -Force
+          Copy-Item -LiteralPath ./assets/badges -Destination "$pkgDir/assets/badges" -Recurse -Force
           Copy-Item -Path ./CONFIG_GUIDE.md -Destination "$pkgDir/" -Force
           Copy-Item -Path ./LICENSE -Destination "$pkgDir/" -Force
 
@@ -192,7 +175,9 @@ jobs:
 
       - name: Build Windows installer
         shell: pwsh
-        run: ./scripts/build_installer.ps1 -PackageDir ./release-pkg -OutputDir ./installer-output
+        run: |
+          ./scripts/build_installer.ps1 -PackageDir ./release-pkg -OutputDir ./installer-output
+          ./scripts/check-installer-version.ps1
 
       - name: Test installer lifecycle without starting the engine
         shell: pwsh

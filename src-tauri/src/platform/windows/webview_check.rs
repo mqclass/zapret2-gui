@@ -10,23 +10,17 @@
 //! - WebView2 present but older than MIN_WEBVIEW2_VERSION -> warning dialog
 //!   with a choice to continue anyway or quit and update.
 //!
-//! The version is read from the EdgeUpdate registry keys where the WebView2
-//! Runtime registers itself (machine-wide and per-user).
+//! Ask the WebView2 loader used by Tauri. An EdgeUpdate registry entry may
+//! outlive the runtime or refer to a different Windows account.
 
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Registry::{
-    RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ,
-    RRF_RT_REG_SZ,
-};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     MessageBoxW, MB_ICONERROR, MB_ICONWARNING, MB_OKCANCEL, MB_YESNO, IDOK, IDYES,
     MESSAGEBOX_STYLE, SW_SHOWNORMAL,
 };
 
-/// WebView2 Runtime client product ID as registered by the EdgeUpdate service.
-const WEBVIEW2_CLIENT_ID: &str = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
 /// Recommended floor: 120.x. Not a documented hard requirement of wry/Tauri v2
 /// (the runtime itself works from ~92), just a sane recency line: anything older
 /// is years behind evergreen and deserves a nudge. The warning is soft — the
@@ -38,50 +32,15 @@ const EXIT_NO_WEBVIEW2: i32 = 3;
 /// Process exit code when the user declines to continue with an outdated WebView2.
 const EXIT_WEBVIEW2_DECLINED: i32 = 4;
 
-fn registry_version(hkey: HKEY, subkey: &HSTRING) -> Option<String> {
-    unsafe {
-        let mut buf = [0u16; 64];
-        let mut len = (buf.len() * 2) as u32;
-        let status = RegGetValueW(
-            hkey,
-            PCWSTR(subkey.as_ptr()),
-            w!("pv"),
-            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
-            None,
-            Some(buf.as_mut_ptr() as *mut _),
-            Some(&mut len),
-        );
-        if status.is_ok() {
-            let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-            let s = String::from_utf16_lossy(&buf[..end]).trim().to_string();
-            if !s.is_empty() {
-                return Some(s);
-            }
-        }
-        None
-    }
+fn available_version(version: Option<&str>) -> Option<&str> {
+    // The loader can append a channel name, for example "128.0.0.1 beta".
+    let version = version?.split_whitespace().next()?;
+    (version != "0.0.0.0").then_some(version)
 }
 
-/// Returns the installed WebView2 Runtime version string, e.g. "128.0.2739.42".
 pub fn installed_webview2_version() -> Option<String> {
-    let base = format!(
-        "SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\{}",
-        WEBVIEW2_CLIENT_ID
-    );
-    let wow = format!(
-        "SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{}",
-        WEBVIEW2_CLIENT_ID
-    );
-    for (hkey, path) in [
-        (HKEY_LOCAL_MACHINE, base.as_str()),
-        (HKEY_LOCAL_MACHINE, wow.as_str()),
-        (HKEY_CURRENT_USER, base.as_str()),
-    ] {
-        if let Some(v) = registry_version(hkey, &HSTRING::from(path)) {
-            return Some(v);
-        }
-    }
-    None
+    let version = tauri::webview_version().ok();
+    available_version(version.as_deref()).map(str::to_owned)
 }
 
 fn parse_version(s: &str) -> Option<(u32, u32, u32, u32)> {
@@ -129,9 +88,10 @@ pub fn ensure_webview2() {
             let title = HSTRING::from("zapret2-gui — нужен WebView2");
             let text = HSTRING::from(
                 "Для работы интерфейса нужен Microsoft Edge WebView2 Runtime, \
-                 но он не найден на этом компьютере.\n\n\
-                 Нажмите OK, чтобы открыть страницу загрузки Microsoft. \
-                 Установите WebView2 и запустите приложение снова.",
+                 но он недоступен программе в текущей учётной записи Windows.\n\n\
+                 Если вы хотите использовать интерфейс, установите или восстановите \
+                 WebView2 Runtime (Evergreen x64) и запустите программу снова.\n\n\
+                 ОК откроет страницу Microsoft. Отмена закроет программу без загрузки.",
             );
             if msg_box(&title, &text, MB_OKCANCEL | MB_ICONERROR) == IDOK.0 {
                 open_download_page();
@@ -161,6 +121,27 @@ pub fn ensure_webview2() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unavailable_loader_never_returns_a_usable_version() {
+        for value in [None, Some(""), Some(" \t"), Some(" 0.0.0.0 ")] {
+            assert_eq!(available_version(value), None);
+        }
+    }
+
+    #[test]
+    fn loader_channel_suffix_does_not_trigger_an_outdated_warning() {
+        let version = available_version(Some(" 128.0.0.1 beta ")).unwrap();
+        assert_eq!(parse_version(version), Some((128, 0, 0, 1)));
+    }
+
+    #[test]
+    #[ignore = "requires a Windows desktop with an installed WebView2 runtime"]
+    fn local_webview_loader_reports_version() {
+        let version = installed_webview2_version().expect("WebView2 unavailable");
+        assert!(parse_version(&version).is_some());
+        println!("WebView2 available: {version}");
+    }
 
     #[test]
     fn version_parses() {

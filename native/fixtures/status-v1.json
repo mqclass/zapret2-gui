@@ -1,0 +1,12 @@
+{
+  "type": "welcome",
+  "version": 2,
+  "app_version": "1.8.0",
+  "status": {
+    "state": "running",
+    "active_strategy": "flowseal-alt",
+    "active_custom_args": false,
+    "uptime_secs": 7389,
+    "capture_state": "ready"
+  }
+}

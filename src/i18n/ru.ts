@@ -792,9 +792,9 @@ export const ru: Translations = {
     watchdogBtnDisable: "Выключить сторожа",
     watchdogIntervalLabel: "Проверять каждые",
     watchdogMinutes: "мин",
-    autoHostlistTitle: "Сама добавляет заблокированные сайты",
+    autoHostlistTitle: "Автоматическое добавление доменов",
     autoHostlistDesc:
-      "Программа замечает сайты, которые перестали открываться, и сама добавляет их в обход. Собранные сайты лежат во вкладке «Пресеты и Хосты» в файле list-auto.txt.",
+      "Пока обход включён, движок может добавить домен в list-auto.txt при признаках блокировки. Это зависит от профиля и типа соединения. Список доступен в разделе «Пресеты и Хосты».",
     autoHostlistOn: "Включено",
     autoHostlistOff: "Выключено",
     autoHostlistBtnEnable: "Включить авто-добавление",

@@ -9,8 +9,21 @@ const code = ts.transpileModule(readFileSync(new URL('../src/utils/network.ts', 
 }).outputText;
 const calls = [];
 const store = { exports: {} };
+const visibility = new EventTarget();
+visibility.hidden = true;
+const intervals = new Map();
+let nextTimer = 0;
 vm.runInNewContext(code, {
   exports: store.exports,
+  document: visibility,
+  window: {
+    setInterval(callback, ms) {
+      assert.equal(ms, 30_000);
+      intervals.set(++nextTimer, callback);
+      return nextTimer;
+    },
+    clearInterval(id) { intervals.delete(id); },
+  },
   require(name) {
     if (name === 'react') return { useSyncExternalStore() {} };
     if (name === '@tauri-apps/api/core') return { invoke: (command, args) => new Promise((resolve, reject) => calls.push({ command, args, resolve, reject })) };
@@ -52,6 +65,35 @@ assert.deepEqual(Array.from(api.preferCandidate(['orbit', 'a', 'b'], perService,
 assert.deepEqual(Array.from(api.preferCandidate(['orbit', 'a', 'b'], perService, 'discord')), ['b', 'orbit', 'a']);
 assert.deepEqual(Array.from(api.preferCandidate(['orbit', 'a', 'b'], perService, 'all')), ['orbit', 'a', 'b']);
 assert.deepEqual(Array.from(api.preferCandidate(['a', 'orbit', 'b'], updated, 'discord')), ['orbit', 'a', 'b'], 'legacy full successes work for each goal');
+
+const beforeWatch = calls.length;
+const stopWatching = api.watchVisibleNetwork();
+assert.equal(intervals.size, 0, 'no periodic UI work at tray startup');
+assert.equal(calls.length, beforeWatch);
+function show(visible) {
+  visibility.hidden = !visible;
+  visibility.dispatchEvent(new Event('visibilitychange'));
+}
+show(true);
+show(true);
+assert.equal(intervals.size, 1, 'only one timer after repeated visibility events');
+assert.equal(calls.length, beforeWatch + 1, 'immediate refresh shares pending IPC');
+const tick = [...intervals.values()][0];
+show(false);
+assert.equal(intervals.size, 0);
+calls.at(-1).resolve(updated);
+await new Promise(resolve => setImmediate(resolve));
+tick();
+assert.equal(calls.length, beforeWatch + 1, 'a queued callback skips hidden UI');
+show(true);
+assert.equal(calls.length, beforeWatch + 2, 'refresh immediately on return');
+calls.at(-1).resolve(original);
+await new Promise(resolve => setImmediate(resolve));
+stopWatching();
+show(false);
+show(true);
+assert.equal(intervals.size, 0, 'unmount removes the timer and the listener');
+assert.equal(calls.length, beforeWatch + 2);
 
 // Run the actual watchdog hook against a fake timer and a changing route.
 // No Tauri, OS networking, actual timers or engine operations are involved.

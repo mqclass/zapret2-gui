@@ -1,0 +1,6 @@
+# Experimental, deliberately incomplete Roblox coverage. Reviewed 2026-12-29.
+# ARIN registrant: Roblox; range 128.116.0.0 - 128.116.127.255, NOT /16.
+# Source: https://rdap.arin.net/registry/ip/128.116.0.0
+# Other AS22697 announcements are NOT automatically included.
+# Changing this list also requires reviewing the capture guard in profile.mjs.
+128.116.0.0/17

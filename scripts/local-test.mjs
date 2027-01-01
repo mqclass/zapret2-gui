@@ -78,16 +78,24 @@ function rustTests() {
 }
 
 const node = (file, ...args) => run(process.execPath, [file, ...args]);
+check('Windows release versions', () => node('scripts/check-release-version.mjs'));
 check('IPC contracts', () => node('scripts/check-ipc.mjs'));
 check('Lua syntax', () => node('scripts/check-lua.mjs'));
 check('Auto-tune and comparison', () => node('scripts/check-autotune.mjs').split(/\r?\n/).at(-1));
 check('Engine actions', () => node('scripts/check-engine-actions.mjs').split(/\r?\n/).at(-1));
 check('Network state', () => node('scripts/check-network.mjs'));
 check('Roblox diagnostics (offline)', () => node('scripts/check-roblox.mjs').split(/\r?\n/).at(-1));
+check('Roblox lab profile (offline)', () => node('scripts/check-roblox-profile.mjs').split(/\r?\n/).at(-1));
 check('Diagnosis clipboard', () => node('scripts/check-diagnosis-copy.mjs'));
 if (!quick && process.platform === 'win32') {
+  // Desktop runtimes can pass a PowerShell 7-only module path to Windows PowerShell.
+  // Restore its standard modules for this child process (e.g. Get-FileHash).
+  const env = { ...process.env, PSModulePath: [
+    join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'Modules'),
+    process.env.PSModulePath,
+  ].filter(Boolean).join(';') };
   check('Portable packaging', () => run('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass',
-    '-File', 'scripts/check-portable-zip.ps1']));
+    '-File', 'scripts/check-portable-zip.ps1'], { env }));
 }
 if (quick) {
   check('TypeScript', () => {
@@ -113,6 +121,7 @@ if (!quick) {
       '--lua-init=@zapret-lib.lua', '--filter-tcp=443', '--hostlist=lists/list-google.txt'],
     { cwd: join(root, 'bin'), timeout: 30000, env: { ...process.env, __COMPAT_LAYER: 'RunAsInvoker' } }));
     if (ready && process.platform === 'win32') {
+      check('Roblox lab dry-run', () => node('scripts/check-roblox-profile.mjs', '--engine', engine).split(/\r?\n/).at(-1));
       check('Prism WS dry-run', () => {
         const test = 'engine::supervisor::tests::prism_ws_loads_both_modules_before_the_video_profile';
         if (!supervisorTests) throw new Error('Cargo did not report a supervisor test executable');

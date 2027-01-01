@@ -6,6 +6,12 @@ authors = ["zapret2-gui"]
 edition = "2021"
 default-run = "zapret2-supervisor"
 
+[features]
+# Experimental Windows status channel for the standalone Slint client.
+native-status = []
+# Separate, opt-in stop-only endpoint. Never enabled by the status feature.
+native-stop = ["native-status", "windows-sys/Win32_System_Pipes", "windows-sys/Win32_System_Threading", "windows-sys/Win32_System_RemoteDesktop", "windows-sys/Win32_Storage_FileSystem"]
+
 [[bin]]
 name = "zapret2-svc"
 path = "src/bin/svc.rs"

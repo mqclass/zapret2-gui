@@ -792,9 +792,9 @@ export const en: Translations = {
     watchdogBtnDisable: "Disable watchdog",
     watchdogIntervalLabel: "Check every",
     watchdogMinutes: "min",
-    autoHostlistTitle: "Adds blocked sites by itself",
+    autoHostlistTitle: "Automatically add domains",
     autoHostlistDesc:
-      "The app notices sites that stopped opening and adds them to the bypass on its own. Collected sites live in the Presets & Hosts tab, in list-auto.txt.",
+      "While the bypass is running, the engine may add a domain to list-auto.txt when it detects signs of blocking. This depends on the profile and connection type. View the list in Presets & Hosts.",
     autoHostlistOn: "Enabled",
     autoHostlistOff: "Disabled",
     autoHostlistBtnEnable: "Enable auto-add",

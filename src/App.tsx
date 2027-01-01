@@ -51,7 +51,7 @@ import {
 import { useWatchdog } from "./utils/useWatchdog";
 import { appliedTunnelMode, captureUpdateRun, displayEngine, installDownloadedUpdate, restartAfterSetting, saveTunnelMode, startAndConfirm, stopAndConfirm, UpdateInstallError } from './utils/engineActions';
 import { setSoftwarePreference, useReducedMotion } from './utils/useReducedMotion';
-import { networkSnapshot, readNetwork, useNetwork } from './utils/network';
+import { networkSnapshot, readNetwork, useNetwork, watchVisibleNetwork } from './utils/network';
 import { EngineLogContext, useEngineLogs } from './utils/useEngineLogs';
 import { isProbeCycleRunning, liveStatus, onProbeCycleEnd, runningPreset } from "./utils/watchdog";
 import { save } from "@tauri-apps/plugin-dialog";
@@ -75,13 +75,7 @@ const pageVariants = {
 export const App: React.FC = () => {
   const reducedMotion = useReducedMotion();
   const network = useNetwork();
-  useEffect(() => {
-    const refresh = () => { if (!document.hidden) void readNetwork().catch(() => {}); };
-    refresh();
-    const timer = window.setInterval(refresh, 30_000);
-    document.addEventListener('visibilitychange', refresh);
-    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', refresh); };
-  }, []);
+  useEffect(watchVisibleNetwork, []);
   const { t } = useI18n();
 
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");

@@ -16,6 +16,8 @@ pnpm-debug.log*
 # Rust / Cargo Build Outputs
 src-tauri/target/
 **/target/
+# The native prototype links to its migration plan even on machines that exclude roadmap drafts.
+!docs/windows-native-roadmap.md
 **/*.rs.bk
 *.pdb
 
@@ -43,6 +45,9 @@ zapret2-master/
 Zapret-GUI-main/
 
 # User Local Configuration & State
+/.codex-handoff/
+/opencode.json
+/opencode.jsonc
 configs/
 logs/
 .agents/

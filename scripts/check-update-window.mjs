@@ -14,6 +14,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { build } from 'vite';
 
 assert.equal(process.platform, 'win32');
+const uac = process.argv.includes('--uac');
+if (uac) assert(!process.env.CI, 'The interactive UAC check requires a desktop session');
 const read = file => readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
 const root = mkdtempSync(join(tmpdir(), 'z2-window-'));
 const crate = join(root, 'src-tauri');
@@ -75,7 +77,16 @@ async function compile() {
     const attach = section(s, '            let handle = app.handle().clone();', '            let sink: Arc<dyn crate::engine::EventSink>')
       .replace('                });\n            }\n', '                    std::fs::write(lab_attached(), "yes").unwrap();\n                });\n            }\n');
     assert(attach.includes('write(lab_attached()'));
-    return section(s, 'mod commands;', '    // 0. WebView2') + `
+    let entry = section(s, 'mod commands;', '    // 0. WebView2');
+    if (uac) {
+      // ShellExecute may not pass the parent's environment through UAC. Bind
+      // this build to its own disposable scenario before entering helper mode.
+      const preflight = read('scripts/update-lab/uac.rs')
+        .replace('__LAB_DIR__', JSON.stringify(join(root, 'success')));
+      entry = entry.replace('async fn main() {', `async fn main() {\n${guard}\n${preflight}`);
+      assert(entry.includes('elevated-parent'));
+    }
+    return entry + `
         ${guard}
         tauri::Builder::default()
         ${setup}
@@ -195,6 +206,8 @@ async function scenario(mode, expected, profile, actions) {
   const backup = `${install}.bak`;
   const env = { ...process.env, TMP: dir, TEMP: dir, Z2_LAB_ROOT: dir, Z2_LAB_MODE: mode };
   for (const path of [install, backup]) mkdirSync(join(path, 'bin'), { recursive: true });
+  mkdirSync(join(install, 'configs'));
+  writeFileSync(join(install, 'configs/network_profiles.json'), '{"generation":3,"profiles":[]}');
   for (const name of ['zapret2.exe', 'zapret2-svc.exe']) writeFileSync(join(backup, name), 'older');
   writeFileSync(join(install, 'installed.txt'), 'preserve-me');
   copyFileSync(join(root, 'gui.exe'), join(install, 'zapret2.exe'));
@@ -227,7 +240,11 @@ async function scenario(mode, expected, profile, actions) {
         gui.stdin.end(mode === 'resume-eof' ? '' : mode === 'resume-invalid' ? 'N' : 'Y');
       }
       await until(() => {
-        if (gui.exitCode !== null && gui.exitCode !== 0) throw Error(`${mode}: GUI exited ${gui.exitCode}`);
+        if (gui.exitCode !== null && gui.exitCode !== 0) {
+          const uacError = join(dir, 'uac-error.txt');
+          if (uac && existsSync(uacError)) throw Error(read(uacError));
+          throw Error(`${mode}: GUI exited ${gui.exitCode}`);
+        }
         return existsSync(report);
       }, success ? 240000 : 35000);
       assert.equal((await done)[0], 0);
@@ -252,6 +269,15 @@ async function scenario(mode, expected, profile, actions) {
         assert(after.some(m => m.cmd === 'get-status'));
       }
       assert.equal(read(join(install, 'installed.txt')), 'preserve-me');
+      assert.equal(read(join(install, 'configs/network_profiles.json')), '{"generation":3,"profiles":[]}');
+      if (uac) {
+        const pids = ['requested', 'elevated-parent', 'elevated-helper', 'elevated-candidate']
+          .map(name => Number(read(join(dir, name))));
+        assert.equal(pids[0], gui.pid);
+        assert(pids.every(pid => Number.isSafeInteger(pid) && pid > 0));
+        assert.equal(new Set(pids).size, 4);
+        console.log('PASS UAC: standard GUI -> elevated GUI -> elevated helper -> elevated test candidate');
+      }
       const rotated = readdirSync(dir).filter(n => n.includes('.bak.previous-'));
       assert.equal(rotated.length, Number(success));
       assert.equal(read(join(success ? join(dir, rotated[0]) : backup, 'zapret2.exe')), 'older');
@@ -283,22 +309,26 @@ await compile();
 console.log('Built isolated GUI and service');
 const started = 'start:original';
 const shutdown = 'shutdown-if-idle';
-await scenario('switch', 'ENGINE_CHANGED', 'manual', [started, 'start:manual']);
-await scenario('stop', 'ENGINE_CHANGED', null, [started, 'stop']);
-await scenario('tamper', 'restored', 'original', [started, 'stop', started]);
-await scenario('race', 'changed', 'manual', [started, 'stop', shutdown]);
-await scenario('legacy', 'restored', 'original', [started, 'stop', shutdown, started]);
-await scenario('disconnect', 'restored', 'original', [started, 'stop', shutdown, started]);
-await scenario('disconnect-switch', 'changed', 'manual', [started, 'stop', shutdown]);
-await scenario('rollback', 'relaunch', 'original', [started, 'stop', shutdown, started]);
-await scenario('idle', 'relaunch', null, [shutdown]);
-await scenario('success', 'relaunch', 'original', [started, 'stop', shutdown, started]);
-await scenario('success-idle', 'relaunch', null, [shutdown]);
-await scenario('resume-eof', 'confirmed', null, []);
-await scenario('resume-invalid', 'confirmed', null, []);
-await scenario('resume-switch', 'confirmed', 'manual', ['start:manual']);
-await scenario('resume-stop', 'confirmed', null, ['start:manual', 'stop']);
-await scenario('resume-active', 'confirmed', 'original', [started]);
+if (uac) {
+  await scenario('success', 'relaunch', 'original', [started, 'stop', shutdown, started]);
+} else {
+  await scenario('switch', 'ENGINE_CHANGED', 'manual', [started, 'start:manual']);
+  await scenario('stop', 'ENGINE_CHANGED', null, [started, 'stop']);
+  await scenario('tamper', 'restored', 'original', [started, 'stop', started]);
+  await scenario('race', 'changed', 'manual', [started, 'stop', shutdown]);
+  await scenario('legacy', 'restored', 'original', [started, 'stop', shutdown, started]);
+  await scenario('disconnect', 'restored', 'original', [started, 'stop', shutdown, started]);
+  await scenario('disconnect-switch', 'changed', 'manual', [started, 'stop', shutdown]);
+  await scenario('rollback', 'relaunch', 'original', [started, 'stop', shutdown, started]);
+  await scenario('idle', 'relaunch', null, [shutdown]);
+  await scenario('success', 'relaunch', 'original', [started, 'stop', shutdown, started]);
+  await scenario('success-idle', 'relaunch', null, [shutdown]);
+  await scenario('resume-eof', 'confirmed', null, []);
+  await scenario('resume-invalid', 'confirmed', null, []);
+  await scenario('resume-switch', 'confirmed', 'manual', ['start:manual']);
+  await scenario('resume-stop', 'confirmed', null, ['start:manual', 'stop']);
+  await scenario('resume-active', 'confirmed', 'original', [started]);
+}
 // Chromium can release its files after the GUI process has exited. Asynchronous
 // retries let it finish; only this invocation's mkdtemp directory is removed.
 await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });

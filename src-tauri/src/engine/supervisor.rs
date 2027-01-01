@@ -472,6 +472,8 @@ pub struct Supervisor {
     split_tunnel_launch: Arc<RwLock<Option<String>>>,
     /// Unlike the user request generation, only changes on a real spawn.
     launch_id: std::sync::atomic::AtomicU64,
+    #[cfg(all(windows, feature = "native-stop"))]
+    native_user_launch: AtomicBool,
     /// Whether the one-shot WinDivert recovery restart already ran for the
     /// current user-initiated start. Re-armed by user starts only, after the
     /// early-return checks in start_locked; never by the recovery restart
@@ -522,6 +524,8 @@ impl Supervisor {
             app_split_launch: Arc::new(RwLock::new(AppSplitLaunchState::default())),
             split_tunnel_launch: Arc::new(RwLock::new(None)),
             launch_id: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(all(windows, feature = "native-stop"))]
+            native_user_launch: AtomicBool::new(false),
             windivert_recovery_done: Arc::new(AtomicBool::new(false)),
             last_start_params: Arc::new(RwLock::new((None, None))),
             generation: Arc::new(RwLock::new(0)),
@@ -1497,6 +1501,8 @@ impl Supervisor {
 
         // 6. Spawn monitor task for process exit (reads the child via active_child)
         let launch_id = self.launch_id.fetch_add(1, Ordering::SeqCst) + 1;
+        #[cfg(all(windows, feature = "native-stop"))]
+        self.native_user_launch.store(mode == StartMode::User && !is_custom_args, Ordering::SeqCst);
         #[cfg(target_os = "windows")]
         let monkey_mode = binaries.monkey_mode;
         let supervisor_clone = self.clone();
@@ -1717,6 +1723,58 @@ impl Supervisor {
         Some(guard)
     }
 
+    /// Only an ordinary preset launch with a live owned child can be stopped
+    /// remotely. A transition, recovery or probe never produces a stop offer.
+    #[cfg(all(windows, feature = "native-stop"))]
+    pub(crate) fn native_snapshot(&self) -> (SupervisorStatus, Option<(u64, u64)>) {
+        let guard = self.lifecycle.try_lock().ok();
+        let generation = *self.generation.read();
+        let status = self.get_status();
+        let eligible = guard.is_some() && self.native_user_launch.load(Ordering::SeqCst)
+            && status.state == SupervisorState::Running && !status.active_custom_args
+            && status.pid.is_some_and(|pid| pid != 0)
+            && status.active_strategy.as_ref().is_some_and(|id| !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control))
+            && matches!(status.capture_state, Some(CaptureState::Ready | CaptureState::Pending));
+        (status, eligible.then(|| (self.launch_id.load(Ordering::SeqCst), generation)))
+    }
+
+    #[cfg(all(test, windows, feature = "native-stop"))]
+    pub(crate) fn attach_native_test_child(&self, child: tokio::process::Child) {
+        let pid = child.id().unwrap();
+        self.job_object.assign_pid(pid).unwrap();
+        *self.active_pid.write() = Some(pid);
+        *self.active_child.lock() = Some(child);
+        *self.active_strategy.write() = Some("test-preset".into());
+        self.native_user_launch.store(true, Ordering::SeqCst);
+        self.launch_id.store(42, Ordering::SeqCst);
+        *self.generation.write() = 7;
+        *self.state.write() = SupervisorState::Running;
+    }
+
+    #[cfg(all(windows, feature = "native-stop"))]
+    pub(crate) async fn stop_native(&self, expected: (u64, u64)) -> Result<bool, ProcessError> {
+        let Ok(guard) = self.lifecycle.try_lock() else { return Ok(false) };
+        {
+            let mut generation = self.generation.write();
+            if expected != (self.launch_id.load(Ordering::SeqCst), *generation)
+                || !self.native_user_launch.load(Ordering::SeqCst)
+                || *self.state.read() != SupervisorState::Running {
+                return Ok(false);
+            }
+            let mut child = self.active_child.lock();
+            let Some(child) = child.as_mut() else { return Ok(false) };
+            if child.id().is_none() || child.id() != *self.active_pid.read()
+                || !matches!(child.try_wait(), Ok(None)) {
+                return Ok(false);
+            }
+            *generation += 1;
+        }
+        // Keep validation and termination under the same lock. This command
+        // may only affect our child/job, never system-wide driver services.
+        self.stop_locked(&guard, false).await?;
+        Ok(true)
+    }
+
     /// Stops the bypass engine and releases WinDivert.
     pub async fn stop(&self) -> Result<(), ProcessError> {
         // A user stop cancels any pending WinDivert recovery restart and
@@ -1725,7 +1783,11 @@ impl Supervisor {
         *self.last_engine_error.write() = None;
         // Serialized with start(): either the start fully completed before us
         // or it will run after we finish — never interleaved (see 1.1).
-        let _lifecycle_guard = self.lifecycle.lock().await;
+        let guard = self.lifecycle.lock().await;
+        self.stop_locked(&guard, true).await
+    }
+
+    async fn stop_locked(&self, _guard: &tokio::sync::MutexGuard<'_, ()>, release_driver: bool) -> Result<(), ProcessError> {
         // Re-clear under the lock: a recovery worker finishing its restart
         // attempt while we waited on the lock could have set the error after
         // our pre-lock clear; an explicit stop must always dismiss the banner.
@@ -1770,7 +1832,9 @@ impl Supervisor {
         }
 
         // Clean WinDivert only after the engine process has exited.
-        let _ = cleanup_windivert_driver().await;
+        if release_driver {
+            let _ = cleanup_windivert_driver().await;
+        }
 
         // Linux: remove our nftables table so no queue rules outlive
         // the stopped engine. The rules carry the bypass verdict, so a

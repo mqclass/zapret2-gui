@@ -6,8 +6,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/mqclass/zapret2-gui/releases/latest"><img src="https://raw.githubusercontent.com/mqclass/zapret2-gui/readme-stats/windows.svg" alt="Stable Windows x64 release" /></a>
-  <a href="https://github.com/mqclass/zapret2-gui/releases"><img src="https://raw.githubusercontent.com/mqclass/zapret2-gui/readme-stats/downloads-en.svg" alt="Windows downloads" title="All Windows installer and ZIP downloads from GitHub, including updates and repeat downloads" /></a>
+  <a href="https://github.com/mqclass/zapret2-gui/releases/latest"><img src="assets/badges/windows.svg" alt="Stable Windows x64 release" /></a>
+  <a href="https://github.com/mqclass/zapret2-gui/releases"><img src="assets/badges/downloads-en.svg" alt="Windows downloads" title="All Windows installer and ZIP downloads from GitHub, including updates and repeat downloads. Scheduled to refresh every 6 hours." /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-475569?style=flat-square" alt="MIT license" /></a>
 </p>
 
@@ -29,6 +29,12 @@
 I wanted zapret2-gui to be easy to use from the first launch. Choose a service on the home screen and press the start button. The app loads a preset for that service.
 
 The [zapret2](https://github.com/bol-van/zapret2) engine runs on your computer. The main mode works without a VPN and keeps your public IP address and location unchanged. Results depend on your provider and the type of restriction.
+
+## Windows requirements
+
+- **Windows 10 or 11, x64.** Both installed and portable versions of 1.7.0 need [Microsoft Edge WebView2 Runtime (Evergreen x64)](https://developer.microsoft.com/microsoft-edge/webview2/#download) to display the interface. Setup includes a bootstrapper that needs internet access if the runtime is missing. The ZIP does not install it.
+- **Administrator privileges.** This version requests elevation at launch. The engine uses the bundled WinDivert driver to intercept and modify selected network packets. Incorrect rules may interrupt connectivity. Only approve elevation for a verified build.
+- **Compatibility.** Another copy of zapret or GoodbyeDPI may process the same packets. A VPN or system proxy can change the route and test results.
 
 ## What it does
 
@@ -56,8 +62,21 @@ To **stop the bypass**, press the round button again. Closing the window hides i
 
 ## Troubleshooting
 
+**“Could not find the WebView2 Runtime.”** Install or repair [WebView2 Evergreen x64 from Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/#download), then reopen the app. If you intentionally removed the runtime, the 1.7.0 window cannot open without it. The [native prototype](native/README.md) currently only reads service status and prepares a report.
+
+**Antivirus blocks the download.** Network drivers and packet interception may trigger alerts. Keep protection on and do not add exclusions. Check the exact file name and SHA-256 against the [official release](https://github.com/mqclass/zapret2-gui/releases/tag/v1.7.0). In PowerShell, from the download folder:
+
+```powershell
+Get-FileHash .\zapret2-v1.7.0-windows-x64.zip -Algorithm SHA256
+```
+
+The 1.7.0 ZIP digest is `754095e894857ef78e17b707b37068a3fdcba64308738181b06ec4ac39fc0e8e`. For the installer, substitute its file name and compare with `.exe.sha256`. A match confirms file integrity. If the hash differs or the warning persists, do not run the file. Report the antivirus name, app version and detection message without personal paths.
+
+**High GPU usage.** The 1.8.0 test build has a low GPU usage option in Settings. Exit from the tray and reopen the app to apply `--disable-gpu` to WebView2. CPU usage may rise. Compare usage with the window open and in the tray. The app does not add `--disable-gpu-vsync`.
+
 | Symptom | What to try |
 | --- | --- |
+| Results vary with a VPN or system proxy | Mention which was active in your report. Keep any required connection active. Avoid running a second packet interceptor for comparison. |
 | YouTube responds but a video won't load | The card checks whether a particular address responds, not the video itself. Click **Pick automatically**, then replay the same video and skip ahead. |
 | Discord text chat works but voice fails | Test audio in both directions in the same channel. Note the step where the connection fails. |
 | The app reports a conflict or fails to start a preset | Open **Diagnostics & Logs** and save the first startup error. Check whether another copy of zapret or GoodbyeDPI is running. |
