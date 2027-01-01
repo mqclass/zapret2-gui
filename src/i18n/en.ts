@@ -33,7 +33,7 @@ export const en: Translations = {
   },
   header: {
     title: "zapret2",
-    version: "v1.8.0",
+    version: "v1.8.1",
     subtitle: "Windows WFP & WinDivert Bypass Service",
     adminReady: "Administrator (WFP Ready)",
     adminRequired: "Admin Rights Needed (Click)",
