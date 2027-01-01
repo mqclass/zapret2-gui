@@ -15,7 +15,7 @@
   <strong><a href="https://github.com/mqclass/zapret2-gui/releases/latest">Download for Windows</a></strong> ·
   <a href="#first-launch">First launch</a> ·
   <a href="https://t.me/zapret2_gui">Telegram</a> ·
-  <a href="labs/README.md">nezapretka Labs (RU)</a> ·
+  <a href="https://github.com/mqclass/zapret2-gui/blob/main/labs/README.md">nezapretka Labs (RU)</a> ·
   <a href="https://github.com/mqclass/zapret2-gui/blob/main/SUPPORT.md">Support</a> ·
   <a href="README.md">Русский</a>
 </p>
@@ -32,7 +32,7 @@ The [zapret2](https://github.com/bol-van/zapret2) engine runs on your computer. 
 
 ## Windows requirements
 
-- **Windows 10 or 11, x64.** Both installed and portable versions of 1.7.0 need [Microsoft Edge WebView2 Runtime (Evergreen x64)](https://developer.microsoft.com/microsoft-edge/webview2/#download) to display the interface. Setup includes a bootstrapper that needs internet access if the runtime is missing. The ZIP does not install it.
+- **Windows 10 or 11, x64.** Both installed and portable versions need [Microsoft Edge WebView2 Runtime (Evergreen x64)](https://developer.microsoft.com/microsoft-edge/webview2/#download) to display the interface. Setup includes a bootstrapper that needs internet access if the runtime is missing. The ZIP does not install it.
 - **Administrator privileges.** This version requests elevation at launch. The engine uses the bundled WinDivert driver to intercept and modify selected network packets. Incorrect rules may interrupt connectivity. Only approve elevation for a verified build.
 - **Compatibility.** Another copy of zapret or GoodbyeDPI may process the same packets. A VPN or system proxy can change the route and test results.
 
@@ -49,9 +49,9 @@ The [zapret2](https://github.com/bol-van/zapret2) engine runs on your computer. 
 
 ## First launch
 
-Download [stable release 1.7.0](https://github.com/mqclass/zapret2-gui/releases/tag/v1.7.0) for **Windows 10 or 11, x64**.
+Download the [latest stable release](https://github.com/mqclass/zapret2-gui/releases/latest) for **Windows 10 or 11, x64**.
 
-1. Under **Assets**, download `zapret2-v1.7.0-windows-x64-setup.exe` or `zapret2-v1.7.0-windows-x64.zip`. Skip the **Source code** archives.
+1. Under **Assets**, download the installer ending in `-windows-x64-setup.exe` or the archive ending in `-windows-x64.zip`. The version in its name must match the selected release. Skip the **Source code** archives.
 2. Run the installer and approve the Windows prompt, or extract the archive into its own folder and run `zapret2.exe`. The WinDivert network driver requires administrator privileges.
 3. On **Home**, choose **YouTube**, **Discord & games** or **Everything at once**. If you already have a preset selected, press the round start button.
 4. Click **Check now**, then try the feature you need. Play a YouTube video and skip ahead, or join a Discord voice channel and check that you can hear each other.
@@ -62,9 +62,9 @@ To **stop the bypass**, press the round button again. Closing the window hides i
 
 ## Troubleshooting
 
-**“Could not find the WebView2 Runtime.”** Install or repair [WebView2 Evergreen x64 from Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/#download), then reopen the app. If you intentionally removed the runtime, the 1.7.0 window cannot open without it. The [native prototype](native/README.md) currently only reads service status and prepares a report.
+**“Could not find the WebView2 Runtime.”** Install or repair [WebView2 Evergreen x64 from Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/#download), then reopen the app. The Tauri interface still requires WebView2. The [native prototype](https://github.com/mqclass/zapret2-gui/blob/main/native/README.md) is developed separately and does not replace the regular Windows version.
 
-**Antivirus blocks the download.** Network drivers and packet interception may trigger alerts. Keep protection on and do not add exclusions. Check the exact file name and SHA-256 against the [official release](https://github.com/mqclass/zapret2-gui/releases/tag/v1.7.0). In PowerShell, from the download folder:
+**Antivirus blocks the download.** Network drivers and packet interception may trigger alerts. Keep protection on and do not add exclusions. Check the exact file name and SHA-256 against the [selected official release](https://github.com/mqclass/zapret2-gui/releases). For example, for the 1.7.0 ZIP in PowerShell, from the download folder:
 
 ```powershell
 Get-FileHash .\zapret2-v1.7.0-windows-x64.zip -Algorithm SHA256
@@ -121,7 +121,15 @@ In **1.7.0**, you can add up to eight of your own Workers compatible with tg-ws-
 
 </details>
 
-## What's new in 1.7.0
+## What's new in 1.8.0
+
+- Compare up to four profiles, cancel a run and restore the original state.
+- Separate results for the YouTube website, video and Discord services.
+- Safer repeated actions in the window and tray, improved settings migration and update rollback.
+
+See the [release notes (RU)](docs/release-notes-1.8.0.md). Automated checks do not guarantee video playback or voice calls on every network.
+
+## Previous release: 1.7.0
 
 The sun doubles as the start button. In Expert mode, you can reorder or hide dashboard sections and choose which services to plot. Telegram has a dedicated tab, and each service card lets you prepare feedback.
 
@@ -145,7 +153,7 @@ Windows is the primary platform. Linux and macOS builds currently support a smal
 
 **Linux** is in development. The `dev` branch includes a GUI and service using `nfqws2` and `nftables`. Changing system DNS and applying split DNS are currently unavailable. There is no stable Linux package yet.
 
-**Android 8.0+**: a [diagnostics alpha](android/README.md) is in development. It compares service reachability across connections. This alpha does not include the zapret2 engine or a VPN.
+**Android 8.0+**: a separate [closed alpha](docs/android-preview-2026-12-29.md) is in development. Its local VPN uses ByeDPI and HEV rather than the Windows zapret2 engine. No public stable APK is available yet; it is not included in the Windows package.
 
 **macOS 12+** has a separate interface with three `tpws` profiles and a domain list editor. It handles IPv4 TCP on ports 80 and 443. UDP, QUIC, Lua and per-app routing are unavailable.
 
