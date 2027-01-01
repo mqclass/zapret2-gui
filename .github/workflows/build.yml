@@ -270,6 +270,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # A release published with GITHUB_TOKEN does not trigger the release event
+  # in another workflow. Call the badge update after publication explicitly.
+  readme-badges:
+    name: Refresh README after publishing
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/readme-stats.yml
+
   linux-check:
     name: Check & Test Linux x86_64
     runs-on: ubuntu-latest
