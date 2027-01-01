@@ -1,17 +1,26 @@
-name: Windows 1.8 validation (no release)
+name: Release Build
 
 on:
   push:
+    tags:
+      - 'v*'
     branches:
-      - validation/windows-180-20270101-release
+      - main
+      - dev
+      - feat/macos-port
   workflow_dispatch:
+    inputs:
+      linux_smoke:
+        description: 'Also run the live Linux engine smoke job'
+        type: boolean
+        default: false
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
-    name: Validate Windows MSVC x86_64
+    name: Build & Release Windows x86_64
     runs-on: windows-latest
 
     steps:
@@ -25,11 +34,18 @@ jobs:
           "TEMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "TMP=$env:RUNNER_TEMP" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Check release versions and README badge generator
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Check Windows release versions and package names
         run: |
           node scripts/check-release-version.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --test scripts/check-release-badges.mjs
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -58,6 +74,8 @@ jobs:
           npm run test:network
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run test:roblox
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run test:roblox-profile
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run test:diagnosis-copy
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -116,9 +134,18 @@ jobs:
       - name: Compute package version
         shell: pwsh
         run: |
+          # Branch names may contain '/' (e.g. feature/linux-port), which is
+          # not valid inside a file or artifact name; tag names are unaffected.
+          $ver = $env:GITHUB_REF_NAME -replace '[\\/]', '-'
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ($version -cne '1.8.0') { throw 'Expected the 1.8.0 candidate' }
-          "PKG_VER=v$version" | Out-File -FilePath $env:GITHUB_ENV -Append
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $ver -cne "v$version") {
+            throw "Tag $ver does not match app version v$version"
+          }
+          if ($env:GITHUB_REF_NAME -eq 'dev' -and $version.Contains('-')) {
+            $ver = "v$version"
+          }
+          if (-not $ver) { $ver = "latest" }
+          "PKG_VER=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Package Release
         shell: pwsh
@@ -166,6 +193,7 @@ jobs:
         run: ./scripts/check-zip-migration.ps1 -CandidateZip $env:ZAPRET_TEST_CANDIDATE_ZIP
 
       - name: Test migration and rollback from the official 1.7.0 ZIP
+        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/tags/v1.8.0' || startsWith(github.ref, 'refs/tags/v1.8.0-')
         timeout-minutes: 10
         shell: pwsh
         run: |
@@ -175,9 +203,11 @@ jobs:
 
       - name: Build Windows installer
         shell: pwsh
-        run: |
-          ./scripts/build_installer.ps1 -PackageDir ./release-pkg -OutputDir ./installer-output
-          ./scripts/check-installer-version.ps1
+        run: ./scripts/build_installer.ps1 -PackageDir ./release-pkg -OutputDir ./installer-output
+
+      - name: Test installer version metadata on isolated fixtures
+        shell: pwsh
+        run: ./scripts/check-installer-version.ps1
 
       - name: Test installer lifecycle without starting the engine
         shell: pwsh
@@ -208,6 +238,22 @@ jobs:
             ./zapret2-*-windows-x64.zip.sha256
           if-no-files-found: error
 
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: zapret2 ${{ github.ref_name }}
+          files: |
+            ./zapret2-*-windows-x64.zip
+            ./zapret2-*-windows-x64.zip.sha256
+            ./installer-output/*.exe
+            ./installer-output/*.sha256
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Upload isolated update diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -221,3 +267,136 @@ jobs:
             ${{ runner.temp }}/z2-helper-*/*/work/zapret2-update.log
           if-no-files-found: ignore
           retention-days: 7
+
+  linux-check:
+    name: Check & Test Linux x86_64
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libglib2.0-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev pkg-config
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build frontend
+        run: |
+          npm run test:autotune
+          npm run test:network
+          npm run test:diagnosis-copy
+          npm run build
+
+      - name: Setup runtime binaries
+        run: ./scripts/setup_binaries.sh
+
+      - name: Check Rust sources
+        run: cargo check --locked --manifest-path src-tauri/Cargo.toml --target x86_64-unknown-linux-gnu
+
+      - name: Run tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build binaries
+        run: cargo build --manifest-path src-tauri/Cargo.toml
+
+  linux-smoke:
+    name: Live engine smoke on Linux
+    if: github.event_name == 'workflow_dispatch' && inputs.linux_smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libglib2.0-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev pkg-config nftables
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Setup runtime binaries
+        run: ./scripts/setup_binaries.sh
+
+      - name: Build binaries
+        run: cargo build --manifest-path src-tauri/Cargo.toml --bins
+
+      - name: Probe kernel queue support
+        run: |
+          echo "kernel: $(uname -r)"
+          sudo modprobe nfnetlink_queue || echo "modprobe nfnetlink_queue failed (rc=$?)"
+          ls -la /proc/net/nfnetlink_queue || echo "/proc/net/nfnetlink_queue absent (not decisive by itself)"
+          nft --version
+          # Decisive probe: a throwaway table with a real queue rule.
+          sudo nft add table inet smokeprobe
+          sudo nft add chain inet smokeprobe output '{ type filter hook output priority mangle; }'
+          if sudo nft add rule inet smokeprobe output queue num 200 bypass; then
+            echo "QUEUE-PROBE: OK (kernel accepted a queue rule)"
+          else
+            echo "QUEUE-PROBE: REJECTED (queue subsystem unavailable)"
+          fi
+          sudo nft delete table inet smokeprobe || true
+
+      - name: Stage service next to bin and strategies
+        run: |
+          mkdir -p /tmp/stage /tmp/smoke
+          cp src-tauri/target/debug/zapret2-svc /tmp/stage/
+          cp -r bin strategies /tmp/stage/
+          ls /tmp/stage/bin/nfqws2 && /tmp/stage/bin/nfqws2 --version || true
+
+      - name: Start service
+        run: |
+          cd /tmp/stage
+          sudo env ZAPRET2_SVC_SOCKET=/tmp/smoke/svc.sock ./zapret2-svc > /tmp/smoke/svc.log 2>&1 &
+          for i in $(seq 1 30); do [ -S /tmp/smoke/svc.sock ] && break; sleep 1; done
+          ls -la /tmp/smoke/svc.sock
+
+      - name: Smoke start (engine must reach running, table must exist)
+        run: |
+          sudo python3 scripts/linux_smoke.py /tmp/smoke/svc.sock start
+          echo "--- nfqws2 processes:"; pgrep -a nfqws2
+          echo "--- nft tables:"; sudo nft list tables
+          echo "--- zapret2 table:"; sudo nft list table inet zapret2
+
+      - name: Smoke stop (table must be gone)
+        run: |
+          sudo python3 scripts/linux_smoke.py /tmp/smoke/svc.sock stop
+          sleep 2
+          echo "--- nft tables after stop:"; sudo nft list tables
+          if sudo nft list table inet zapret2 2>/dev/null; then
+            echo "SMOKE: table still present after stop — FAIL"; exit 1
+          fi
+          echo "SMOKE: table cleanup OK"
+
+      - name: Service log
+        if: always()
+        run: |
+          echo "--- svc log:"; cat /tmp/smoke/svc.log || true
+          sudo pkill -f zapret2-svc || true
