@@ -235,6 +235,7 @@ pub(crate) fn run() {
     }
     let background = std::env::args().any(|argument| argument == "--background");
     tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
         .manage(Exiting::default())
         .invoke_handler(tauri::generate_handler![
             macos_status,
