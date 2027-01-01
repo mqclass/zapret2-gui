@@ -1,7 +1,7 @@
 import { sha256 } from '@noble/hashes/sha256';
 import { keccak_256 } from '@noble/hashes/sha3';
 import { base58, base58check, bech32 } from '@scure/base';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QRCodeSVG } from 'qrcode.react';
@@ -74,6 +74,17 @@ export function loadSupport({ generate = false } = {}) {
   }
   const funding = readFileSync(new URL('../.github/FUNDING.yml', import.meta.url), 'utf8');
   if (!funding.includes(JSON.stringify(cloudTipsUrl))) throw new Error('Check CloudTips link in FUNDING.yml');
+  const capabilitiesDir = new URL('../src-tauri/capabilities/', import.meta.url);
+  const capabilities = readdirSync(capabilitiesDir).filter(file => file.endsWith('.json'))
+    .map(file => JSON.parse(readFileSync(new URL(file, capabilitiesDir), 'utf8')));
+  for (const platform of ['windows', 'linux', 'macOS']) {
+    const allowed = capabilities.some(capability =>
+      (!capability.platforms || capability.platforms.includes(platform)) &&
+      capability.windows?.includes('main') &&
+      capability.permissions?.some(permission => permission.identifier === 'opener:allow-open-url' &&
+        permission.allow?.some(scope => scope.url === cloudTipsUrl)));
+    if (!allowed) throw new Error(`Missing CloudTips opener permission for ${platform}`);
+  }
   for (const [network, {address}] of Object.entries(wallets)) checks[network](address);
   const page = new URL('../SUPPORT.md', import.meta.url);
   const source = readFileSync(page, 'utf8').replaceAll('\r\n', '\n');
