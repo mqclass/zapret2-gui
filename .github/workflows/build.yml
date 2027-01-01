@@ -144,6 +144,8 @@ jobs:
           if ($env:GITHUB_REF_NAME -eq 'dev' -and $version.Contains('-')) {
             $ver = "v$version"
           }
+          # Manual builds prepare release candidates without creating a tag or release.
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { $ver = "v$version" }
           if (-not $ver) { $ver = "latest" }
           "PKG_VER=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
 
