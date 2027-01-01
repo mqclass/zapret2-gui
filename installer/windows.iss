@@ -82,7 +82,9 @@ Name: "{autoprograms}\zapret2-gui"; Filename: "{app}\zapret2.exe"; WorkingDir: "
 Name: "{autodesktop}\zapret2-gui"; Filename: "{app}\zapret2.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\zapret2.exe"; Description: "{cm:LaunchProgram,zapret2-gui}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+; The GUI requires elevation. ShellExecute handles its UAC request for the
+; original user; plain CreateProcess fails with error 740.
+Filename: "{app}\zapret2.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,zapret2-gui}"; Flags: shellexec nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallDelete]
 Type: files; Name: "{app}\installed.txt"
